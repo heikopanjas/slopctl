@@ -1,6 +1,7 @@
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_support::RecordInstallation;
 
 #[test]
 fn test_calculate_sha256() -> anyhow::Result<()>

@@ -501,10 +501,10 @@ fn test_bom_from_template_config_collects_agent_targets()
     assert_eq!(bom.get_agent_files("fake").map(<[PathBuf]>::len), Some(1));
 }
 
-// -- BillOfMaterials::from_config --
+// -- BillOfMaterials::from_template_config --
 
 #[test]
-fn test_bom_from_config_with_agents() -> anyhow::Result<()>
+fn test_bom_from_template_config_with_agents() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let config_path = dir.path().join("templates.yml");
@@ -524,9 +524,9 @@ agents:
       - source: fake/init.md
         target: '$userprofile/.fake/prompts/init.md'
 "#;
-    fs::write(&config_path, yaml)?;
+    std::fs::write(&config_path, yaml)?;
 
-    let bom = BillOfMaterials::from_config(&config_path)?;
+    let bom = BillOfMaterials::from_template_config(&serde_yaml::from_str(&std::fs::read_to_string(&config_path)?)?);
     assert!(bom.has_agent("bogus") == true);
     assert_eq!(bom.get_agent_files("bogus").ok_or_else(|| anyhow::anyhow!("missing bogus agent files"))?.len(), 2);
     // fake has only $userprofile paths, so all are skipped -> no entry
@@ -535,21 +535,21 @@ agents:
 }
 
 #[test]
-fn test_bom_from_config_no_agents() -> anyhow::Result<()>
+fn test_bom_from_template_config_no_agents() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let config_path = dir.path().join("templates.yml");
 
     let yaml = "languages: {}";
-    fs::write(&config_path, yaml)?;
+    std::fs::write(&config_path, yaml)?;
 
-    let bom = BillOfMaterials::from_config(&config_path)?;
+    let bom = BillOfMaterials::from_template_config(&serde_yaml::from_str(&std::fs::read_to_string(&config_path)?)?);
     assert!(bom.get_agent_names().is_empty() == true);
     Ok(())
 }
 
 #[test]
-fn test_bom_from_config_agent_with_skills() -> anyhow::Result<()>
+fn test_bom_from_template_config_agent_with_skills() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let config_path = dir.path().join("templates.yml");
@@ -565,23 +565,14 @@ agents:
       - name: create-rule
         source: 'https://github.com/user/bogus-skills/tree/main/create-rule'
 "#;
-    fs::write(&config_path, yaml)?;
+    std::fs::write(&config_path, yaml)?;
 
-    let bom = BillOfMaterials::from_config(&config_path)?;
+    let bom = BillOfMaterials::from_template_config(&serde_yaml::from_str(&std::fs::read_to_string(&config_path)?)?);
     assert!(bom.has_agent("bogus") == true);
     // Skills are SkillDefinition (no target), so only instructions contribute to BoM
     assert_eq!(bom.get_agent_files("bogus").ok_or_else(|| anyhow::anyhow!("missing bogus agent files"))?.len(), 1);
     Ok(())
 }
-
-#[test]
-fn test_bom_from_config_invalid_file()
-{
-    let result = BillOfMaterials::from_config(Path::new("/nonexistent/templates.yml"));
-    assert!(result.is_err() == true);
-}
-
-// -- Full YAML round-trip --
 
 #[test]
 fn test_full_template_config_parse() -> anyhow::Result<()>

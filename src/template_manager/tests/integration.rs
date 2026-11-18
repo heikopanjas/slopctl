@@ -9,7 +9,7 @@ use crate::{
     agent_defaults::AGENT_DEFAULTS_FILE,
     model_defaults::MODEL_DEFAULTS_FILE,
     template_engine::{CHANGELOG_MARKER, TEMPLATE_MARKER},
-    test_support::cwd_test_guard
+    test_support::{RecordInstallation, cwd_test_guard}
 };
 
 // ── Fixture ──────────────────────────────────────────────────────────────────

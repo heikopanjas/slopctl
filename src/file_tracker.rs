@@ -82,12 +82,6 @@ impl FileMetadata
         self.agent.iter().any(|owner| owner == agent)
     }
 
-    /// Returns true if the provided scalar owner values would add a new owner.
-    pub fn would_add_owners(&self, lang: &str, agent: &str) -> bool
-    {
-        (lang != LANG_NONE && self.has_lang(lang) == false) || (agent != AGENT_ALL && self.has_agent(agent) == false)
-    }
-
     /// Returns true if any owner in the provided arrays would add a new owner.
     pub fn would_add_owner_lists(&self, langs: &[String], agents: &[String]) -> bool
     {
@@ -317,23 +311,6 @@ impl FileTracker
         format!("{:x}", Sha256::digest(content))
     }
 
-    /// Record a file installation with metadata
-    ///
-    /// The file path is stored relative to the workspace root.
-    ///
-    /// # Arguments
-    ///
-    /// * `file_path` - Path to the installed file (absolute or relative to workspace)
-    /// * `original_sha` - SHA-256 of the file at install time
-    /// * `template_version` - Template format version used
-    /// * `lang` - Language owner or `LANG_NONE` when there is no language owner
-    /// * `agent` - Agent owner or `AGENT_ALL` when there is no agent owner
-    /// * `category` - Category tag (e.g. "main", "agent", "language", "skill")
-    pub fn record_installation(&mut self, file_path: &Path, original_sha: String, template_version: u32, lang: String, agent: String, category: String)
-    {
-        self.record_installation_with_owners(file_path, original_sha, template_version, &[lang], &[agent], category);
-    }
-
     /// Record a plain template copy with one or more language and agent owners.
     pub fn record_installation_with_owners(
         &mut self, file_path: &Path, original_sha: String, template_version: u32, langs: &[String], agents: &[String], category: String
@@ -510,39 +487,6 @@ impl FileTracker
     pub fn get_entries_by_category(&self, category: &str) -> Vec<(PathBuf, &FileMetadata)>
     {
         self.metadata.iter().filter(|(_path_str, meta)| meta.category == category).map(|(path_str, meta)| (PathBuf::from(path_str), meta)).collect()
-    }
-
-    /// Release a language owner for all entries whose `lang` and `category` match
-    ///
-    /// Used after `remove --lang` to clear language ownership from files that are
-    /// intentionally kept on disk (e.g. AGENTS.md, `category: "main"`), so that
-    /// `get_installed_languages()` no longer reports the language as installed.
-    ///
-    /// # Arguments
-    ///
-    /// * `lang` - Language name to clear
-    /// * `category` - Only entries with this category are updated
-    pub fn clear_lang_for_category(&mut self, lang: &str, category: &str)
-    {
-        for meta in self.metadata.values_mut()
-        {
-            if meta.category == category
-            {
-                meta.release_lang(lang);
-            }
-        }
-    }
-
-    /// Release an agent owner for all entries whose category matches.
-    pub fn clear_agent_for_category(&mut self, agent: &str, category: &str)
-    {
-        for meta in self.metadata.values_mut()
-        {
-            if meta.category == category
-            {
-                meta.release_agent(agent);
-            }
-        }
     }
 
     /// Release a language owner from every tracked entry.

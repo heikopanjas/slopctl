@@ -262,23 +262,6 @@ pub fn resolve_placeholder_path(raw: &str, workspace: &Path, userprofile: &Path)
     PathBuf::from(raw)
 }
 
-/// Return all skill directories to search using a specific agent catalog
-pub fn get_all_skill_search_dirs_from_catalog(catalog: &AgentCatalog, workspace: &Path, userprofile: &Path) -> Vec<PathBuf>
-{
-    let mut dirs: Vec<PathBuf> = detect_all_installed_agents_from_catalog(catalog, workspace)
-        .iter()
-        .filter_map(|agent| get_skill_dir_from_catalog(catalog, agent).map(|raw| resolve_placeholder_path(raw, workspace, userprofile)))
-        .collect();
-
-    let cross_client = resolve_placeholder_path(CROSS_CLIENT_SKILL_DIR, workspace, userprofile);
-    if dirs.contains(&cross_client) == false
-    {
-        dirs.push(cross_client);
-    }
-
-    dirs
-}
-
 /// Return workspace-scoped skill directories using a specific agent catalog
 pub fn get_workspace_skill_search_dirs_from_catalog(catalog: &AgentCatalog, workspace: &Path, userprofile: &Path) -> Vec<PathBuf>
 {

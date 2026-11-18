@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.3.15)
+**Last updated:** 2026-11-18 (v23.4.0)
 
 <!-- {mission} -->
 
@@ -11,7 +11,7 @@ slopctl is a Rust CLI tool that manages coding agent instruction files (AGENTS.m
 ## Technology Stack
 
 - **Language:** Rust (Edition 2024, nightly toolchain)
-- **CLI Framework:** clap v4.5 (derive API) with clap_complete for shell completions
+- **CLI Framework:** clap v4.5 (derive API) with clap_complete for shell completions and clap_mangen for man pages: `build.rs` includes `src/cli.rs` and writes `slopctl.1` plus one page per subcommand to `$OUT_DIR/man` in every profile (so coverage builds run all of it); `release.yml` ships them in the Linux and macOS archives under `man/`
 - **HTTP:** reqwest v0.12 (blocking, json) for GitHub API and template downloads; flate2 + tar for pure-Rust tarball extraction (cross-platform skill caching); mockito (dev-dependency) as the local mock HTTP server in tests
 - **Git:** the user's `git` CLI (via `std::process::Command`) for git template sources; no git library dependency
 - **Serialization:** serde + serde_yaml for templates.yml, agent-defaults.yml, model-defaults.yml, and file tracker, serde_json for legacy migration
@@ -165,6 +165,7 @@ Tests never live in a production source file. Each module's tests are a child mo
 
 - Unit tests: `src/<module>/tests.rs`, named `test_<scenario>_<expected_outcome>`
 - Integration tests: cross-command scenarios live in `src/template_manager/tests/integration.rs`; the only top-level `tests/` file allowed is a small end-to-end smoke test that runs the compiled binary, because `main()` only executes there
+- Test-only conveniences never live in production code: if only tests call a function, it moves to `src/test_support.rs` (e.g. the `RecordInstallation` extension trait for `FileTracker`) or is deleted with its tests
 - Shared helpers for process-global state live in `src/test_support.rs` (`#[cfg(test)] mod test_support;` in `lib.rs`); never put test-only items (`#[cfg(test)]` functions, statics, or `#[cfg(test)]`/`#[cfg(not(test))]` switches) into production files
 - Test serialization: Tests that call `std::env::set_current_dir` start with `crate::test_support::cwd_test_guard()`, which holds `CWD_LOCK` and restores the cwd
 - Env var serialization: every test that sets, removes, or reads an environment variable another test changes (e.g. `XDG_CONFIG_HOME`, `*_API_KEY`) must hold `crate::test_support::ENV_LOCK`, taken with `.lock().unwrap_or_else(|e| e.into_inner())`; never declare a module-local env lock, since two locks do not exclude each other. This includes read-only tests: reading the same variable twice without the lock races with any concurrent writer

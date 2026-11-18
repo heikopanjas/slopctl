@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use super::TemplateManager;
-use crate::file_tracker::{AGENT_ALL, FileTracker, LANG_NONE};
+use crate::{
+    file_tracker::{AGENT_ALL, FileTracker, LANG_NONE},
+    test_support::RecordInstallation
+};
 
 #[test]
 fn test_collect_managed_files_dedups_across_sources() -> anyhow::Result<()>

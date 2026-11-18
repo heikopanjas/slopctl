@@ -2,8 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs,
-    path::{Path, PathBuf}
+    path::PathBuf
 };
 
 use serde::{Deserialize, Serialize};
@@ -393,26 +392,6 @@ impl BillOfMaterials
     pub fn new() -> Self
     {
         Self { agent_files: HashMap::new() }
-    }
-
-    /// Build a Bill of Materials from templates.yml configuration
-    ///
-    /// # Arguments
-    ///
-    /// * `config_path` - Path to templates.yml file in global storage
-    ///
-    /// # Returns
-    ///
-    /// A `BillOfMaterials` containing agent names mapped to their workspace file paths
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if templates.yml cannot be read or parsed
-    pub fn from_config(config_path: &Path) -> Result<Self>
-    {
-        let config_content = fs::read_to_string(config_path)?;
-        let template_config: TemplateConfig = serde_yaml::from_str(&config_content)?;
-        Ok(Self::from_template_config(&template_config))
     }
 
     /// Build a Bill of Materials from an already parsed template configuration

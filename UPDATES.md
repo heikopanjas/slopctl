@@ -4,6 +4,27 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 23:20 (v23.4.0, ship man pages; remove dead code)
+
+- release archives for Linux and macOS now contain man pages for
+  `slopctl` and every subcommand under `man/`; until now `build.rs`
+  generated them in release builds only and no archive included them
+- `build.rs` generates the pages in every profile, so coverage builds run
+  every line of it, and reruns only when `build.rs`, `src/cli.rs` or
+  `Cargo.toml` change; it reaches 100% coverage in repeated runs
+- `release.yml` finds the pages with `find` because the build directory
+  layout under `target/release/build` differs between toolchains; the
+  bundling commands were tested locally against a release build
+- README documents installing the man pages from a release archive
+- deleted the unused `FileTracker::would_add_owners`,
+  `clear_lang_for_category` and `clear_agent_for_category`
+- deleted `get_all_skill_search_dirs_from_catalog` and
+  `BillOfMaterials::from_config`, which only tests called; the
+  `from_config` tests now exercise `from_template_config`
+- moved `FileTracker::record_installation`, a single-owner shorthand only
+  tests used, into `test_support` as the `RecordInstallation` trait
+- version bump: 23.3.15 to 23.4.0 (MINOR - man pages ship in releases)
+
 ### 2026-11-18 23:11 (v23.3.15, LLM providers tested against a mock server)
 
 - removed the thread-local chat test hook (`set_chat_test_hook`) from

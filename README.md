@@ -72,6 +72,18 @@ slopctl init --agent cursor        # Agent only (AGENTS.md + agent prompts, no l
 
 ## Installation
 
+### From a Release
+
+Download the archive for your platform from the [releases page](https://github.com/heikopanjas/slopctl/releases) and unpack it. The Linux and macOS archives also contain man pages for `slopctl` and every subcommand:
+
+```bash
+unzip slopctl-macos.zip -d slopctl
+sudo cp slopctl/slopctl /usr/local/bin/
+sudo mkdir -p /usr/local/share/man/man1
+sudo cp slopctl/man/*.1 /usr/local/share/man/man1/
+man slopctl-init
+```
+
 ### From Source
 
 ```bash
@@ -1675,7 +1687,7 @@ The layer cache lives next to the baseline cache: `~/.cache/slopctl/layers/<id>/
 - **Directory Paths:** dirs v5.0
 - **Temp Files:** tempfile v3.13
 - **Tarball Extraction:** flate2 v1.1 + tar v0.4 (pure-Rust skill caching)
-- **Man Pages:** clap_mangen v0.2 (build dependency)
+- **Man Pages:** clap_mangen v0.2 (build dependency; `build.rs` generates one page per command, shipped in the Linux and macOS release archives)
 
 ## FAQ
 

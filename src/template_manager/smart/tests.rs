@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::RecordInstallation;
 
 #[test]
 fn test_parse_smart_issues_valid_json() -> anyhow::Result<()>

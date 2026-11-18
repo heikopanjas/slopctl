@@ -144,3 +144,17 @@ pub(crate) fn mock_ollama_reply(server: &mut mockito::Server, content: &str, don
     let done = serde_json::json!({ "done": true, "prompt_eval_count": 50, "eval_count": 20, "done_reason": done_reason });
     server.mock("POST", "/api/chat").with_body(format!("{}\n{}\n", chunk, done)).create()
 }
+
+/// Single-owner shorthand for `FileTracker::record_installation_with_owners`, used to set up tracker state
+pub(crate) trait RecordInstallation
+{
+    fn record_installation(&mut self, file_path: &std::path::Path, original_sha: String, template_version: u32, lang: String, agent: String, category: String);
+}
+
+impl RecordInstallation for crate::FileTracker
+{
+    fn record_installation(&mut self, file_path: &std::path::Path, original_sha: String, template_version: u32, lang: String, agent: String, category: String)
+    {
+        self.record_installation_with_owners(file_path, original_sha, template_version, &[lang], &[agent], category);
+    }
+}

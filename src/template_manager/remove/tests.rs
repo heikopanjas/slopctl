@@ -6,7 +6,7 @@ use crate::{
     bom::BillOfMaterials,
     file_tracker::{AGENT_ALL, FileTracker, LANG_NONE},
     template_engine,
-    test_support::{ScriptedPrompt, cwd_test_guard}
+    test_support::{RecordInstallation, ScriptedPrompt, cwd_test_guard}
 };
 
 fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agents: &[(&str, bool, Option<&str>, Option<&str>)]) -> anyhow::Result<()>

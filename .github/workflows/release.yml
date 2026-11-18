@@ -113,10 +113,17 @@ jobs:
         run: |
           Compress-Archive -Path target/release/slopctl.exe, LICENSE -DestinationPath slopctl-${{ matrix.os }}.zip
 
-      - name: Bundle binary (Unix)
+      - name: Bundle binary and man pages (Unix)
         if: matrix.os != 'windows-latest'
         run: |
-          zip -j slopctl-${{ matrix.os }}.zip target/release/slopctl LICENSE
+          # build.rs writes the man pages into the build script's OUT_DIR, whose layout under
+          # target/release/build differs between toolchains; take the newest copy, because the
+          # dependency cache can keep build directories of earlier versions.
+          man_page=$(ls -t $(find target/release/build -path '*/out/man/slopctl.1') | head -n 1)
+          mkdir -p bundle/man
+          cp "$(dirname "$man_page")"/*.1 bundle/man/
+          cp target/release/slopctl LICENSE bundle/
+          (cd bundle && zip -r "../slopctl-${{ matrix.os }}.zip" slopctl LICENSE man)
 
       - name: Upload bundled artifact
         uses: actions/upload-artifact@v6

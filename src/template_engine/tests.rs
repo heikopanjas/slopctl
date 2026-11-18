@@ -3,7 +3,8 @@ use std::{fs, path::PathBuf};
 use super::*;
 use crate::{
     agent_overlay::load_effective_catalogs,
-    file_tracker::{AGENT_ALL, LANG_NONE}
+    file_tracker::{AGENT_ALL, LANG_NONE},
+    test_support::RecordInstallation
 };
 
 /// Loads the effective catalogs for the current workspace without global configuration, as a command would

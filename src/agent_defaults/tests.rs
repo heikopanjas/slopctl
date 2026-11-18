@@ -247,60 +247,6 @@ fn test_resolve_placeholder_path_literal() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_get_all_skill_search_dirs_no_agents() -> anyhow::Result<()>
-{
-    let temp_dir = tempfile::TempDir::new()?;
-    let workspace = temp_dir.path();
-    let home = std::path::PathBuf::from("/home/user");
-    let catalog = parse_agent_catalog(
-        r#"
-version: 1
-agents:
-  - name: bogus
-    markers:
-      - .bogus
-    prompt_dir: '$workspace/.bogus/prompts'
-    skill_dir: '$workspace/.bogus/skills'
-    reads_cross_client_skills: true
-"#
-    )?;
-
-    let dirs = get_all_skill_search_dirs_from_catalog(&catalog, workspace, &home);
-    // Only cross-client dir when no agents installed
-    assert_eq!(dirs.len(), 1);
-    assert_eq!(dirs[0], workspace.join(".agents/skills"));
-    Ok(())
-}
-
-#[test]
-fn test_get_all_skill_search_dirs_with_agent() -> anyhow::Result<()>
-{
-    let temp_dir = tempfile::TempDir::new()?;
-    let workspace = temp_dir.path();
-    let home = std::path::PathBuf::from("/home/user");
-    let catalog = parse_agent_catalog(
-        r#"
-version: 1
-agents:
-  - name: bogus
-    markers:
-      - .bogus
-    prompt_dir: '$workspace/.bogus/prompts'
-    skill_dir: '$workspace/.bogus/skills'
-    reads_cross_client_skills: true
-"#
-    )?;
-
-    std::fs::create_dir(workspace.join(".bogus"))?;
-    let dirs = get_all_skill_search_dirs_from_catalog(&catalog, workspace, &home);
-    // agent skill dir + cross-client dir
-    assert_eq!(dirs.len(), 2);
-    assert!(dirs.contains(&workspace.join(".bogus/skills")) == true);
-    assert!(dirs.contains(&workspace.join(".agents/skills")) == true);
-    Ok(())
-}
-
-#[test]
 fn test_get_workspace_skill_search_dirs_includes_workspace_dir() -> anyhow::Result<()>
 {
     let temp_dir = tempfile::TempDir::new()?;
@@ -329,10 +275,8 @@ agents:
     std::fs::create_dir(workspace.join(".bogus"))?;
     std::fs::create_dir(workspace.join(".fake"))?;
 
-    let all_dirs = get_all_skill_search_dirs_from_catalog(&catalog, workspace, &home);
     let ws_dirs = get_workspace_skill_search_dirs_from_catalog(&catalog, workspace, &home);
 
-    assert!(all_dirs.contains(&workspace.join(".bogus/skills")) == true);
     assert!(ws_dirs.contains(&workspace.join(".bogus/skills")) == true);
     assert!(ws_dirs.contains(&home.join(".bogus/skills")) == false);
     // workspace-scoped dirs are still present

@@ -1,7 +1,10 @@
 use std::fs;
 
 use super::*;
-use crate::file_tracker::{AGENT_ALL, LANG_NONE};
+use crate::{
+    file_tracker::{AGENT_ALL, LANG_NONE},
+    test_support::RecordInstallation
+};
 
 fn make_temp_dir() -> tempfile::TempDir
 {
