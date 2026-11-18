@@ -317,3 +317,101 @@ fn test_configured_layers_reads_global_and_workspace_config() -> Result<()>
     assert_eq!(workspace_only.len(), 1, "without a global config dir only workspace layers apply");
     Ok(())
 }
+
+#[test]
+fn test_loaders_handle_an_invalid_workspace_config() -> Result<()>
+{
+    let cache = shipped_cache();
+    let ws = TempDir::new()?;
+    fs::create_dir_all(ws.path().join(".slopctl"))?;
+    fs::write(ws.path().join(".slopctl/config.yml"), "templates: [broken")?;
+
+    assert!(load_effective_catalogs(cache.path(), None, ws.path()).is_err() == true, "the strict loader reports the config error");
+    let lenient = load_effective_catalogs_lenient(cache.path(), None, ws.path())?;
+    assert_eq!(lenient.systems.systems.len(), 1, "the lenient loader ignores layers it cannot read and keeps the baseline");
+    Ok(())
+}
+
+#[test]
+fn test_loaders_report_broken_global_and_workspace_overlays() -> Result<()>
+{
+    let cache = shipped_cache();
+    let global = TempDir::new()?;
+    let ws = TempDir::new()?;
+    write_overlay(&global.path().join(AGENT_OVERLAY_DIR), "fake", "markers: [5, [nested]]\n");
+    assert!(load_effective_catalogs(cache.path(), Some(global.path()), ws.path()).is_err() == true, "a broken global overlay is reported");
+
+    write_overlay(&ws.path().join(".slopctl/agents"), "fake", "not: a: valid: overlay\n");
+    assert!(load_effective_catalogs(cache.path(), None, ws.path()).is_err() == true, "a broken workspace overlay is reported");
+    Ok(())
+}
+
+#[test]
+fn test_load_overlay_root_skips_plain_files() -> Result<()>
+{
+    let root = TempDir::new()?;
+    fs::write(root.path().join("README.md"), "not an overlay")?;
+    write_overlay(root.path(), "fake", FAKE_OVERLAY);
+
+    let loaded = load_overlay_root(root.path(), ConfigScope::Global)?;
+    assert_eq!(loaded.keys().cloned().collect::<Vec<_>>(), vec!["fake".to_string()]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_load_overlay_root_reports_unreadable_roots_and_files() -> Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+    let root = TempDir::new()?;
+    write_overlay(root.path(), "fake", FAKE_OVERLAY);
+    let file = root.path().join("fake").join(AGENT_OVERLAY_FILE);
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000))?;
+    let unreadable_file = load_overlay_root(root.path(), ConfigScope::Global);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644))?;
+    assert!(unreadable_file.is_err() == true, "an agent.yml that cannot be read is reported");
+
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000))?;
+    let unreadable_root = load_overlay_root(root.path(), ConfigScope::Global);
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755))?;
+    assert!(unreadable_root.is_err() == true, "an overlay root that cannot be listed is reported");
+    Ok(())
+}
+
+#[test]
+fn test_parse_overlay_rejects_malformed_documents()
+{
+    assert!(parse("[]", ConfigScope::Global).is_err() == true, "an overlay must be a mapping");
+    assert!(parse("name: 5\nmarkers: [.fake]\n", ConfigScope::Global).is_err_and(|e| e.to_string().contains("name must be a string")) == true);
+    assert!(
+        parse("markers: 5\nprompt_dir: $workspace/p\nskill_dir: $workspace/s\nreads_cross_client_skills: true\n", ConfigScope::Global).is_err() == true,
+        "field types are checked"
+    );
+}
+
+#[test]
+fn test_parse_workspace_overlay_rejects_targets_outside_the_workspace()
+{
+    let base = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: true\n";
+    let cases = [
+        (base.replace("prompt_dir: $workspace/.fake/prompts", "prompt_dir: $userprofile/.fake/prompts"), "prompt_dir"),
+        (base.replace("skill_dir: $workspace/.fake/skills", "skill_dir: $userprofile/.fake/skills"), "skill_dir"),
+        (format!("{}userprofile_skill_dir: $userprofile/.fake/skills\n", base), "userprofile_skill_dir"),
+        (format!("{}skills:\n  - source: skills/helper\n    target: $userprofile\n", base), "skill target"),
+        (format!("{}directories:\n  - target: $userprofile/.fake\n", base), "directory target"),
+        (format!("{}instructions:\n  - source: a.md\n    target: FAKE.md\n", base), "target must start with")
+    ];
+    for (yaml, expected) in cases
+    {
+        let result = parse(&yaml, ConfigScope::Workspace);
+        assert!(result.is_err_and(|e| e.to_string().contains(expected)) == true, "expected '{}' for:\n{}", expected, yaml);
+    }
+}
+
+#[test]
+fn test_parse_overlay_reports_an_unusable_agent_directory()
+{
+    let result = parse_overlay(FAKE_OVERLAY, "fake", Path::new(""), ConfigScope::Global);
+    assert!(result.is_err() == true, "an empty agent directory cannot be made absolute");
+}

@@ -278,12 +278,6 @@ impl FileTracker
         Ok(Self { workspace: workspace.to_path_buf(), metadata_path, metadata, unparseable: Cell::new(unparseable) })
     }
 
-    /// Returns the workspace root this tracker is bound to
-    pub fn workspace(&self) -> &Path
-    {
-        &self.workspace
-    }
-
     /// Calculate SHA-256 checksum of a file
     pub fn calculate_sha256(file_path: &Path) -> anyhow::Result<String>
     {
@@ -563,10 +557,7 @@ impl FileTracker
     /// Creates the `.slopctl/` directory if it does not exist.
     pub fn save(&self) -> anyhow::Result<()>
     {
-        if let Some(parent) = self.metadata_path.parent()
-        {
-            fs::create_dir_all(parent)?;
-        }
+        fs::create_dir_all(self.workspace.join(SLOPCTL_DIR))?;
 
         if self.unparseable.replace(false) == true && self.metadata_path.exists() == true
         {
@@ -575,8 +566,8 @@ impl FileTracker
             println!("{} Backed up unreadable tracker to {}", "→".blue(), backup.display().to_string().yellow());
         }
 
-        let yaml = serde_yaml::to_string(&self.metadata)?;
-        fs::write(&self.metadata_path, yaml)?;
+        // Serializing the map cannot fail in practice; one chain keeps a single, testable error path.
+        serde_yaml::to_string(&self.metadata).map_err(std::io::Error::other).and_then(|yaml| fs::write(&self.metadata_path, yaml))?;
         Ok(())
     }
 
@@ -675,8 +666,7 @@ impl FileTracker
             }
             else
             {
-                let pruned_json = serde_json::to_string_pretty(&remaining)?;
-                fs::write(global_tracker_path, pruned_json)?;
+                serde_json::to_string_pretty(&remaining).map_err(std::io::Error::other).and_then(|json| fs::write(global_tracker_path, json))?;
             }
         }
 

@@ -62,9 +62,8 @@ pub fn copy_dir_all(src: &Path, dst: &Path) -> Result<usize>
     fs::create_dir_all(dst)?;
 
     let mut copied = 0usize;
-    for entry in fs::read_dir(src)?
+    for entry in read_dir_entries(src)?
     {
-        let entry = entry?;
         let path = entry.path();
         let file_name = entry.file_name();
 
@@ -85,6 +84,19 @@ pub fn copy_dir_all(src: &Path, dst: &Path) -> Result<usize>
     }
 
     Ok(copied)
+}
+
+/// Reads all entries of a directory
+///
+/// Listing the directory and reading each entry form one `io::Result`, so a single error path
+/// covers both a directory that cannot be opened and an entry that cannot be read.
+///
+/// # Errors
+///
+/// Returns an error if the directory or one of its entries cannot be read
+pub(crate) fn read_dir_entries(dir: &Path) -> Result<Vec<fs::DirEntry>>
+{
+    Ok(fs::read_dir(dir).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())?)
 }
 
 /// Rewrites a relative source into an absolute path inside `base`
@@ -168,14 +180,10 @@ pub fn remove_file_and_cleanup_parents(path: &Path) -> Result<()>
 {
     fs::remove_file(path)?;
 
-    // Try to remove empty parent directories (up to 2 levels)
-    if let Some(parent) = path.parent()
+    // Remove up to two levels of now-empty parent directories; a non-empty one stays.
+    for dir in path.ancestors().skip(1).take(2)
     {
-        let _ = fs::remove_dir(parent); // Ignore errors - directory might not be empty
-        if let Some(grandparent) = parent.parent()
-        {
-            let _ = fs::remove_dir(grandparent);
-        }
+        let _ = fs::remove_dir(dir);
     }
 
     Ok(())
@@ -184,8 +192,7 @@ pub fn remove_file_and_cleanup_parents(path: &Path) -> Result<()>
 /// Recursively collects all files under a directory
 ///
 /// Walks the directory tree and appends the absolute path of every file
-/// (not directory) to the supplied accumulator. Directory entries that
-/// cannot be read are silently skipped.
+/// (not directory) to the supplied accumulator.
 ///
 /// # Arguments
 ///
@@ -197,9 +204,8 @@ pub fn remove_file_and_cleanup_parents(path: &Path) -> Result<()>
 /// Returns an error if `dir` cannot be read
 pub fn collect_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()>
 {
-    for entry in fs::read_dir(dir)?
+    for entry in read_dir_entries(dir)?
     {
-        let entry = entry?;
         let path = entry.path();
         if path.is_dir() == true
         {
@@ -230,23 +236,24 @@ pub trait Prompt
 /// Prompt that writes questions to `output` and reads one answer line per question from `input`
 ///
 /// Only `y` or `Y` (surrounding whitespace ignored) counts as yes. The terminal prompt is
-/// `LinePrompt::new(io::BufReader::new(io::stdin()), io::stdout())`.
-pub struct LinePrompt<R, W>
+/// `LinePrompt::new(Box::new(io::BufReader::new(io::stdin())), Box::new(io::stdout()))`. Reader and
+/// writer are trait objects so there is one compiled copy of the prompt logic, not one per stream type.
+pub struct LinePrompt<'a>
 {
-    input:  R,
-    output: W
+    input:  Box<dyn BufRead + 'a>,
+    output: Box<dyn Write + 'a>
 }
 
-impl<R: BufRead, W: Write> LinePrompt<R, W>
+impl<'a> LinePrompt<'a>
 {
     /// Creates a prompt on the given answer source and question destination
-    pub fn new(input: R, output: W) -> Self
+    pub fn new(input: Box<dyn BufRead + 'a>, output: Box<dyn Write + 'a>) -> Self
     {
         Self { input, output }
     }
 }
 
-impl<R: BufRead, W: Write> Prompt for LinePrompt<R, W>
+impl Prompt for LinePrompt<'_>
 {
     fn confirm(&mut self, question: &str) -> Result<bool>
     {

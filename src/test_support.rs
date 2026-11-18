@@ -176,3 +176,27 @@ impl RecordInstallation for crate::FileTracker
         self.record_installation_with_owners(file_path, original_sha, template_version, &[lang], &[agent], category);
     }
 }
+
+/// Makes a workspace's tracker unreadable by putting a directory where `tracker.yml` belongs
+pub(crate) fn break_tracker(workspace: &std::path::Path)
+{
+    std::fs::create_dir_all(workspace.join(crate::file_tracker::SLOPCTL_DIR).join("tracker.yml")).expect("create the tracker blocker");
+}
+
+/// Writes a minimal valid catalog to `config_dir`: language `Rust++`, agent `bogus`, and an AGENTS.md template
+pub(crate) fn write_minimal_catalog(config_dir: &std::path::Path)
+{
+    std::fs::create_dir_all(config_dir).expect("create the config dir");
+    std::fs::write(
+        config_dir.join("templates.yml"),
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages:\n  Rust++:\n    files: []\n"
+    )
+    .expect("write templates.yml");
+    std::fs::write(config_dir.join("AGENTS.md"), "# Project\n").expect("write AGENTS.md");
+    std::fs::write(
+        config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
+        "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+         reads_cross_client_skills: true\n"
+    )
+    .expect("write agent-defaults.yml");
+}

@@ -911,3 +911,18 @@ fn test_resolve_language_skills_not_found()
     let err = resolve_language_skills("nonexistent", &config).unwrap_err();
     assert!(err.to_string().contains("not found in templates.yml") == true);
 }
+
+#[test]
+fn test_skill_source_conflicts_orders_shared_groups_by_name()
+{
+    let mut config = minimal_config();
+    config.shared.insert("zeta".to_string(), SharedConfig { files: vec![], skills: vec![skill("zeta/review")] });
+    config.shared.insert("alpha".to_string(), SharedConfig { files: vec![], skills: vec![skill("alpha/review")] });
+
+    let conflicts = skill_source_conflicts(&config);
+    assert_eq!(conflicts.len(), 1);
+    let err = require_unique_skill_sources(&config).unwrap_err().to_string();
+    let alpha = err.find("shared.alpha").expect("alpha is listed");
+    let zeta = err.find("shared.zeta").expect("zeta is listed");
+    assert!(alpha < zeta, "shared groups are reported in name order: {}", err);
+}

@@ -564,7 +564,7 @@ where
     };
     let result = make_manager()
         .map_err(|e| anyhow::anyhow!("Failed to initialize template manager: {}", e))
-        .and_then(|manager| run(cli, &manager, &mut LinePrompt::new(io::BufReader::new(io::stdin()), io::stdout()), &mut io::stdout()));
+        .and_then(|manager| run(cli, &manager, &mut LinePrompt::new(Box::new(io::BufReader::new(io::stdin())), Box::new(io::stdout())), &mut io::stdout()));
     report(result)
 }
 

@@ -283,3 +283,9 @@ pub enum Commands
         global: bool
     }
 }
+
+// `build.rs` also includes this file through `#[path]`, where a plain `mod tests;` would resolve to
+// `src/tests.rs`; the explicit path points to the same file from both places.
+#[cfg(test)]
+#[path = "cli/tests.rs"]
+mod tests;

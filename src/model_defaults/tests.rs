@@ -164,3 +164,33 @@ providers:
     assert!(entry.is_none() == true);
     Ok(())
 }
+
+#[test]
+fn test_parse_model_catalog_defaults_version_and_rejects_invalid_yaml() -> anyhow::Result<()>
+{
+    let catalog = parse_model_catalog("providers:\n  - name: bogus\n    endpoint: http://x\n    models_endpoint: http://x/m\n    default_model: m\n")?;
+    assert_eq!(catalog.version, 1, "a missing version defaults to 1");
+    assert!(parse_model_catalog("providers: [unclosed").is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_parse_model_catalog_rejects_empty_lists_names_and_model_endpoints()
+{
+    let no_providers = parse_model_catalog("version: 1\nproviders: []\n");
+    assert!(no_providers.is_err_and(|e| e.to_string().contains("at least one provider")) == true);
+
+    let no_name = parse_model_catalog("version: 1\nproviders:\n  - name: ' '\n    endpoint: http://x\n    models_endpoint: http://x/m\n    default_model: m\n");
+    assert!(no_name.is_err_and(|e| e.to_string().contains("provider name cannot be empty")) == true);
+
+    let no_models_endpoint = parse_model_catalog("version: 1\nproviders:\n  - name: bogus\n    endpoint: http://x\n    models_endpoint: ''\n    default_model: m\n");
+    assert!(no_models_endpoint.is_err_and(|e| e.to_string().contains("models_endpoint cannot be empty")) == true);
+}
+
+#[test]
+fn test_load_model_catalog_file_reports_a_missing_file() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    assert!(load_model_catalog_file(&dir.path().join("missing.yml")).is_err() == true);
+    Ok(())
+}

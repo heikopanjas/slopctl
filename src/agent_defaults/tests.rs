@@ -364,3 +364,77 @@ agents:
     assert_eq!(agents.len(), 2);
     Ok(())
 }
+
+/// One-agent catalog YAML with the given agent fields appended
+fn catalog_yaml(extra: &str) -> String
+{
+    format!(
+        "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+         reads_cross_client_skills: true\n{}",
+        extra
+    )
+}
+
+#[test]
+fn test_parse_agent_catalog_defaults_the_version() -> anyhow::Result<()>
+{
+    let catalog = parse_agent_catalog(&catalog_yaml("").replace("version: 1\n", ""))?;
+    assert_eq!(catalog.version, 1);
+    Ok(())
+}
+
+#[test]
+fn test_parse_agent_catalog_rejects_invalid_catalogs()
+{
+    let cases = [
+        ("version: 2\nagents: []\n".to_string(), "unsupported agent defaults version"),
+        ("version: 1\nagents: []\n".to_string(), "at least one agent"),
+        (catalog_yaml("").replace("name: bogus", "name: ' '"), "agent name cannot be empty"),
+        (catalog_yaml("    userprofile_skill_dir: 'skills'\n"), "userprofile_skill_dir must start with"),
+        (catalog_yaml("").replace("prompt_dir: '$workspace/.bogus/prompts'", "prompt_dir: ''"), "prompt_dir cannot be empty"),
+        (catalog_yaml("").replace("markers: [.bogus]", "markers: [' ']"), "empty marker path"),
+        (catalog_yaml("").replace("markers: [.bogus]", "markers: ['c:bogus']"), "must be a relative directory path"),
+        (catalog_yaml("").replace("markers: [.bogus]", "markers: ['../bogus']"), "must not escape the workspace")
+    ];
+    for (yaml, expected) in cases
+    {
+        let result = parse_agent_catalog(&yaml);
+        assert!(result.is_err_and(|e| e.to_string().contains(expected)) == true, "expected '{}' for:\n{}", expected, yaml);
+    }
+}
+
+#[test]
+fn test_load_agent_catalog_file_reports_a_missing_file() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    assert!(load_agent_catalog_file(&dir.path().join("missing.yml")).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_userprofile_skill_dir_falls_back_to_the_cross_client_dir() -> anyhow::Result<()>
+{
+    let catalog = parse_agent_catalog(&catalog_yaml("    userprofile_skill_dir: '$userprofile/.bogus/skills'\n"))?;
+    assert_eq!(get_effective_userprofile_skill_dir_from_catalog(&catalog, "bogus"), "$userprofile/.bogus/skills");
+    assert_eq!(get_effective_userprofile_skill_dir_from_catalog(&catalog, "fake"), "$userprofile/.agents/skills", "unknown agents use the cross-client dir");
+    Ok(())
+}
+
+#[test]
+fn test_workspace_skill_search_dirs_skip_userprofile_dirs_and_dedupe_the_cross_client_dir() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let workspace = dir.path();
+    let home = std::path::PathBuf::from("/home/user");
+    let catalog = parse_agent_catalog(
+        "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$userprofile/.bogus/skills'\n    \
+         reads_cross_client_skills: false\n  - name: fake\n    markers: [.fake]\n    prompt_dir: '$workspace/.fake/prompts'\n    skill_dir: \
+         '$workspace/.agents/skills'\n    reads_cross_client_skills: true\n"
+    )?;
+    std::fs::create_dir(workspace.join(".bogus"))?;
+    std::fs::create_dir(workspace.join(".fake"))?;
+
+    let dirs = get_workspace_skill_search_dirs_from_catalog(&catalog, workspace, &home);
+    assert_eq!(dirs, vec![workspace.join(".agents/skills")], "userprofile skill dirs are skipped and the cross-client dir appears once");
+    Ok(())
+}

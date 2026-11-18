@@ -227,11 +227,6 @@ fn validate_marker_path(marker: &str, agent_name: &str) -> Result<()>
         }
     }
 
-    let Some(_file_name) = path.file_name().and_then(|name| name.to_str())
-    else
-    {
-        return Err(anyhow::anyhow!("agent '{}' marker '{}' must be a directory path", agent_name, marker));
-    };
     require!(path.extension().is_none() == true, Err(anyhow::anyhow!("agent '{}' marker '{}' must be a directory path, not a file", agent_name, marker)));
 
     Ok(())
@@ -265,19 +260,11 @@ pub fn resolve_placeholder_path(raw: &str, workspace: &Path, userprofile: &Path)
 /// Return workspace-scoped skill directories using a specific agent catalog
 pub fn get_workspace_skill_search_dirs_from_catalog(catalog: &AgentCatalog, workspace: &Path, userprofile: &Path) -> Vec<PathBuf>
 {
-    let mut dirs: Vec<PathBuf> = detect_all_installed_agents_from_catalog(catalog, workspace)
+    let mut dirs: Vec<PathBuf> = catalog
+        .agents
         .iter()
-        .filter_map(|agent| {
-            let raw = get_skill_dir_from_catalog(catalog, agent)?;
-            if raw.starts_with(PLACEHOLDER_WORKSPACE) == true
-            {
-                Some(resolve_placeholder_path(raw, workspace, userprofile))
-            }
-            else
-            {
-                None
-            }
-        })
+        .filter(|agent| agent.skill_dir.starts_with(PLACEHOLDER_WORKSPACE) == true && agent.markers.iter().any(|marker| workspace.join(marker).exists()) == true)
+        .map(|agent| resolve_placeholder_path(&agent.skill_dir, workspace, userprofile))
         .collect();
 
     let cross_client = resolve_placeholder_path(CROSS_CLIENT_SKILL_DIR, workspace, userprofile);

@@ -560,3 +560,188 @@ fn test_migrate_from_global_nonexistent() -> anyhow::Result<()>
 
     Ok(())
 }
+
+#[test]
+fn test_owner_lists_drop_empty_and_sentinel_owners() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let mut tracker = FileTracker::new(temp_dir.path())?;
+    let file = temp_dir.path().join("a.md");
+    tracker.record_installation_with_owners(&file, "sha".into(), 5, &["".into(), "none".into(), "Rust++".into()], &["".into(), "all".into()], "language".into());
+
+    let metadata = tracker.get_metadata(&file).expect("entry exists");
+    assert_eq!(metadata.lang, vec!["Rust++".to_string()]);
+    assert!(metadata.agent.is_empty() == true);
+    assert!(metadata.would_add_owner_lists(&["none".into()], &["all".into()]) == false, "sentinels never count as new owners");
+    Ok(())
+}
+
+#[test]
+fn test_relative_keys_fall_back_when_the_workspace_does_not_exist() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let missing_workspace = temp_dir.path().join("gone");
+    let tracker = FileTracker::new(&missing_workspace)?;
+    let outside = temp_dir.path().join("elsewhere/file.md");
+    assert!(tracker.is_outside_workspace(&outside) == true, "neither path can be canonicalized, so the absolute path is kept");
+    Ok(())
+}
+
+#[test]
+fn test_calculate_sha256_reports_missing_and_unreadable_files() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    assert!(FileTracker::calculate_sha256(&temp_dir.path().join("missing")).is_err() == true);
+    assert!(FileTracker::calculate_sha256(temp_dir.path()).is_err() == true, "a directory cannot be hashed");
+    Ok(())
+}
+
+#[test]
+fn test_check_modification_reports_an_unreadable_tracked_path() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let mut tracker = FileTracker::new(temp_dir.path())?;
+    let path = temp_dir.path().join("now-a-directory");
+    tracker.record_installation_with_owners(&path, "sha".into(), 5, &[], &[], "agent".into());
+    fs::create_dir_all(&path)?;
+    assert!(tracker.check_modification(&path).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_save_reports_unwritable_tracker_locations() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let blocked_dir = temp_dir.path().join("blocked");
+    fs::create_dir_all(&blocked_dir)?;
+    fs::write(blocked_dir.join(SLOPCTL_DIR), "a file where the .slopctl directory belongs")?;
+    assert!(FileTracker::new(&blocked_dir)?.save().is_err() == true, "the .slopctl directory cannot be created");
+
+    let blocked_file = temp_dir.path().join("blocked-file");
+    fs::create_dir_all(blocked_file.join(SLOPCTL_DIR).join(TRACKER_FILE).join("child"))?;
+    let tracker = FileTracker {
+        workspace:     blocked_file.clone(),
+        metadata_path: blocked_file.join(SLOPCTL_DIR).join(TRACKER_FILE),
+        metadata:      HashMap::new(),
+        unparseable:   Cell::new(false)
+    };
+    assert!(tracker.save().is_err() == true, "tracker.yml is a directory");
+    Ok(())
+}
+
+#[test]
+fn test_save_backs_up_an_unreadable_tracker_only_if_it_still_exists() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path();
+    let tracker_path = workspace.join(SLOPCTL_DIR).join(TRACKER_FILE);
+    fs::create_dir_all(tracker_path.parent().expect("parent"))?;
+
+    fs::write(&tracker_path, "not: [valid")?;
+    let tracker = FileTracker::new(workspace)?;
+    fs::remove_file(&tracker_path)?;
+    tracker.save()?;
+    assert!(tracker_path.with_extension(format!("yml.{}", TRACKER_BACKUP_EXTENSION)).exists() == false, "nothing to back up once the file is gone");
+
+    fs::write(&tracker_path, "not: [valid")?;
+    let tracker = FileTracker::new(workspace)?;
+    fs::create_dir_all(tracker_path.with_extension(format!("yml.{}", TRACKER_BACKUP_EXTENSION)).join("occupied"))?;
+    assert!(tracker.save().is_err() == true, "the backup cannot replace a non-empty directory");
+    Ok(())
+}
+
+/// Legacy global tracker JSON with one entry per (path, workspace) pair
+fn legacy_json(entries: &[(&Path, &Path)]) -> String
+{
+    let map: serde_json::Map<String, serde_json::Value> = entries
+        .iter()
+        .map(|(path, workspace)| {
+            (
+                path.to_string_lossy().to_string(),
+                serde_json::json!({ "original_sha": "sha", "template_version": 5, "installed_date": "2026-01-01T00:00:00+00:00", "lang": null, "category": "agent", "workspace": workspace.to_string_lossy() })
+            )
+        })
+        .collect();
+    serde_json::Value::Object(map).to_string()
+}
+
+#[test]
+fn test_migrate_from_global_handles_unusable_legacy_input() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path().join("ws");
+    fs::create_dir_all(&workspace)?;
+    let workspace_canon = fs::canonicalize(&workspace)?;
+    let global = temp_dir.path().join(LEGACY_TRACKER_FILE);
+
+    fs::create_dir_all(&global)?;
+    assert!(FileTracker::new(&workspace)?.migrate_from_global(&global, true).is_err() == true, "an unreadable legacy file is an error");
+    fs::remove_dir_all(&global)?;
+
+    fs::write(&global, "{ not json")?;
+    assert_eq!(FileTracker::new(&workspace)?.migrate_from_global(&global, true)?, 0, "invalid JSON is treated as empty");
+
+    fs::write(&global, legacy_json(&[(&temp_dir.path().join("outside.md"), &workspace_canon)]))?;
+    assert_eq!(FileTracker::new(&workspace)?.migrate_from_global(&global, true)?, 0, "entries outside the workspace are skipped");
+
+    let missing_workspace = temp_dir.path().join("gone");
+    assert_eq!(FileTracker::new(&missing_workspace)?.migrate_from_global(&global, true)?, 0, "a workspace that does not exist matches nothing");
+    Ok(())
+}
+
+#[test]
+fn test_migrate_from_global_reports_write_failures() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path().join("ws");
+    fs::create_dir_all(&workspace)?;
+    let workspace_canon = fs::canonicalize(&workspace)?;
+    let global = temp_dir.path().join(LEGACY_TRACKER_FILE);
+    let entries = [(workspace_canon.join("a.md"), workspace_canon.clone()), (temp_dir.path().join("other/b.md"), temp_dir.path().join("other"))];
+    let as_refs: Vec<(&Path, &Path)> = entries.iter().map(|(path, ws)| (path.as_path(), ws.as_path())).collect();
+
+    fs::write(workspace.join(SLOPCTL_DIR), "blocks the tracker directory")?;
+    fs::write(&global, legacy_json(&as_refs))?;
+    assert!(FileTracker::new(&workspace)?.migrate_from_global(&global, true).is_err() == true, "the migrated tracker cannot be saved");
+    fs::remove_file(workspace.join(SLOPCTL_DIR))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&global, fs::Permissions::from_mode(0o444))?;
+        let result = FileTracker::new(&workspace)?.migrate_from_global(&global, true);
+        fs::set_permissions(&global, fs::Permissions::from_mode(0o644))?;
+        assert!(result.is_err() == true, "the pruned legacy file cannot be written");
+    }
+    Ok(())
+}
+
+#[test]
+fn test_load_normalizes_empty_owners_from_the_tracker_file() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path();
+    fs::create_dir_all(workspace.join(SLOPCTL_DIR))?;
+    fs::write(
+        workspace.join(SLOPCTL_DIR).join(TRACKER_FILE),
+        "a.md:\n  original_sha: sha\n  template_version: 5\n  installed_date: 2026-01-01T00:00:00+00:00\n  lang: ['', none, Rust++]\n  agent: ['', all]\n  category: \
+         language\n"
+    )?;
+
+    let tracker = FileTracker::new(workspace)?;
+    let metadata = tracker.get_metadata(&workspace.join("a.md")).expect("entry is loaded");
+    assert_eq!(metadata.lang, vec!["Rust++".to_string()], "empty owners and legacy sentinels written by hand are dropped");
+    assert!(metadata.agent.is_empty() == true);
+    assert_eq!(metadata.ref_count, 1);
+    Ok(())
+}
+
+#[test]
+fn test_set_origin_ignores_untracked_paths() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let mut tracker = FileTracker::new(temp_dir.path())?;
+    tracker.set_origin(&temp_dir.path().join("untracked.md"), Some("fake-layer"));
+    assert!(tracker.get_metadata(&temp_dir.path().join("untracked.md")).is_none() == true, "set_origin never creates entries");
+    Ok(())
+}

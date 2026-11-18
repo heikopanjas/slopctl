@@ -195,22 +195,22 @@ fn load_overlay_root(root: &Path, scope: ConfigScope) -> Result<BTreeMap<String,
     let mut loaded = BTreeMap::new();
     require!(root.is_dir() == true, Ok(loaded));
 
-    let mut dirs: Vec<PathBuf> = fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
-    dirs.sort();
+    let mut entries = crate::utils::read_dir_entries(root)?;
+    entries.sort_by_key(|entry| entry.path());
 
-    for agent_dir in dirs
+    for entry in entries
     {
+        let agent_dir = entry.path();
         if agent_dir.is_dir() == true
         {
-            let dir_name = agent_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| anyhow::anyhow!("Overlay directory name is not valid UTF-8: {}", agent_dir.display()))?;
+            // A name that is not valid UTF-8 cannot match a catalog name; lossy is enough to report it.
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
             let file = agent_dir.join(AGENT_OVERLAY_FILE);
             require!(file.is_file() == true, Err(anyhow::anyhow!("Overlay agent directory {} has no {}", agent_dir.display(), AGENT_OVERLAY_FILE)));
 
             let content = fs::read_to_string(&file)?;
-            let (defaults, config) = parse_overlay(&content, dir_name, &agent_dir, scope).map_err(|e| anyhow::anyhow!("Invalid overlay {}: {}", file.display(), e))?;
+            let (defaults, config) =
+                parse_overlay(&content, &dir_name, &agent_dir, scope).map_err(|e| anyhow::anyhow!("Invalid overlay {}: {}", file.display(), e))?;
             loaded.insert(defaults.name.clone(), LoadedOverlay { agent: OverlayAgent { name: defaults.name.clone(), scope, dir: agent_dir }, defaults, config });
         }
     }

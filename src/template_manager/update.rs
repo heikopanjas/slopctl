@@ -20,6 +20,7 @@ impl TemplateManager
     ///
     /// Returns an error if:
     /// - Global templates don't exist
+    /// - Neither a language nor an agent is requested
     /// - Template version is unsupported
     /// - Template generation fails
     pub fn update(&self, options: &template_engine::UpdateOptions) -> Result<()>
@@ -28,6 +29,7 @@ impl TemplateManager
             self.has_global_templates() == true,
             Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
         );
+        require!(options.lang.is_some() == true || options.agent.is_some() == true, Err(anyhow::anyhow!("Specify at least one of --lang or --agent")));
 
         let workspace = &self.workspace;
         let _ = self.try_migrate_tracker(workspace, options.dry_run == false);
@@ -35,7 +37,7 @@ impl TemplateManager
         // No-op re-init guard: when everything requested is already installed (per the
         // tracker, not agent-created marker dirs), init has nothing new to do; the
         // explicit refresh path is 'slopctl update'. --force bypasses for reinstalls.
-        if options.force == false && (options.lang.is_some() || options.agent.is_some())
+        if options.force == false
         {
             let tracker = FileTracker::new(workspace)?;
             let lang_new = options.lang.is_some_and(|lang| tracker.get_installed_languages().iter().any(|installed| installed == lang) == false);
@@ -70,7 +72,7 @@ impl TemplateManager
                 {
                     println!("{} Installing language setup", "→".blue());
                 }
-                else if options.agent.is_some()
+                else
                 {
                     println!("{} Installing agent-specific files", "→".blue());
                 }
@@ -83,3 +85,5 @@ impl TemplateManager
         }
     }
 }
+
+#[cfg(test)] mod tests;

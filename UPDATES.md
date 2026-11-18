@@ -4,6 +4,33 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 23:44 (v23.4.2, coverage of the small and medium files)
+
+- phase 3 of the coverage work: `bom`, `cli`, `model_defaults`, `git`,
+  `smart`, `update`, `file_tracker`, `agent_defaults`, `utils` and
+  `agent_overlay` reach 100% on functions, lines, regions and branches;
+  15 files are now complete
+- new tests cover validation errors, missing and unreadable files
+  (directories in place of files, Unix permissions), broken overlays and
+  catalogs, legacy tracker migration failures, git launch failures and
+  the `doctor --smart` setup and LLM error paths
+- `TemplateManager::update` now requires a language or an agent itself;
+  conditions that could never be false were removed there, in
+  `validate_marker_path` and in the workspace skill-dir lookup
+- directory listings go through `utils::read_dir_entries`, and tracker
+  and legacy-file serialization is chained with the following write, so
+  each has one testable error path instead of an unreachable one
+- `remove_file_and_cleanup_parents` walks `ancestors()` instead of nested
+  `if let` checks; overlay loading takes directory names from the entry
+- `LinePrompt` holds `Box<dyn BufRead>`/`Box<dyn Write>` instead of being
+  generic, so its logic compiles once and is measured once
+- deleted the unused `FileTracker::workspace`; `cli.rs` gained a tests
+  module that also runs clap's `debug_assert` on the CLI definition; it
+  is declared with `#[path = "cli/tests.rs"]` because `build.rs` includes
+  `cli.rs`, and a plain `mod tests;` there made `cargo fmt` fail
+- shared test helpers: `break_tracker`, `write_minimal_catalog`
+- version bump: 23.4.1 to 23.4.2 (PATCH - tests and internal cleanup)
+
 ### 2026-11-18 23:33 (v23.4.1, injected workspace and home directory)
 
 - the working directory and the home directory are now read once, in

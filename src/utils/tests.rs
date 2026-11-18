@@ -218,7 +218,7 @@ fn test_line_prompt_accepts_only_y_as_yes() -> anyhow::Result<()>
 {
     let mut output: Vec<u8> = Vec::new();
     {
-        let mut prompt = LinePrompt::new(std::io::Cursor::new("y\n Y \nn\n\nyes\n"), &mut output);
+        let mut prompt = LinePrompt::new(Box::new(std::io::Cursor::new("y\n Y \nn\n\nyes\n")), Box::new(&mut output));
         assert!(prompt.confirm("first? ")? == true);
         assert!(prompt.confirm("second? ")? == true, "surrounding whitespace and case are ignored");
         assert!(prompt.confirm("third? ")? == false);
@@ -233,12 +233,111 @@ fn test_line_prompt_accepts_only_y_as_yes() -> anyhow::Result<()>
 #[test]
 fn test_line_prompt_reports_io_errors()
 {
-    let write_error = LinePrompt::new(std::io::Cursor::new("y\n"), FailingWriter).confirm("question? ");
+    let write_error = LinePrompt::new(Box::new(std::io::Cursor::new("y\n")), Box::new(FailingWriter)).confirm("question? ");
     assert!(write_error.is_err() == true, "a failing write must be reported");
 
-    let flush_error = LinePrompt::new(std::io::Cursor::new("y\n"), FailingFlush).confirm("question? ");
+    let flush_error = LinePrompt::new(Box::new(std::io::Cursor::new("y\n")), Box::new(FailingFlush)).confirm("question? ");
     assert!(flush_error.is_err() == true, "a failing flush must be reported");
 
-    let read_error = LinePrompt::new(std::io::BufReader::new(FailingReader), Vec::new()).confirm("question? ");
+    let read_error = LinePrompt::new(Box::new(std::io::BufReader::new(FailingReader)), Box::new(Vec::new())).confirm("question? ");
     assert!(read_error.is_err() == true, "a failing read must be reported");
+}
+
+#[test]
+fn test_global_cache_dir_uses_xdg_or_the_home_directory()
+{
+    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = std::env::var("XDG_CACHE_HOME").ok();
+    let home = std::path::Path::new("/home/user");
+
+    unsafe { std::env::set_var("XDG_CACHE_HOME", "/tmp/xdg-cache") };
+    let with_xdg = global_cache_dir(home);
+    unsafe { std::env::remove_var("XDG_CACHE_HOME") };
+    let without_xdg = global_cache_dir(home);
+    if let Some(value) = saved
+    {
+        unsafe { std::env::set_var("XDG_CACHE_HOME", value) };
+    }
+
+    assert_eq!(with_xdg, std::path::PathBuf::from("/tmp/xdg-cache/slopctl/templates"));
+    assert_eq!(without_xdg, std::path::PathBuf::from("/home/user/.cache/slopctl/templates"));
+}
+
+#[test]
+fn test_copy_dir_all_reports_unusable_sources_and_destinations() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("sub"))?;
+    fs::write(src.join("file.txt"), "x")?;
+    fs::write(src.join("sub/inner.txt"), "y")?;
+
+    assert!(copy_dir_all(&dir.path().join("missing"), &dir.path().join("out1")).is_err() == true, "a missing source is reported");
+
+    fs::write(dir.path().join("blocker"), "a file")?;
+    assert!(copy_dir_all(&src, &dir.path().join("blocker/out")).is_err() == true, "the destination cannot be created");
+
+    let file_where_dir_goes = dir.path().join("out2");
+    fs::create_dir_all(&file_where_dir_goes)?;
+    fs::write(file_where_dir_goes.join("sub"), "blocks the subdirectory")?;
+    assert!(copy_dir_all(&src, &file_where_dir_goes).is_err() == true, "a subdirectory copy failure propagates");
+
+    let dir_where_file_goes = dir.path().join("out3");
+    fs::create_dir_all(dir_where_file_goes.join("file.txt"))?;
+    assert!(copy_dir_all(&src, &dir_where_file_goes).is_err() == true, "a file copy failure propagates");
+    Ok(())
+}
+
+#[test]
+fn test_rebase_source_and_safe_relative_path_edge_cases() -> anyhow::Result<()>
+{
+    assert!(rebase_source("skills/a", std::path::Path::new("")).is_err() == true, "an empty base cannot be made absolute");
+    assert!(rebase_source("../a", std::path::Path::new("/base")).is_err() == true);
+    assert_eq!(safe_relative_path("./a/./b")?, std::path::PathBuf::from("a/b"), "current-directory components are dropped");
+    assert!(safe_relative_path(".").is_err_and(|e| e.to_string().contains("must name a file or directory")) == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_rebase_source_rejects_non_utf8_paths()
+{
+    use std::os::unix::ffi::OsStrExt;
+    let base = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff"));
+    assert!(rebase_source("a", base).is_err_and(|e| e.to_string().contains("non-UTF-8")) == true);
+}
+
+#[test]
+fn test_copy_file_with_mkdir_reports_failures() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let source = dir.path().join("source.txt");
+    fs::write(&source, "x")?;
+
+    fs::write(dir.path().join("blocker"), "a file")?;
+    let mkdir_error = copy_file_with_mkdir(&source, &dir.path().join("blocker/sub/target.txt"));
+    assert!(mkdir_error.is_err_and(|e| e.to_string().contains("Failed to create directory")) == true);
+
+    let copy_error = copy_file_with_mkdir(&dir.path().join("missing.txt"), &dir.path().join("target.txt"));
+    assert!(copy_error.is_err_and(|e| e.to_string().contains("Failed to copy")) == true);
+
+    assert!(copy_file_with_mkdir(&source, std::path::Path::new("")).is_err() == true, "a target without a parent still fails cleanly");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_collect_files_recursive_reports_unreadable_subdirectories() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new()?;
+    let locked = dir.path().join("locked");
+    fs::create_dir_all(&locked)?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+
+    let mut files = Vec::new();
+    let result = collect_files_recursive(dir.path(), &mut files);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    assert!(result.is_err() == true, "a subdirectory that cannot be read is reported");
+    Ok(())
 }
