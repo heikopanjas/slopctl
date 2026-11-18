@@ -2890,3 +2890,493 @@ fn test_list_global_shows_template_systems_origins_and_overrides() -> anyhow::Re
     fixture.manager().list_global()?;
     Ok(())
 }
+
+// ── Template engine edge cases ───────────────────────────────────────────────
+
+impl IntegrationFixture
+{
+    /// Rewrites the cached templates.yml with `edit`
+    fn edit_catalog(&self, edit: impl Fn(String) -> String) -> anyhow::Result<()>
+    {
+        let path = self.config_dir.path().join("templates.yml");
+        let catalog = fs::read_to_string(&path)?;
+        fs::write(&path, edit(catalog))?;
+        Ok(())
+    }
+
+    /// Writes a skill with only a SKILL.md into the template cache
+    fn cache_skill(&self, name: &str) -> anyhow::Result<()>
+    {
+        let dir = self.config_dir.path().join("skills").join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\n---\n# {name}\n"))?;
+        Ok(())
+    }
+
+    fn init_with(&self, options: UpdateOptions) -> anyhow::Result<()>
+    {
+        self.manager().update(&options)
+    }
+}
+
+fn init_options<'a>(agent: Option<&'a str>, lang: Option<&'a str>) -> UpdateOptions<'a>
+{
+    UpdateOptions { lang, agent, mission: None, force: false, dry_run: false, partial: None, local_cache_only: false }
+}
+
+#[test]
+fn test_init_places_skills_with_explicit_targets() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.cache_skill("profile-skill-engine")?;
+    fixture.cache_skill("custom-skill-engine")?;
+    fs::write(fixture.config_dir.path().join("single-skill-engine.md"), "# Single file skill\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "skills:\n  - source: 'skills/git-workflow'\n",
+            "skills:\n  - source: 'skills/git-workflow'\n  - source: 'skills/profile-skill-engine'\n    target: '$userprofile'\n  - source: \
+             'skills/custom-skill-engine'\n    target: '$workspace/.custom/skills'\n  - source: single-skill-engine.md\n  - source: skills/ghost-engine\n"
+        )
+    })?;
+    let manager = fixture.manager();
+    let workspace = fixture.workspace().path();
+
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    assert!(workspace.join(".custom/skills/custom-skill-engine/SKILL.md").is_file() == true);
+    assert!(workspace.join(".agents/skills/single-skill-engine.md/single-skill-engine.md").is_file() == true, "a file skill is named after the file");
+    assert!(manager.home.join(".agents/skills/profile-skill-engine/SKILL.md").is_file() == true, "the user profile fallback");
+
+    let other = IntegrationFixture::new()?;
+    fs::copy(fixture.config_dir.path().join("templates.yml"), other.config_dir.path().join("templates.yml"))?;
+    other.cache_skill("profile-skill-engine")?;
+    other.cache_skill("custom-skill-engine")?;
+    fs::write(other.config_dir.path().join("single-skill-engine.md"), "# Single file skill\n")?;
+    other.init(None, Some("Rust++"))?;
+    fs::remove_dir_all(manager.home.join(".agents/skills/profile-skill-engine"))?;
+    Ok(())
+}
+
+#[test]
+fn test_native_agent_with_a_profile_skill_dir_gets_language_skills_in_the_shared_dir() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let defaults = fixture.config_dir.path().join(AGENT_DEFAULTS_FILE);
+    let content = fs::read_to_string(&defaults)?;
+    fs::write(
+        &defaults,
+        format!(
+            "{content}  - name: zed\n    markers:\n      - .zed\n    prompt_dir: '$workspace/.zed/prompts'\n    skill_dir: '$userprofile/.zed-engine/skills'\n    \
+             reads_cross_client_skills: false\n"
+        )
+    )?;
+    fixture.edit_catalog(|catalog| catalog.replace("  foobar: {}\n", "  foobar: {}\n  zed: {}\n"))?;
+    let manager = fixture.manager();
+
+    fixture.init(Some("zed"), Some("Rust++"))?;
+    assert!(fixture.workspace().path().join(".agents/skills/rpp-coding-conventions/SKILL.md").is_file() == true);
+    fixture.init_force(Some("zed"), None)?;
+    assert!(manager.home.join(".zed-engine/skills/rpp-coding-conventions/SKILL.md").is_file() == true, "hydrated into the profile dir");
+    fs::remove_dir_all(manager.home.join(".zed-engine"))?;
+    Ok(())
+}
+
+#[test]
+fn test_init_downloads_url_file_sources_and_url_skills() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog
+            .replace(
+                "      - source: rpp-hint.md\n",
+                "      - source: 'https://github.com/user/repo/blob/main/remote.md'\n        target: '$workspace/REMOTE.md'\n      - source: rpp-hint.md\n"
+            )
+            .replace(
+                "skills:\n  - source: 'skills/git-workflow'\n",
+                "skills:\n  - source: 'skills/git-workflow'\n  - source: 'https://github.com/user/repo/tree/main/skills/remote-skill'\n  - source: 'https://github.com/user/empty'\n"
+            )
+    })?;
+    let mut server = mockito::Server::new();
+    let _file = server.mock("GET", "/user/repo/main/remote.md").with_body("# Remote\n").create();
+    let _skills = server
+        .mock("GET", "/repos/user/repo/tarball/main")
+        .with_body(crate::test_support::github_tarball_at("skills/remote-skill/SKILL.md", b"# Remote skill\n"))
+        .create();
+    let _empty = server.mock("GET", "/repos/user/empty/tarball/main").with_body(crate::test_support::github_tarball_at("README.md", b"# Empty\n")).create();
+    let mut manager = fixture.manager();
+    manager.github = crate::test_support::mock_github(&server);
+    let workspace = fixture.workspace().path().to_path_buf();
+
+    manager.update(&init_options(Some("fake"), Some("Rust++")))?;
+    assert_eq!(fs::read_to_string(workspace.join("REMOTE.md"))?, "# Remote\n");
+    assert!(workspace.join(".agents/skills/remote-skill/SKILL.md").is_file() == true);
+
+    // Refreshing from the cache: a cached URL skill can be selected, a URL file cannot
+    fixture.cache_skill("remote-skill")?;
+    fixture.cache_skill("empty")?;
+    manager.update_partial(&[], &["remote-skill".to_string()], Some("Rust++"), Some("fake"), true, false)?;
+    assert!(manager.update_partial(&["REMOTE.md".to_string()], &[], Some("Rust++"), Some("fake"), true, false).is_err() == true);
+    fs::remove_file(fixture.config_dir.path().join("rpp-format.toml"))?;
+    let missing = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), Some("fake"), true, false);
+    assert!(missing.is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
+
+    // Offline, the URL file is only a warning but the URL skill fails the install
+    assert!(fixture.manager().update(&UpdateOptions { force: true, ..init_options(Some("fake"), Some("Rust++")) }).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_reports_missing_or_unusable_main_templates() -> anyhow::Result<()>
+{
+    let empty = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    let no_cache = crate::test_support::manager_in(empty.path().join("templates"), workspace.path());
+    assert!(no_cache.update(&init_options(Some("fake"), None)).is_err() == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| catalog.replace("main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", ""))?;
+    assert!(fixture.init(Some("fake"), None).is_err_and(|e| e.to_string().contains("Missing 'main'")) == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| catalog.replace("  source: AGENTS.md\n", "  source: 'https://github.com/user/repo/blob/main/AGENTS.md'\n"))?;
+    assert!(fixture.init(Some("fake"), None).is_err() == true, "the main template cannot be downloaded offline");
+
+    let fixture = IntegrationFixture::new()?;
+    fs::remove_file(fixture.config_dir.path().join("AGENTS.md"))?;
+    assert!(fixture.init(Some("fake"), None).is_err_and(|e| e.to_string().contains("Main template not found")) == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("AGENTS.md"), [0xff, 0xfe])?;
+    assert!(fixture.init(Some("fake"), None).is_err() == true, "a main template that is not text");
+    assert!(fixture.merge_dry_run(Some("fake"), None).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_handles_preambles_missions_directories_and_plain_main_templates() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("preamble.md"), "## Preamble\n")?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), [0xff, 0xfe])?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("principles:\n", "preamble:\n  - source: preamble.md\n    target: '$instructions'\n\nprinciples:\n").replace(
+            "  fake:\n    prompts:\n", "  fake:\n    directories:\n      - target: '$workspace/.fake/cache'\n      - target: '$workspace/.fake/cache'\n    prompts:\n"
+        )
+    })?;
+    fixture.init_with(UpdateOptions { mission: Some("Ship small, safe changes."), ..init_options(Some("fake"), Some("Rust++")) })?;
+    let agents_md = fs::read_to_string(fixture.workspace().path().join("AGENTS.md"))?;
+    assert!(agents_md.contains("## Preamble") == true && agents_md.contains("Ship small, safe changes.") == true, "{}", agents_md);
+    assert!(fixture.workspace().path().join(".fake/cache").is_dir() == true);
+
+    // A catalog without fragments installs the main template as is
+    let plain = IntegrationFixture::new()?;
+    fs::write(
+        plain.config_dir.path().join("templates.yml"),
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n  fake: {}\n  foobar: {}\nlanguages: {}\n"
+    )?;
+    plain.init(Some("bogus"), None)?;
+    assert!(fs::read_to_string(plain.workspace().path().join("AGENTS.md"))?.contains(TEMPLATE_MARKER) == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_reports_broken_includes_and_agent_skills_missing_from_the_cache() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| catalog.replace("  CppScript:\n    includes: [cmake]\n", "  CppScript:\n    includes: [ghost]\n"))?;
+    assert!(fixture.init(None, Some("CppScript")).is_err_and(|e| e.to_string().contains("Include 'ghost'")) == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.edit_catalog(|catalog| catalog.replace("  fake:\n    prompts:\n", "  fake:\n    skills:\n      - source: skills/fake-only-engine\n    prompts:\n"))?;
+    assert!(fixture.manager().update_full(None, None, false, false).is_err() == true, "an agent skill missing from the cache");
+    Ok(())
+}
+
+#[test]
+fn test_merge_leaves_out_files_that_are_not_text() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("skills/git-workflow/logo.png"), [0x89, 0x50, 0xff, 0xfe])?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.merge_dry_run(Some("fake"), Some("Rust++"))?;
+    Ok(())
+}
+
+#[test]
+fn test_init_preflight_reports_targets_in_the_way() -> anyhow::Result<()>
+{
+    let preflight_error = |setup: &dyn Fn(&IntegrationFixture) -> anyhow::Result<()>| -> anyhow::Result<String> {
+        let fixture = IntegrationFixture::new()?;
+        setup(&fixture)?;
+        Ok(fixture.init(Some("fake"), Some("Rust++")).err().map(|e| e.to_string()).unwrap_or_default())
+    };
+
+    let agents_md_dir = preflight_error(&|fixture| Ok(fs::create_dir_all(fixture.workspace().path().join("AGENTS.md"))?))?;
+    assert!(agents_md_dir.contains("is a directory") == true, "{}", agents_md_dir);
+    let marker_file = preflight_error(&|fixture| Ok(fs::write(fixture.workspace().path().join(".fake"), "a file")?))?;
+    assert!(marker_file.contains("exists as a file") == true, "{}", marker_file);
+    let parent_file = preflight_error(&|fixture| {
+        fs::create_dir_all(fixture.workspace().path().join(".fake"))?;
+        Ok(fs::write(fixture.workspace().path().join(".fake/commands"), "a file")?)
+    })?;
+    assert!(parent_file.contains("is not a directory") == true, "{}", parent_file);
+    let target_dir = preflight_error(&|fixture| Ok(fs::create_dir_all(fixture.workspace().path().join(".rpp.toml"))?))?;
+    assert!(target_dir.contains("exists as a directory") == true, "{}", target_dir);
+    let duplicate = preflight_error(&|fixture| {
+        fixture.edit_catalog(|catalog| {
+            catalog.replace(
+                "      - source: git-workflow-summary.md\n",
+                "      - source: git-workflow-summary.md\n        target: '$workspace/.rpp.toml'\n      - source: git-workflow-summary.md\n"
+            )
+        })
+    })?;
+    assert!(duplicate.contains("duplicate target") == true, "{}", duplicate);
+    let source_dir = preflight_error(&|fixture| {
+        let source = fixture.config_dir.path().join("rpp-format.toml");
+        fs::remove_file(&source)?;
+        Ok(fs::create_dir_all(&source)?)
+    })?;
+    assert!(source_dir.is_empty() == false, "a source that is a directory cannot be hashed");
+    Ok(())
+}
+
+#[test]
+fn test_init_shares_or_refuses_files_owned_by_another_language() -> anyhow::Result<()>
+{
+    let shared_gitignore = |fixture: &IntegrationFixture| -> anyhow::Result<()> {
+        fs::write(fixture.config_dir.path().join("cppscript-gitignore"), "build/\n")?;
+        fixture.edit_catalog(|catalog| {
+            catalog.replace(
+                "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: shared-gitignore\n",
+                "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: cppscript-gitignore\n"
+            )
+        })
+    };
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    shared_gitignore(&fixture)?;
+    fs::write(fixture.workspace().path().join(".gitignore"), "mine/\n")?;
+    let modified = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(modified.contains("has local modifications") == true, "{}", modified);
+
+    // A merged file whose template moved on is kept, or replaced with --force
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let rpp = fixture.workspace().path().join(".rpp.toml");
+    fs::write(&rpp, "merged = true\n")?;
+    let mut tracker = FileTracker::new(fixture.workspace().path())?;
+    let metadata = tracker.get_metadata(&rpp).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
+    tracker.record_installation_with_template(
+        &rpp,
+        FileTracker::calculate_sha256(&rpp)?,
+        "old-template".into(),
+        5,
+        &metadata.lang,
+        &metadata.agent,
+        metadata.category
+    );
+    tracker.save()?;
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    assert_eq!(fs::read_to_string(&rpp)?, "merged = true\n");
+    fixture.init_force(Some("fake"), Some("Rust++"))?;
+    assert!(fs::read_to_string(&rpp)? != "merged = true\n");
+    Ok(())
+}
+
+#[test]
+fn test_init_dry_run_previews_every_planned_action() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::write(workspace.join("AGENTS.md"), format!("{}\n# From the template\n", TEMPLATE_MARKER))?;
+    fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 140\n")?;
+    fs::create_dir_all(workspace.join(".bogus"))?;
+    let dry_run = |force: bool| fixture.init_with(UpdateOptions { dry_run: true, force, ..init_options(Some("bogus"), Some("Rust++")) });
+    dry_run(false)?;
+
+    fs::write(workspace.join("AGENTS.md"), "# My own notes\n")?;
+    dry_run(false)?;
+    dry_run(true)?;
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, "# My own notes\n");
+    Ok(())
+}
+
+#[test]
+fn test_init_reports_unusable_trackers_and_main_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path();
+    fs::write(workspace.join("AGENTS.md"), [0xff, 0xfe])?;
+    assert!(fixture.init(Some("fake"), Some("Rust++")).is_err() == true, "AGENTS.md is not text");
+    fs::remove_file(workspace.join("AGENTS.md"))?;
+    crate::test_support::break_tracker(workspace);
+    assert!(fixture.init(Some("fake"), Some("Rust++")).is_err() == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_init_reports_targets_it_cannot_write() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let set_mode = |path: &Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+
+    // A file that cannot be written fails the install
+    let prompt = workspace.join(".fake/commands/init-session.md");
+    fs::remove_file(&prompt)?;
+    set_mode(&workspace.join(".fake/commands"), 0o555)?;
+    let copy = fixture.init_force(Some("fake"), Some("Rust++"));
+    set_mode(&workspace.join(".fake/commands"), 0o755)?;
+    assert!(copy.is_err() == true);
+
+    // So does an AGENTS.md that cannot be written, and an unreadable tracked target
+    fs::write(workspace.join("AGENTS.md"), format!("{}\n# From the template\n", TEMPLATE_MARKER))?;
+    set_mode(&workspace.join("AGENTS.md"), 0o444)?;
+    let main = fixture.init_force(Some("fake"), Some("Rust++"));
+    set_mode(&workspace.join("AGENTS.md"), 0o644)?;
+    assert!(main.is_err() == true);
+    set_mode(&workspace.join(".rpp.toml"), 0o000)?;
+    let unreadable = fixture.init_force(Some("fake"), Some("Rust++"));
+    set_mode(&workspace.join(".rpp.toml"), 0o644)?;
+    assert!(unreadable.is_err() == true);
+
+    // A dangling link in a cached skill is no file to install
+    std::os::unix::fs::symlink(workspace.join("missing"), fixture.config_dir.path().join("skills/git-workflow/dangling"))?;
+    fixture.init_force(Some("fake"), Some("Rust++"))?;
+    assert!(workspace.join(".agents/skills/git-workflow/dangling").exists() == false);
+    Ok(())
+}
+
+#[test]
+fn test_engine_reports_a_missing_cache_and_tracker_behind_loaded_catalogs() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let manager = fixture.manager();
+    let catalogs = crate::agent_overlay::load_effective_catalogs(&manager.config_dir, None, &manager.workspace)?;
+    let engine = crate::TemplateEngine::new(&manager);
+
+    crate::test_support::break_tracker(&manager.workspace);
+    assert!(engine.update(&init_options(Some("fake"), Some("Rust++")), &catalogs).is_err() == true);
+    fs::remove_file(manager.config_dir.join("templates.yml"))?;
+    let missing = engine.update(&init_options(Some("fake"), Some("Rust++")), &catalogs);
+    assert!(missing.is_err_and(|e| e.to_string().contains("Global templates not found")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_handles_deleted_shared_and_modified_files_on_another_install() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::remove_file(workspace.join(".rpp.toml"))?;
+    fs::write(workspace.join(".gitignore"), "mine/\n")?;
+    fixture.init_with(UpdateOptions { dry_run: true, ..init_options(Some("bogus"), Some("Rust++")) })?;
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    assert!(workspace.join(".rpp.toml").is_file() == true, "a tracked file that was deleted is installed again");
+    assert_eq!(fs::read_to_string(workspace.join(".gitignore"))?, "mine/\n");
+
+    // An unmodified file owned by one language cannot take another language's different template
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fs::write(fixture.config_dir.path().join("cppscript-gitignore"), "build/\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: shared-gitignore\n",
+            "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: cppscript-gitignore\n"
+        )
+    })?;
+    let shared = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(shared.contains("already owned by another language or agent") == true, "{}", shared);
+
+    // Neither can a merged one whose template moved on
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let gitignore = fixture.workspace().path().join(".gitignore");
+    let mut tracker = FileTracker::new(fixture.workspace().path())?;
+    let metadata = tracker.get_metadata(&gitignore).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
+    tracker.record_installation_with_template(&gitignore, metadata.original_sha.clone(), "old-template".into(), 5, &metadata.lang, &metadata.agent, metadata.category);
+    tracker.save()?;
+    let merged = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(merged.contains("cannot be shared with a new language or agent") == true, "{}", merged);
+    Ok(())
+}
+
+#[test]
+fn test_init_installs_a_plain_main_template_with_a_mission_and_rejects_one_that_is_not_text() -> anyhow::Result<()>
+{
+    let plain = IntegrationFixture::new()?;
+    fs::write(
+        plain.config_dir.path().join("templates.yml"),
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n  fake: {}\n  foobar: {}\nlanguages: {}\n"
+    )?;
+    plain.init_with(UpdateOptions { mission: Some("Keep it simple."), ..init_options(Some("bogus"), None) })?;
+    assert!(fs::read_to_string(plain.workspace().path().join("AGENTS.md"))?.contains("Keep it simple.") == true);
+
+    fs::write(plain.config_dir.path().join("AGENTS.md"), [0xff, 0xfe])?;
+    assert!(plain.init_force(Some("bogus"), None).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_skills_from_urls_need_github_and_the_cache() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "      - source: rpp-hint.md\n", "      - source: 'https://example.com/remote.md'\n        target: '$workspace/REMOTE.md'\n      - source: rpp-hint.md\n"
+        )
+    })?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    assert!(fixture.workspace().path().join("REMOTE.md").exists() == false, "a non-GitHub file URL is only a warning");
+
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n  - source: 'https://example.com/skill'\n")
+    })?;
+    assert!(fixture.init_force(Some("fake"), Some("Rust++")).is_err_and(|e| e.to_string().contains("Invalid GitHub URL for skill")) == true);
+    assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_hydration_reports_language_skills_it_cannot_download() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "    skills:\n      - source: 'skills/rpp-coding-conventions'\n", "    skills:\n      - source: 'https://github.com/user/repo/tree/main/rpp-remote'\n"
+        )
+    })?;
+    let mut server = mockito::Server::new();
+    let _skills = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("rpp-remote/SKILL.md", b"# Remote\n")).create();
+    let mut manager = fixture.manager();
+    manager.github = crate::test_support::mock_github(&server);
+    manager.update(&init_options(Some("fake"), Some("Rust++")))?;
+
+    // Adding the native-only agent offline hydrates the language skill from its URL
+    assert!(fixture.manager().update(&init_options(Some("bogus"), None)).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_refreshes_single_file_skills_from_the_cache() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("single-skill-update.md"), "# Single\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n  - source: single-skill-update.md\n")
+    })?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fs::write(fixture.config_dir.path().join("single-skill-update.md"), "# Single v2\n")?;
+
+    fixture.manager().update_full(None, None, false, false)?;
+    let installed = fixture.workspace().path().join(".agents/skills/single-skill-update.md/single-skill-update.md");
+    assert_eq!(fs::read_to_string(installed)?, "# Single v2\n");
+    Ok(())
+}

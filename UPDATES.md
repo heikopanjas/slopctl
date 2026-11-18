@@ -4,6 +4,27 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-19 00:53 (v23.4.6, coverage of the template engine)
+
+- `template_engine` reaches 100% on functions, lines, regions and
+  branches; only `app` remains
+- partial and full resolution share one file pass and one skill
+  installation path; a partial run only filters targets and selected
+  skills, which removed the separate partial installer and matcher
+- `install_skills` takes a slice of `(name, source)` pairs instead of a
+  generic iterator, so it compiles and is measured once
+- behavior changes: hydrating a native-only agent skips languages that
+  left the catalog instead of failing; a directory where AGENTS.md
+  belongs is reported by preflight instead of an I/O error; agent
+  instructions targeting `$instructions` become fragments like every
+  other section; unreadable entries in a skill directory are skipped;
+  resolution warnings for agent files are listed with the others
+- preflight decides each existing target in one status match; AGENTS.md
+  is written once from its content, and the writes of `update` share one
+  error path; `merge_fragments` and the unused `resolve_target` are gone
+- version bump: 23.4.5 to 23.4.6 (PATCH - tests, internal cleanup and
+  small behavior fixes)
+
 ### 2026-11-19 00:38 (v23.4.5, coverage of merge, remove, verify and list)
 
 - `merge`, `remove`, `verify` and `list` reach 100% on functions, lines,

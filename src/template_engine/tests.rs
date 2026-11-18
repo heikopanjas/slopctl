@@ -251,14 +251,13 @@ static TEMPLATE_BASE: &str = "\
 ";
 
 #[test]
-fn test_merge_fragments_single_category() -> anyhow::Result<()>
+fn test_generate_fresh_main_single_category() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let source = write_template(dir.path(), TEMPLATE_BASE)?;
     let target = dir.path().join("output/AGENTS.md");
     let frag = write_fragment(dir.path(), "rpp.md", "## Rust++ Conventions\n\nUse the configured build tool.")?;
 
-    let engine = TemplateEngine::new(&crate::test_support::manager(dir.path()));
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![(frag, "languages".to_string())], template_version: 5 };
     let options = UpdateOptions {
         lang:             Some("Rust++"),
@@ -270,16 +269,14 @@ fn test_merge_fragments_single_category() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    engine.merge_fragments(&ctx, &options)?;
-
-    let output = fs::read_to_string(&target)?;
+    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
     assert!(output.contains("## Rust++ Conventions") == true);
     assert!(output.contains("<!-- {languages} -->") == true);
     Ok(())
 }
 
 #[test]
-fn test_merge_fragments_multiple_categories() -> anyhow::Result<()>
+fn test_generate_fresh_main_multiple_categories() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let source = write_template(dir.path(), TEMPLATE_BASE)?;
@@ -289,7 +286,6 @@ fn test_merge_fragments_multiple_categories() -> anyhow::Result<()>
     let principles_frag = write_fragment(dir.path(), "principles.md", "## Principles\n\nKeep it simple.")?;
     let lang_frag = write_fragment(dir.path(), "lang.md", "## Rust++\n\nUse the configured linter.")?;
 
-    let engine = TemplateEngine::new(&crate::test_support::manager(dir.path()));
     let ctx = TemplateContext {
         source,
         target: target.clone(),
@@ -306,9 +302,7 @@ fn test_merge_fragments_multiple_categories() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    engine.merge_fragments(&ctx, &options)?;
-
-    let output = fs::read_to_string(&target)?;
+    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
     assert!(output.contains("Build great software") == true);
     assert!(output.contains("Keep it simple") == true);
     assert!(output.contains("Use the configured linter") == true);
@@ -316,13 +310,12 @@ fn test_merge_fragments_multiple_categories() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_merge_fragments_no_lang() -> anyhow::Result<()>
+fn test_generate_fresh_main_no_lang() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let source = write_template(dir.path(), TEMPLATE_BASE)?;
     let target = dir.path().join("output/AGENTS.md");
 
-    let engine = TemplateEngine::new(&crate::test_support::manager(dir.path()));
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
     let options = UpdateOptions {
         lang:             None,
@@ -334,9 +327,7 @@ fn test_merge_fragments_no_lang() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    engine.merge_fragments(&ctx, &options)?;
-
-    let output = fs::read_to_string(&target)?;
+    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
     assert!(output.contains("<!-- {languages} -->") == true);
     // Languages insertion point should be followed by empty content (just newlines)
     assert!(output.contains("<!-- {languages} -->\n\n") == true);
@@ -344,13 +335,12 @@ fn test_merge_fragments_no_lang() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_merge_fragments_custom_mission() -> anyhow::Result<()>
+fn test_generate_fresh_main_custom_mission() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let source = write_template(dir.path(), TEMPLATE_BASE)?;
     let target = dir.path().join("output/AGENTS.md");
 
-    let engine = TemplateEngine::new(&crate::test_support::manager(dir.path()));
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
     let options = UpdateOptions {
         lang:             None,
@@ -362,23 +352,20 @@ fn test_merge_fragments_custom_mission() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    engine.merge_fragments(&ctx, &options)?;
-
-    let output = fs::read_to_string(&target)?;
+    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
     assert!(output.contains("## Mission Statement") == true);
     assert!(output.contains("We build CLI tools.") == true);
     Ok(())
 }
 
 #[test]
-fn test_merge_fragments_removes_template_marker() -> anyhow::Result<()>
+fn test_generate_fresh_main_removes_template_marker() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let content_with_marker = format!("{}\n{}", TEMPLATE_MARKER, TEMPLATE_BASE);
     let source = write_template(dir.path(), &content_with_marker)?;
     let target = dir.path().join("output/AGENTS.md");
 
-    let engine = TemplateEngine::new(&crate::test_support::manager(dir.path()));
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
     let options = UpdateOptions {
         lang:             None,
@@ -390,9 +377,7 @@ fn test_merge_fragments_removes_template_marker() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    engine.merge_fragments(&ctx, &options)?;
-
-    let output = fs::read_to_string(&target)?;
+    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
     assert!(output.contains(TEMPLATE_MARKER) == false);
     Ok(())
 }
@@ -498,15 +483,7 @@ fn test_install_skills_local_to_cross_client_dir() -> anyhow::Result<()>
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("test-skill".to_string(), source_str)];
-    engine.install_skills(
-        skills_input.iter().map(|(n, s)| (n.as_str(), s.as_str())),
-        &skill_base_dir,
-        temp_dir.path(),
-        LANG_NONE,
-        AGENT_ALL,
-        false,
-        &mut files_to_copy
-    )?;
+    engine.install_skills(&skills_input, &skill_base_dir, temp_dir.path(), LANG_NONE, AGENT_ALL, false, &mut files_to_copy)?;
 
     assert_eq!(files_to_copy.len(), 1);
     assert_eq!(files_to_copy[0].target, skill_base_dir.join("test-skill/SKILL.md"));
@@ -531,15 +508,7 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("my-skill".to_string(), source_str)];
-    engine.install_skills(
-        skills_input.iter().map(|(n, s)| (n.as_str(), s.as_str())),
-        &skill_base_dir,
-        temp_dir.path(),
-        LANG_NONE,
-        AGENT_ALL,
-        false,
-        &mut files_to_copy
-    )?;
+    engine.install_skills(&skills_input, &skill_base_dir, temp_dir.path(), LANG_NONE, AGENT_ALL, false, &mut files_to_copy)?;
 
     assert_eq!(files_to_copy.len(), 2);
     let targets: Vec<PathBuf> = files_to_copy.iter().map(|e| e.target.clone()).collect();
