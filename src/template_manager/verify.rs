@@ -267,7 +267,9 @@ impl TemplateManager
     {
         println!("{} Agent catalogs", "→".blue());
 
-        let catalogs = std::env::current_dir().map_err(anyhow::Error::from).and_then(|workspace| load_effective_catalogs(&self.config_dir, &workspace));
+        let catalogs = std::env::current_dir()
+            .map_err(anyhow::Error::from)
+            .and_then(|workspace| load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace));
         let catalogs = match catalogs
         {
             | Ok(c) => c,
@@ -311,7 +313,7 @@ impl TemplateManager
     /// Section L: verify every configured template layer and the merged result
     fn verify_layers(&self, baseline_version: Option<u32>, issues: &mut Vec<String>)
     {
-        let layers = match std::env::current_dir().map_err(anyhow::Error::from).and_then(|workspace| configured_layers(&workspace))
+        let layers = match std::env::current_dir().map_err(anyhow::Error::from).and_then(|workspace| configured_layers(self.global_dir.as_deref(), &workspace))
         {
             | Ok(layers) => layers,
             | Err(e) =>
@@ -346,7 +348,9 @@ impl TemplateManager
         }
 
         if layers.is_empty() == false &&
-            let Ok(catalogs) = std::env::current_dir().map_err(anyhow::Error::from).and_then(|workspace| load_effective_catalogs(&self.config_dir, &workspace))
+            let Ok(catalogs) = std::env::current_dir()
+                .map_err(anyhow::Error::from)
+                .and_then(|workspace| load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace))
         {
             println!("{} Template layer overrides", "→".blue());
             if catalogs.systems.overrides.is_empty() == true

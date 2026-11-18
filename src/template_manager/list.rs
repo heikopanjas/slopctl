@@ -22,7 +22,7 @@ impl TemplateManager
     pub(super) fn installed_agent_names(&self, workspace: &std::path::Path) -> Result<Vec<String>>
     {
         // Detection only needs the agent catalog, so a missing templates.yml is tolerated.
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, workspace)?;
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), workspace)?;
         Ok(agent_defaults::detect_all_installed_agents_from_catalog(&catalogs.agents, workspace))
     }
 
@@ -124,7 +124,7 @@ impl TemplateManager
         {
             println!("  {} Installed at: {}", "✓".green(), self.config_dir.display().to_string().yellow());
 
-            if let Ok(catalogs) = load_effective_catalogs(&self.config_dir, &current_dir)
+            if let Ok(catalogs) = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &current_dir)
             {
                 let config = &catalogs.templates;
                 println!("  {} Template version: {}", "→".blue(), config.version.to_string().green());
@@ -215,7 +215,7 @@ impl TemplateManager
 
         if verbose == true
         {
-            let catalogs = load_effective_catalogs(&self.config_dir, &current_dir).ok();
+            let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &current_dir).ok();
             let managed_files = Self::collect_managed_files(&current_dir, catalogs.as_ref().map(|c| &c.templates), &file_tracker, &agents_md_path);
 
             println!();
@@ -265,7 +265,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        let catalogs = load_effective_catalogs(&self.config_dir, &std::env::current_dir()?)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &std::env::current_dir()?)?;
         let config = &catalogs.templates;
         let layered = catalogs.systems.systems.len() > 1;
 

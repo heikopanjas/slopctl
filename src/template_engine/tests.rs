@@ -1,7 +1,29 @@
 use std::{fs, path::PathBuf};
 
 use super::*;
-use crate::file_tracker::{AGENT_ALL, LANG_NONE};
+use crate::{
+    agent_overlay::load_effective_catalogs,
+    file_tracker::{AGENT_ALL, LANG_NONE}
+};
+
+/// Loads the effective catalogs for the current workspace without global configuration, as a command would
+fn catalogs_for(engine: &TemplateEngine) -> Result<EffectiveCatalogs>
+{
+    engine.require_templates_present()?;
+    load_effective_catalogs(engine.config_dir(), None, &std::env::current_dir()?)
+}
+
+/// `TemplateEngine::update` with the catalogs a command would load
+fn update_with_catalogs(engine: &TemplateEngine, options: &UpdateOptions) -> Result<()>
+{
+    engine.update(options, &catalogs_for(engine)?)
+}
+
+/// `TemplateEngine::resolve_all_files_with` with the catalogs a command would load
+fn resolve_with_catalogs(engine: &TemplateEngine, options: &UpdateOptions) -> Result<ResolvedFiles>
+{
+    engine.resolve_all_files_with(options, &catalogs_for(engine)?)
+}
 
 /// Validates that no two file entries target the same destination path
 ///
@@ -574,7 +596,7 @@ fn test_update_rejects_unknown_agent() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    let result = engine.update(&options);
+    let result = update_with_catalogs(&engine, &options);
     assert!(result.is_err() == true);
     let err = result.unwrap_err().to_string();
     assert!(err.contains("not found in templates.yml") == true);
@@ -601,7 +623,7 @@ fn test_update_rejects_unknown_language() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    let result = engine.update(&options);
+    let result = update_with_catalogs(&engine, &options);
     assert!(result.is_err() == true);
     let err = result.unwrap_err().to_string();
     assert!(err.contains("not found in templates.yml") == true);
@@ -635,7 +657,7 @@ fn test_update_accepts_known_agent() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    let result = engine.update(&options);
+    let result = update_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     assert!(result.is_ok() == true, "{:?}", result.err());
     Ok(())
@@ -665,7 +687,7 @@ fn test_resolve_all_files_includes_agent_marker_directory() -> anyhow::Result<()
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -697,7 +719,7 @@ fn test_update_accepts_known_language() -> anyhow::Result<()>
         local_cache_only: false
     };
 
-    let result = engine.update(&options);
+    let result = update_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     assert!(result.is_ok() == true);
     Ok(())
@@ -744,7 +766,7 @@ fn test_lang_skills_route_to_native_dir_for_bogus() -> anyhow::Result<()>
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -783,7 +805,7 @@ fn test_lang_skills_route_to_cross_client_for_fake() -> anyhow::Result<()>
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -857,7 +879,7 @@ fn test_toplevel_skills_route_to_cross_client_for_fake_from_defaults() -> anyhow
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -896,7 +918,7 @@ fn test_toplevel_skills_route_to_native_dir_for_bogus_from_defaults() -> anyhow:
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -938,7 +960,7 @@ fn test_toplevel_skills_for_native_agent_ignore_existing_cross_client_dir() -> a
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -986,7 +1008,7 @@ fn preflight_toplevel_cross_client_skill(
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options)?;
+    let resolved = resolve_with_catalogs(&engine, &options)?;
     let plan = engine.preflight_installation(&resolved.context, false, &options, &resolved.files, &resolved.directories, &tracker);
     let _ = std::env::set_current_dir(&original_cwd);
     Ok((plan?, resolved.files))
@@ -1142,7 +1164,7 @@ fn test_update_preflight_conflict_writes_nothing() -> anyhow::Result<()>
         partial:          None,
         local_cache_only: false
     };
-    let result = engine.update(&options);
+    let result = update_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
 
     assert!(result.is_err() == true);
@@ -1173,7 +1195,7 @@ fn test_lang_skills_with_no_agents_route_to_cross_client() -> anyhow::Result<()>
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -1208,7 +1230,7 @@ fn test_lang_skills_with_installed_native_agent_route_to_native_dir() -> anyhow:
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -1245,7 +1267,7 @@ fn test_lang_skills_with_mixed_agents_route_to_both_dirs() -> anyhow::Result<()>
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 
@@ -1288,7 +1310,7 @@ fn test_hydrate_language_skills_when_adding_native_agent() -> anyhow::Result<()>
         partial:          None,
         local_cache_only: false
     };
-    let resolved = engine.resolve_all_files(&options);
+    let resolved = resolve_with_catalogs(&engine, &options);
     let _ = std::env::set_current_dir(&original_cwd);
     let resolved = resolved?;
 

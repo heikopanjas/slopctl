@@ -336,7 +336,7 @@ impl TemplateManager
     {
         require!(self.has_global_templates() == true, Vec::new());
 
-        let resolved = load_effective_catalogs(&self.config_dir, workspace).and_then(|catalogs| {
+        let resolved = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace).and_then(|catalogs| {
             let sets = self.resolve_workspace_sets(&catalogs, tracker, workspace, None, None, false, true)?;
             Ok((catalogs, sets))
         });

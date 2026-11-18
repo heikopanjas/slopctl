@@ -4,6 +4,30 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 22:53 (v23.3.13, injected global config directory)
+
+- removed the `#[cfg(test)]`/`#[cfg(not(test))]` switches in
+  `agent_overlay.rs`; in tests they replaced the real global layer and
+  overlay lookup, so that code was never compiled or measured in tests
+- the global config directory is now resolved once in
+  `TemplateManager::new` and stored as `TemplateManager.global_dir`; the
+  catalog loaders, `configured_layers`, `EffectiveConfig::load`,
+  `Config::load_global`/`save_global`, the source resolvers in `app.rs`,
+  `handle_config` and the merge provider lookup take it as a parameter
+- `None` means no global configuration; tests use `None` or a temp dir,
+  so they no longer read the developer's real `~/.config/slopctl`
+  (`test_handle_config_global_list` and the `app` source resolvers did)
+- the merge provider tests drop their `XDG_CONFIG_HOME` workaround
+- `TemplateEngine::update` takes preloaded catalogs; the self-loading
+  `resolve_all_files` wrapper is gone
+- deleted the unused `Config::load`, `Config::save` and
+  `Config::get_config_path` shims
+- new tests cover global overlays and global layers through the public
+  loaders, and `TemplateManager::new` reading `XDG_CACHE_HOME` and
+  `XDG_CONFIG_HOME`
+- behavior is unchanged; checked on the binary with temporary XDG dirs
+- version bump: 23.3.12 to 23.3.13 (PATCH - internal refactor)
+
 ### 2026-11-18 22:37 (v23.3.12, injectable confirmation prompts)
 
 - replaced `confirm_action`, which read stdin and wrote stdout directly,

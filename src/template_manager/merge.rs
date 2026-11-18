@@ -127,7 +127,7 @@ impl TemplateManager
 
         // Without --agent, union the resolved content across all detected agents so
         // every agent's instruction and prompt files participate in the merge.
-        let catalogs = load_effective_catalogs(&self.config_dir, &workspace)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
         let content_map = if options.agent.is_some() == true
         {
             engine.build_target_content_map(&update_options, &catalogs)?
@@ -177,7 +177,7 @@ impl TemplateManager
         let client = if needs_llm == true
         {
             let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
-            let (provider_name, model_name) = Self::resolve_provider_and_model(&catalog)?;
+            let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
             let provider_enum = Provider::from_name(&provider_name)?;
             let client = LlmClient::new(provider_enum, model_name.as_deref(), &catalog)?;
             println!("{} Using provider: {} ({})", "→".blue(), client.provider_name().green(), client.model_name().yellow());
@@ -430,9 +430,9 @@ impl TemplateManager
     /// Priority: config `merge.provider` > auto-detect from environment API keys
     /// (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`).
     /// Model: config `merge.model` > None (provider default used later).
-    pub(super) fn resolve_provider_and_model(catalog: &ModelCatalog) -> Result<(String, Option<String>)>
+    pub(super) fn resolve_provider_and_model(&self, catalog: &ModelCatalog) -> Result<(String, Option<String>)>
     {
-        let config = std::env::current_dir().ok().and_then(|cwd| EffectiveConfig::load(&cwd).ok());
+        let config = std::env::current_dir().ok().and_then(|cwd| EffectiveConfig::load(self.global_dir.as_deref(), &cwd).ok());
 
         let provider = if let Some(ref c) = config &&
             let Some(p) = c.get("merge.provider")

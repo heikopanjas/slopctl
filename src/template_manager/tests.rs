@@ -9,7 +9,7 @@ fn test_download_or_copy_templates_local_missing_templates_yml_errors() -> anyho
     let config_dir = tempfile::TempDir::new()?;
     fs::write(source.path().join("stray.md"), "# not a catalog\n")?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf() };
+    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
     let result = manager.download_or_copy_templates(&source.path().to_string_lossy());
 
     assert!(result.is_err() == true);
@@ -25,7 +25,7 @@ fn test_download_or_copy_templates_local_invalid_yaml_errors() -> anyhow::Result
     let config_dir = tempfile::TempDir::new()?;
     fs::write(source.path().join("templates.yml"), "languages: [not, a, map\n")?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf() };
+    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
     let result = manager.download_or_copy_templates(&source.path().to_string_lossy());
 
     assert!(result.is_err() == true);
@@ -41,7 +41,7 @@ fn test_download_or_copy_templates_local_valid_source_copies() -> anyhow::Result
     fs::write(source.path().join("templates.yml"), "version: 5\nlanguages: {}\n")?;
     fs::write(source.path().join("AGENTS.md"), "# Template\n")?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf() };
+    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
     manager.download_or_copy_templates(&source.path().to_string_lossy())?;
 
     assert!(config_dir.path().join("templates.yml").exists() == true);
@@ -60,7 +60,7 @@ fn test_download_or_copy_templates_local_refetch_drops_stale_files() -> anyhow::
     fs::write(source.path().join("skills/review/SKILL.md"), "# Review\n")?;
     fs::write(source.path().join("skills/review/old.md"), "# Dropped upstream\n")?;
 
-    let manager = TemplateManager { config_dir: config_dir.clone() };
+    let manager = TemplateManager { config_dir: config_dir.clone(), global_dir: None };
     manager.download_or_copy_templates(&source.path().to_string_lossy())?;
     fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "version: 1\nagents: []\n")?;
 
@@ -82,7 +82,7 @@ fn test_download_or_copy_templates_failed_fetch_keeps_existing_cache() -> anyhow
     let config_dir = cache_root.path().join("templates");
     fs::write(source.path().join("templates.yml"), "version: 5\nlanguages: {}\n")?;
 
-    let manager = TemplateManager { config_dir: config_dir.clone() };
+    let manager = TemplateManager { config_dir: config_dir.clone(), global_dir: None };
     manager.download_or_copy_templates(&source.path().to_string_lossy())?;
     fs::write(source.path().join("templates.yml"), "languages: [broken\n")?;
 
@@ -138,4 +138,23 @@ fn test_skill_root_from_non_skill_path()
 {
     let path = PathBuf::from("/project/.bogus/commands/my-prompt.md");
     assert_eq!(TemplateManager::skill_root_from_path(&path), None);
+}
+
+#[test]
+fn test_new_resolves_cache_and_global_config_dirs_from_environment() -> anyhow::Result<()>
+{
+    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = tempfile::TempDir::new()?;
+    let config = tempfile::TempDir::new()?;
+    unsafe { std::env::set_var("XDG_CACHE_HOME", cache.path()) };
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", config.path()) };
+
+    let manager = TemplateManager::new();
+
+    unsafe { std::env::remove_var("XDG_CACHE_HOME") };
+    unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
+    let manager = manager?;
+    assert_eq!(manager.config_dir, cache.path().join("slopctl").join("templates"));
+    assert_eq!(manager.global_dir, Some(config.path().join("slopctl")));
+    Ok(())
 }

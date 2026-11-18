@@ -85,7 +85,7 @@ impl TemplateManager
     pub fn smart_doctor(&self) -> Result<Vec<SmartIssue>>
     {
         let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
-        let (provider_name, model_name) = Self::resolve_provider_and_model(&catalog)?;
+        let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
         let provider = Provider::from_name(&provider_name)?;
         let client = LlmClient::new(provider, model_name.as_deref(), &catalog)?;
 

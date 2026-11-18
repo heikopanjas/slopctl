@@ -69,16 +69,14 @@ fn test_resolve_provider_no_env_no_config_returns_error()
     let saved_a = std::env::var("ANTHROPIC_API_KEY").ok();
     let saved_o = std::env::var("OPENAI_API_KEY").ok();
     let saved_m = std::env::var("MISTRAL_API_KEY").ok();
-    let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
     unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
     unsafe { std::env::remove_var("OPENAI_API_KEY") };
     unsafe { std::env::remove_var("MISTRAL_API_KEY") };
-    // Isolate the global config so a developer's ~/.config/slopctl/config.yml
-    // (which may set merge.provider) cannot leak into this test.
+    // An empty global config dir, so merge.provider/merge.model cannot leak in.
     let config_temp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("XDG_CONFIG_HOME", config_temp.path()) };
 
-    let result = TemplateManager::resolve_provider_and_model(&test_model_catalog());
+    let result = TemplateManager { config_dir: config_temp.path().join("cache"), global_dir: Some(config_temp.path().to_path_buf()) }
+        .resolve_provider_and_model(&test_model_catalog());
     assert!(result.is_err() == true);
     assert!(result.unwrap_err().to_string().contains("No LLM provider") == true);
 
@@ -94,14 +92,6 @@ fn test_resolve_provider_no_env_no_config_returns_error()
     {
         unsafe { std::env::set_var("MISTRAL_API_KEY", k) };
     }
-    if let Some(v) = saved_xdg
-    {
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", v) };
-    }
-    else
-    {
-        unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
-    }
 }
 
 #[test]
@@ -116,15 +106,14 @@ fn test_resolve_provider_detects_openai_from_env()
     let saved_a = std::env::var("ANTHROPIC_API_KEY").ok();
     let saved_o = std::env::var("OPENAI_API_KEY").ok();
     let saved_m = std::env::var("MISTRAL_API_KEY").ok();
-    let saved_xdg = std::env::var("XDG_CONFIG_HOME").ok();
     unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
     unsafe { std::env::set_var("OPENAI_API_KEY", "test-key") };
     unsafe { std::env::remove_var("MISTRAL_API_KEY") };
-    // Isolate global config so merge.provider/merge.model cannot leak in.
+    // An empty global config dir, so merge.provider/merge.model cannot leak in.
     let config_temp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("XDG_CONFIG_HOME", config_temp.path()) };
 
-    let result = TemplateManager::resolve_provider_and_model(&test_model_catalog());
+    let result = TemplateManager { config_dir: config_temp.path().join("cache"), global_dir: Some(config_temp.path().to_path_buf()) }
+        .resolve_provider_and_model(&test_model_catalog());
     assert!(result.is_ok() == true);
     let (provider, _model) = result.unwrap();
     assert_eq!(provider, "openai");
@@ -141,14 +130,6 @@ fn test_resolve_provider_detects_openai_from_env()
     if let Some(k) = saved_m
     {
         unsafe { std::env::set_var("MISTRAL_API_KEY", k) };
-    }
-    if let Some(v) = saved_xdg
-    {
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", v) };
-    }
-    else
-    {
-        unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
     }
 }
 

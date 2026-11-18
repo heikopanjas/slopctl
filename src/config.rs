@@ -177,10 +177,10 @@ impl Config
         Ok(config_dir.join("slopctl"))
     }
 
-    /// Returns the path to the **global** config file (`config.yml` inside [`Self::get_global_dir`])
-    pub fn get_global_path() -> Result<PathBuf>
+    /// Returns the path of the **global** config file inside a global config directory
+    pub fn global_path_in(global_dir: &Path) -> PathBuf
     {
-        Ok(Self::get_global_dir()?.join("config.yml"))
+        global_dir.join("config.yml")
     }
 
     /// Returns the path to the **workspace-local** config file
@@ -189,26 +189,18 @@ impl Config
         workspace.join(SLOPCTL_DIR).join("config.yml")
     }
 
-    /// Compatibility shim — delegates to [`Self::get_global_path`]
-    pub fn get_config_path() -> Result<PathBuf>
-    {
-        Self::get_global_path()
-    }
-
     // ── load / save (global) ──────────────────────────────────────
 
-    /// Load the global configuration file (returns default if missing)
-    pub fn load_global() -> Result<Self>
+    /// Load the global configuration file from `global_dir` (returns default if missing)
+    pub fn load_global(global_dir: &Path) -> Result<Self>
     {
-        let path = Self::get_global_path()?;
-        Self::load_from(&path)
+        Self::load_from(&Self::global_path_in(global_dir))
     }
 
-    /// Save to the global configuration file
-    pub fn save_global(&self) -> Result<()>
+    /// Save to the global configuration file in `global_dir`
+    pub fn save_global(&self, global_dir: &Path) -> Result<()>
     {
-        let path = Self::get_global_path()?;
-        Self::save_to(self, &path)
+        Self::save_to(self, &Self::global_path_in(global_dir))
     }
 
     // ── load / save (workspace) ───────────────────────────────────
@@ -225,20 +217,6 @@ impl Config
     {
         let path = Self::get_workspace_path(workspace);
         Self::save_to(self, &path)
-    }
-
-    // ── compatibility shims ───────────────────────────────────────
-
-    /// Compatibility shim — delegates to [`Self::load_global`]
-    pub fn load() -> Result<Self>
-    {
-        Self::load_global()
-    }
-
-    /// Compatibility shim — delegates to [`Self::save_global`]
-    pub fn save(&self) -> Result<()>
-    {
-        self.save_global()
     }
 
     // ── internal helpers ──────────────────────────────────────────
@@ -574,11 +552,18 @@ pub struct EffectiveConfig
 
 impl EffectiveConfig
 {
-    /// Load both workspace and global config files
-    pub fn load(workspace: &Path) -> Result<Self>
+    /// Load the workspace config and, when `global_dir` is given, the global config
+    ///
+    /// `global_dir` comes from [`Config::get_global_dir`] once per process (see
+    /// `TemplateManager::new`); `None` means no global configuration, as in tests.
+    pub fn load(global_dir: Option<&Path>, workspace: &Path) -> Result<Self>
     {
         let ws = Config::load_workspace(workspace)?;
-        let gl = Config::load_global()?;
+        let gl = match global_dir
+        {
+            | Some(dir) => Config::load_global(dir)?,
+            | None => Config::default()
+        };
         Ok(Self { workspace: ws, global: gl })
     }
 

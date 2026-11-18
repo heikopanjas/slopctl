@@ -129,7 +129,7 @@ impl TemplateManager
     {
         let current_dir = std::env::current_dir()?;
         let _ = self.try_migrate_tracker(&current_dir, dry_run == false);
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, &current_dir)?;
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &current_dir)?;
         // A catalog mismatch must not block removal: tracker records still identify the agent's files.
         if let Some(agent_name) = agent &&
             let Err(mismatch) = catalogs.require_agent_consistent(agent_name)
@@ -786,7 +786,7 @@ impl TemplateManager
 
         file_tracker.save()?;
 
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, &current_dir)?;
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &current_dir)?;
         for name in agent_defaults::list_agent_names_from_catalog(&catalogs.agents)
         {
             for dir in agent_defaults::get_workspace_marker_dirs_from_catalog(&catalogs.agents, name, &current_dir)
@@ -842,7 +842,7 @@ impl TemplateManager
 
         // Collect agent files from BoM (template-defined), canonicalized to
         // absolute paths so they dedup correctly against FileTracker entries.
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, current_dir)?;
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
         {
             let bom = BillOfMaterials::from_template_config(&catalogs.templates);
             for agent in &bom.get_agent_names()

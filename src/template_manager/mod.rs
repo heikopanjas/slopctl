@@ -41,7 +41,9 @@ use crate::{
 /// `$HOME/.cache/slopctl/templates` — same on all platforms).
 pub struct TemplateManager
 {
-    pub(crate) config_dir: PathBuf
+    pub(crate) config_dir: PathBuf,
+    /// Global config directory (`config.yml`, layers, agent overlays); `None` disables global configuration
+    pub(crate) global_dir: Option<PathBuf>
 }
 
 impl TemplateManager
@@ -57,8 +59,9 @@ impl TemplateManager
     pub fn new() -> Result<Self>
     {
         let config_dir = crate::utils::global_cache_dir()?;
+        let global_dir = Some(crate::config::Config::get_global_dir()?);
 
-        Ok(Self { config_dir })
+        Ok(Self { config_dir, global_dir })
     }
 
     /// Checks if global templates exist
@@ -119,7 +122,7 @@ impl TemplateManager
     /// Returns an error if the layer configuration is invalid or a fetch fails
     pub fn fetch_layers(&self, workspace: &Path, only_missing: bool, dry_run: bool) -> Result<()>
     {
-        for (spec, scope) in crate::agent_overlay::configured_layers(workspace)?
+        for (spec, scope) in crate::agent_overlay::configured_layers(self.global_dir.as_deref(), workspace)?
         {
             let dir = template_layer::layer_cache_dir(&self.config_dir, &spec.id);
             let current = SourceManifest::read(&dir).ok().flatten().is_some_and(|manifest| manifest.matches(&spec) == true);

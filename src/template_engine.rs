@@ -15,7 +15,7 @@ use owo_colors::OwoColorize;
 
 use crate::{
     Result, agent_defaults,
-    agent_overlay::{EffectiveCatalogs, load_effective_catalogs},
+    agent_overlay::EffectiveCatalogs,
     bom::{self, TemplateConfig},
     file_tracker::{AGENT_ALL, FileStatus, FileTracker, LANG_NONE},
     github,
@@ -691,29 +691,6 @@ impl<'a> TemplateEngine<'a>
             };
             resolved == normalized_target
         })
-    }
-
-    /// Resolves all files, fragments, and directories from templates.yml for the given options
-    ///
-    /// Walks every section of the template configuration (main, principles, mission,
-    /// languages, integration, agents, skills) and produces the complete set of
-    /// (source, target) file pairs, AGENTS.md fragments, and directories to create.
-    ///
-    /// This is the shared pipeline used by both `update()` (init) and the merge command.
-    ///
-    /// # Arguments
-    ///
-    /// * `options` - Aggregated CLI parameters controlling which sections are resolved
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if global templates are missing, agent/language validation fails,
-    /// or any source resolution fails
-    pub fn resolve_all_files(&self, options: &UpdateOptions) -> Result<ResolvedFiles>
-    {
-        self.require_templates_present()?;
-        let catalogs = load_effective_catalogs(self.config_dir, &std::env::current_dir()?)?;
-        self.resolve_all_files_with(options, &catalogs)
     }
 
     /// Fails with an actionable message when the global template cache is missing
@@ -1468,6 +1445,7 @@ impl<'a> TemplateEngine<'a>
     /// # Arguments
     ///
     /// * `options` - Aggregated CLI parameters for the update operation
+    /// * `catalogs` - Effective catalogs (baseline, layers, overlays)
     ///
     /// # Errors
     ///
@@ -1475,9 +1453,10 @@ impl<'a> TemplateEngine<'a>
     /// - Global templates don't exist
     /// - Local modifications detected and force is false
     /// - Copy operations fail
-    pub fn update(&self, options: &UpdateOptions) -> Result<()>
+    pub fn update(&self, options: &UpdateOptions, catalogs: &EffectiveCatalogs) -> Result<()>
     {
-        let resolved = self.resolve_all_files(options)?;
+        self.require_templates_present()?;
+        let resolved = self.resolve_all_files_with(options, catalogs)?;
         let ctx = &resolved.context;
 
         let workspace = std::env::current_dir()?;

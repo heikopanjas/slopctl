@@ -96,10 +96,10 @@ struct AgentOverlayFile
 ///
 /// Returns an error if a shipped catalog cannot be loaded, a configured layer is unusable, an
 /// overlay is malformed, or an overlay name clashes with a shipped agent.
-pub fn load_effective_catalogs(config_dir: &Path, workspace: &Path) -> Result<EffectiveCatalogs>
+pub fn load_effective_catalogs(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
-    let layers = configured_layers(workspace)?;
-    load_effective_catalogs_from(config_dir, global_overlay_root().as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, false)
+    let layers = configured_layers(global_dir, workspace)?;
+    load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, false)
 }
 
 /// Like [`load_effective_catalogs`], but a missing shipped catalog file counts as empty
@@ -111,45 +111,31 @@ pub fn load_effective_catalogs(config_dir: &Path, workspace: &Path) -> Result<Ef
 ///
 /// Returns an error if a shipped catalog exists but is invalid, an overlay is malformed, or an
 /// overlay name clashes with a shipped agent. Unusable template layers are skipped with a warning.
-pub fn load_effective_catalogs_lenient(config_dir: &Path, workspace: &Path) -> Result<EffectiveCatalogs>
+pub fn load_effective_catalogs_lenient(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
-    let layers = configured_layers(workspace).unwrap_or_else(|e| {
+    let layers = configured_layers(global_dir, workspace).unwrap_or_else(|e| {
         eprintln!("! Ignoring template layers: {}", e);
         Vec::new()
     });
-    load_effective_catalogs_from(config_dir, global_overlay_root().as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, true)
+    load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, true)
 }
 
 /// Configured template layers for a workspace, in precedence order
 ///
-/// Unit tests read only the workspace config so they never see the developer's global config.
+/// `global_dir` is the global config directory, or `None` to use the workspace config only.
 ///
 /// # Errors
 ///
 /// Returns an error if a config file cannot be parsed or the layer configuration is invalid
-pub fn configured_layers(workspace: &Path) -> Result<Vec<(LayerSpec, ConfigScope)>>
+pub fn configured_layers(global_dir: Option<&Path>, workspace: &Path) -> Result<Vec<(LayerSpec, ConfigScope)>>
 {
-    #[cfg(test)]
-    {
-        EffectiveConfig { workspace: crate::config::Config::load_workspace(workspace)?, global: crate::config::Config::default() }.layers()
-    }
-    #[cfg(not(test))]
-    {
-        EffectiveConfig::load(workspace)?.layers()
-    }
+    EffectiveConfig::load(global_dir, workspace)?.layers()
 }
 
-/// Global overlay root; disabled in unit tests so they never read the developer's real config
-fn global_overlay_root() -> Option<PathBuf>
+/// Global overlay root inside the global config directory, if there is one
+fn global_overlay_root(global_dir: Option<&Path>) -> Option<PathBuf>
 {
-    #[cfg(test)]
-    {
-        None
-    }
-    #[cfg(not(test))]
-    {
-        crate::config::Config::get_global_dir().ok().map(|dir| dir.join(AGENT_OVERLAY_DIR))
-    }
+    global_dir.map(|dir| dir.join(AGENT_OVERLAY_DIR))
 }
 
 fn load_effective_catalogs_from(

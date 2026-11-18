@@ -204,45 +204,37 @@ fn test_config_serde_uses_camel_case_for_fallback_uri() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_config_save_and_load() -> anyhow::Result<()>
+fn test_config_save_and_load_global() -> anyhow::Result<()>
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::TempDir::new()?;
-    unsafe { env::set_var("XDG_CONFIG_HOME", dir.path()) };
 
     let mut config = Config::default();
     config.set("templates.uri", "https://test.com")?;
-    config.save()?;
+    config.save_global(dir.path())?;
 
-    let loaded = Config::load()?;
+    assert!(Config::global_path_in(dir.path()).exists() == true);
+    let loaded = Config::load_global(dir.path())?;
     assert_eq!(loaded.get("templates.uri").ok_or_else(|| anyhow::anyhow!("templates.uri not set"))?, "https://test.com");
-
-    unsafe { env::remove_var("XDG_CONFIG_HOME") };
     Ok(())
 }
 
 #[test]
-fn test_config_load_missing_file() -> anyhow::Result<()>
+fn test_config_load_global_missing_file() -> anyhow::Result<()>
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::TempDir::new()?;
-    unsafe { env::set_var("XDG_CONFIG_HOME", dir.path()) };
-
-    let loaded = Config::load()?;
+    let loaded = Config::load_global(dir.path())?;
     assert!(loaded.templates.uri.is_none() == true);
-
-    unsafe { env::remove_var("XDG_CONFIG_HOME") };
     Ok(())
 }
 
 #[test]
-fn test_config_get_config_path_xdg() -> anyhow::Result<()>
+fn test_config_global_path_follows_xdg() -> anyhow::Result<()>
 {
     let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { env::set_var("XDG_CONFIG_HOME", "/tmp/test-xdg") };
-    let path = Config::get_config_path()?;
-    assert_eq!(path, PathBuf::from("/tmp/test-xdg/slopctl/config.yml"));
+    let path = Config::global_path_in(&Config::get_global_dir()?);
     unsafe { env::remove_var("XDG_CONFIG_HOME") };
+    assert_eq!(path, PathBuf::from("/tmp/test-xdg/slopctl/config.yml"));
     Ok(())
 }
 
@@ -291,13 +283,13 @@ fn test_effective_config_workspace_wins() -> anyhow::Result<()>
     let mut global = Config::default();
     global.set("templates.uri", "https://global.example.com")?;
     global.set("merge.provider", "openai")?;
-    global.save_global()?;
+    global.save_global(global_dir.path())?;
 
     let mut ws = Config::default();
     ws.set("templates.uri", "https://workspace.example.com")?;
     ws.save_workspace(ws_dir.path())?;
 
-    let effective = EffectiveConfig::load(ws_dir.path())?;
+    let effective = EffectiveConfig::load(Some(global_dir.path()), ws_dir.path())?;
     assert_eq!(effective.get("templates.uri").ok_or_else(|| anyhow::anyhow!("not set"))?, "https://workspace.example.com");
     assert_eq!(effective.get("merge.provider").ok_or_else(|| anyhow::anyhow!("not set"))?, "openai");
 
@@ -316,13 +308,13 @@ fn test_effective_config_get_with_origin() -> anyhow::Result<()>
     let mut global = Config::default();
     global.set("merge.provider", "openai")?;
     global.set("merge.model", "gpt-4o")?;
-    global.save_global()?;
+    global.save_global(global_dir.path())?;
 
     let mut ws = Config::default();
     ws.set("merge.model", "claude-opus-4-6")?;
     ws.save_workspace(ws_dir.path())?;
 
-    let effective = EffectiveConfig::load(ws_dir.path())?;
+    let effective = EffectiveConfig::load(Some(global_dir.path()), ws_dir.path())?;
     let (val, scope) = effective.get_with_origin("merge.model").ok_or_else(|| anyhow::anyhow!("not set"))?;
     assert_eq!(val, "claude-opus-4-6");
     assert_eq!(scope, ConfigScope::Workspace);
@@ -348,14 +340,14 @@ fn test_effective_config_list_with_origin_deterministic_order() -> anyhow::Resul
     let mut global = Config::default();
     global.set("merge.provider", "openai")?;
     global.set("templates.uri", "https://global.example.com")?;
-    global.save_global()?;
+    global.save_global(global_dir.path())?;
 
     let mut ws = Config::default();
     ws.set("templates.uri", "/local/path")?;
     ws.set("merge.model", "claude-opus-4-6")?;
     ws.save_workspace(ws_dir.path())?;
 
-    let effective = EffectiveConfig::load(ws_dir.path())?;
+    let effective = EffectiveConfig::load(Some(global_dir.path()), ws_dir.path())?;
     let list = effective.list_with_origin();
 
     let keys: Vec<&String> = list.keys().collect();
@@ -432,7 +424,8 @@ fn test_config_unset_merge_model() -> anyhow::Result<()>
 fn test_get_global_dir_is_parent_of_global_path() -> Result<()>
 {
     let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(Config::get_global_dir()?, Config::get_global_path()?.parent().unwrap());
+    let global_dir = Config::get_global_dir()?;
+    assert_eq!(Config::global_path_in(&global_dir).parent(), Some(global_dir.as_path()));
     Ok(())
 }
 

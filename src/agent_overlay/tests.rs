@@ -277,3 +277,43 @@ fn test_catalog_mismatches_reports_both_directions()
     assert!(mismatches[0].contains("'fake'") == true);
     assert!(mismatches[1].contains("'extra'") == true);
 }
+
+#[test]
+fn test_load_effective_catalogs_reads_overlays_from_the_global_config_dir() -> Result<()>
+{
+    let cache = shipped_cache();
+    let global = TempDir::new()?;
+    let ws = TempDir::new()?;
+    write_overlay(&global.path().join(AGENT_OVERLAY_DIR), "fake", FAKE_OVERLAY);
+
+    let with_global = load_effective_catalogs(cache.path(), Some(global.path()), ws.path())?;
+    assert_eq!(with_global.overlay("fake").map(|overlay| overlay.scope), Some(ConfigScope::Global));
+
+    let lenient = load_effective_catalogs_lenient(cache.path(), Some(global.path()), ws.path())?;
+    assert!(lenient.overlay("fake").is_some() == true, "the lenient loader reads the same global overlays");
+
+    let without_global = load_effective_catalogs(cache.path(), None, ws.path())?;
+    assert!(without_global.overlay("fake").is_none() == true, "no global config dir means no global overlays");
+    Ok(())
+}
+
+#[test]
+fn test_configured_layers_reads_global_and_workspace_config() -> Result<()>
+{
+    let global = TempDir::new()?;
+    let ws = TempDir::new()?;
+    let mut global_config = crate::config::Config::default();
+    global_config.set("templates.layers.fake-layer.uri", "/tmp/fake-layer")?;
+    global_config.save_global(global.path())?;
+    let mut workspace_config = crate::config::Config::default();
+    workspace_config.set("templates.layers.bogus-layer.uri", "/tmp/bogus-layer")?;
+    workspace_config.save_workspace(ws.path())?;
+
+    let layers = configured_layers(Some(global.path()), ws.path())?;
+    let ids: Vec<(&str, ConfigScope)> = layers.iter().map(|(spec, scope)| (spec.id.as_str(), *scope)).collect();
+    assert_eq!(ids, vec![("fake-layer", ConfigScope::Global), ("bogus-layer", ConfigScope::Workspace)], "global layers come first");
+
+    let workspace_only = configured_layers(None, ws.path())?;
+    assert_eq!(workspace_only.len(), 1, "without a global config dir only workspace layers apply");
+    Ok(())
+}

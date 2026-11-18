@@ -29,14 +29,14 @@ fn test_resolve_mission_content_missing_file()
 #[test]
 fn test_resolve_source_returns_default_when_no_args()
 {
-    let source = resolve_source(None);
+    let source = resolve_source(None, None);
     assert!(source.uri.is_empty() == false);
 }
 
 #[test]
 fn test_resolve_source_returns_from_arg()
 {
-    let source = resolve_source(Some("/tmp/my-templates".to_string()));
+    let source = resolve_source(None, Some("/tmp/my-templates".to_string()));
     assert_eq!(source.uri, "/tmp/my-templates");
     assert!(source.git_ref.is_none() == true && source.path.is_none() == true && source.is_configured == false);
 }
@@ -44,7 +44,7 @@ fn test_resolve_source_returns_from_arg()
 #[test]
 fn test_resolve_agents_source_returns_default()
 {
-    let (source, is_configured, _) = resolve_agents_source(None);
+    let (source, is_configured, _) = resolve_agents_source(None, None);
     assert!(source.is_empty() == false);
     assert!(is_configured == false);
 }
@@ -52,7 +52,7 @@ fn test_resolve_agents_source_returns_default()
 #[test]
 fn test_resolve_models_source_returns_default()
 {
-    let (source, is_configured, _) = resolve_models_source(None);
+    let (source, is_configured, _) = resolve_models_source(None, None);
     assert!(source.is_empty() == false);
     assert!(is_configured == false);
 }
@@ -65,7 +65,7 @@ fn test_handle_config_list_empty_workspace() -> Result<()>
     let original = std::env::current_dir()?;
     std::env::set_current_dir(workspace.path())?;
 
-    let result = handle_config(None, vec![], true, None, false);
+    let result = handle_config(None, None, vec![], true, None, false);
     let _ = std::env::set_current_dir(&original);
     result
 }
@@ -78,8 +78,8 @@ fn test_handle_config_set_and_get() -> Result<()>
     let original = std::env::current_dir()?;
     std::env::set_current_dir(workspace.path())?;
 
-    handle_config(None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
-    let result = handle_config(Some("merge.provider".into()), vec![], false, None, false);
+    handle_config(None, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
+    let result = handle_config(None, Some("merge.provider".into()), vec![], false, None, false);
     let _ = std::env::set_current_dir(&original);
     result
 }
@@ -92,8 +92,8 @@ fn test_handle_config_delete() -> Result<()>
     let original = std::env::current_dir()?;
     std::env::set_current_dir(workspace.path())?;
 
-    handle_config(None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
-    let result = handle_config(None, vec![], false, Some("merge.provider".into()), false);
+    handle_config(None, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
+    let result = handle_config(None, None, vec![], false, Some("merge.provider".into()), false);
     let _ = std::env::set_current_dir(&original);
     result
 }
@@ -101,14 +101,15 @@ fn test_handle_config_delete() -> Result<()>
 #[test]
 fn test_handle_config_global_list() -> Result<()>
 {
-    handle_config(None, vec![], true, None, true)?;
+    let global = tempfile::TempDir::new()?;
+    handle_config(Some(global.path()), None, vec![], true, None, true)?;
     Ok(())
 }
 
 /// Template manager on an empty temp cache directory
 fn temp_manager(dir: &tempfile::TempDir) -> TemplateManager
 {
-    TemplateManager { config_dir: dir.path().join("cache") }
+    TemplateManager { config_dir: dir.path().join("cache"), global_dir: None }
 }
 
 #[test]

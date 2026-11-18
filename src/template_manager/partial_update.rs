@@ -52,7 +52,7 @@ impl TemplateManager
         let workspace = std::env::current_dir()?;
         let _ = self.try_migrate_tracker(&workspace, dry_run == false);
 
-        let catalogs = load_effective_catalogs(&self.config_dir, &workspace)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
         let config = &catalogs.templates;
 
         // Resolve language scope: explicit override must exist; an auto-detected stale
@@ -290,7 +290,7 @@ impl TemplateManager
         let workspace = std::env::current_dir()?;
         let _ = self.try_migrate_tracker(&workspace, dry_run == false);
 
-        let catalogs = load_effective_catalogs(&self.config_dir, &workspace)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
         let config = &catalogs.templates;
         let tracker = FileTracker::new(&workspace)?;
 

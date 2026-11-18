@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.3.12)
+**Last updated:** 2026-11-18 (v23.3.13)
 
 <!-- {mission} -->
 
@@ -143,7 +143,8 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 
 - Users add agents without forking the template repo via `agents/<name>/agent.yml`, in the global slopctl config dir and in the workspace `.slopctl/agents/` (workspace wins on a name clash). `agent.yml` holds the `agent-defaults.yml` fields and the `templates.yml` agent sections (`instructions`, `prompts`, `skills`, `directories`) flattened side by side; unknown keys are rejected
 - Overlays are add-only: a name that clashes with a shipped agent is a hard error. Sources must be relative to the agent directory (no absolute paths, `..`, or URLs) and are rewritten to absolute paths at load time (`std::path::absolute`, never `canonicalize`), so every existing `config_dir.join(source)` site works unchanged. Workspace overlays may only use `$workspace` targets and dirs
-- `agent_overlay::load_effective_catalogs` is the single loader that merges the shipped `templates.yml`/`agent-defaults.yml` with overlays; commands must use it (or `load_effective_catalogs_lenient` where a missing shipped file is tolerated, i.e. `remove`, `status` detection, `agents --list`) instead of loading the shipped files directly. The global overlay root is disabled under `#[cfg(test)]`
+- `agent_overlay::load_effective_catalogs` is the single loader that merges the shipped `templates.yml`/`agent-defaults.yml` with overlays; commands must use it (or `load_effective_catalogs_lenient` where a missing shipped file is tolerated, i.e. `remove`, `status` detection, `agents --list`) instead of loading the shipped files directly. They take the global config directory as an argument (`self.global_dir.as_deref()` in `TemplateManager` methods)
+- The global config directory (`config.yml`, global layers, global agent overlays) is resolved once, in `TemplateManager::new` via `Config::get_global_dir` (`XDG_CONFIG_HOME` or `~/.config/slopctl`), and stored as `TemplateManager.global_dir`. Everything else receives it as a parameter: `EffectiveConfig::load(global_dir, workspace)`, `Config::load_global(dir)`/`save_global(dir)`, `configured_layers(global_dir, workspace)`. `None` means no global configuration; tests construct `TemplateManager { config_dir, global_dir: None }` (or a temp dir) so they never read the developer's real config. Never call `Config::get_global_dir` anywhere else
 - The rule "an agent must be in both shipped catalogs" lives only on `EffectiveCatalogs` (`require_known_agent`, `require_agent_consistent`, `catalog_mismatches`). `init`/`update`/`merge` hard-error on a mismatch with an `agents --update` hint, `templates --verify` reports it, and `remove` only warns so tracker records can still clean up. Overlay test fixtures use the artificial agent names `bogus`, `fake`, and `overlayfake`
 
 ### Security & Safety

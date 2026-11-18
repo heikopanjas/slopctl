@@ -52,7 +52,7 @@ fn test_collect_issues_empty_tracker()
 fn test_doctor_no_issues_prints_ok()
 {
     let dir = make_temp_dir();
-    let manager = TemplateManager { config_dir: dir.path().to_path_buf() };
+    let manager = TemplateManager { config_dir: dir.path().to_path_buf(), global_dir: None };
     let result = manager.doctor(false, false, false, false);
     assert!(result.is_ok() == true);
 }
