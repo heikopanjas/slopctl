@@ -87,26 +87,50 @@ fn test_download_or_copy_agent_defaults_from_local_path() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_fetch_agent_defaults_yml_local_path() -> anyhow::Result<()>
+fn test_download_or_copy_agent_defaults_from_github_url() -> anyhow::Result<()>
 {
-    let source_dir = tempfile::TempDir::new()?;
-    let yaml = "version: 1\nagents: []\n";
-    std::fs::write(source_dir.path().join(AGENT_DEFAULTS_FILE), yaml)?;
+    let config_dir = tempfile::TempDir::new()?;
+    let yaml = "version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
+                '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
+    let mut server = mockito::Server::new();
+    let raw = server.mock("GET", "/test/repo/main/templates/v5/agent-defaults.yml").with_body(yaml).expect(1).create();
+    let mut manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    manager.github = crate::test_support::mock_github(&server);
 
-    let content = fetch_agent_defaults_yml(&crate::test_support::offline_github(), &source_dir.path().to_string_lossy())?;
-    assert!(content.contains("version: 1") == true);
+    manager.download_or_copy_agent_defaults("https://github.com/test/repo/tree/main/templates/v5")?;
+    raw.assert();
+    assert_eq!(std::fs::read_to_string(config_dir.path().join(AGENT_DEFAULTS_FILE))?, yaml);
     Ok(())
 }
 
 #[test]
-fn test_fetch_agent_defaults_yml_downloads_from_github() -> anyhow::Result<()>
+fn test_list_agents_shows_overlay_origins_and_userprofile_skills() -> anyhow::Result<()>
 {
-    let mut server = mockito::Server::new();
-    let raw = server.mock("GET", "/user/repo/main/defaults/agent-defaults.yml").with_body("version: 1\n").expect(1).create();
+    let config_dir = tempfile::TempDir::new()?;
+    std::fs::write(config_dir.path().join("templates.yml"), "version: 5\nagents:\n  bogus: {}\nlanguages: {}\n")?;
+    std::fs::write(
+        config_dir.path().join(AGENT_DEFAULTS_FILE),
+        "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: $workspace/.bogus/skills\n    \
+         userprofile_skill_dir: $userprofile/.bogus/skills\n    reads_cross_client_skills: false\n"
+    )?;
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let overlay = manager.workspace.join(".slopctl/agents/fake");
+    std::fs::create_dir_all(&overlay)?;
+    std::fs::write(
+        overlay.join(crate::agent_overlay::AGENT_OVERLAY_FILE),
+        "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: false\n"
+    )?;
 
-    let content = fetch_agent_defaults_yml(&crate::test_support::mock_github(&server), "https://github.com/user/repo/tree/main/defaults")?;
-    assert_eq!(content, "version: 1\n");
-    raw.assert();
-    assert!(fetch_agent_defaults_yml(&crate::test_support::mock_github(&server), "https://example.com/not-a-repo").is_err() == true);
+    manager.list_agents()?;
+    Ok(())
+}
+
+#[test]
+fn test_list_agents_reports_an_invalid_agent_catalog() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    std::fs::write(config_dir.path().join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    assert!(manager.list_agents().is_err() == true);
     Ok(())
 }

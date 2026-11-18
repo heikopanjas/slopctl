@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::*;
+use crate::test_support::RecordInstallation;
 
 /// Writes a minimal global template catalog with one language file, one language
 /// skill, and one top-level skill, plus synthetic agent defaults for `bogus`.
@@ -467,5 +468,283 @@ fn test_update_full_makes_no_network_requests() -> anyhow::Result<()>
     let result = manager.update_full(Some("Rust++"), None, false, false);
     result?;
     no_network.assert();
+    Ok(())
+}
+
+// -- error paths and less common scopes --
+
+/// Config dir with the standard catalog and a manager for an empty workspace
+fn fixture() -> anyhow::Result<(tempfile::TempDir, tempfile::TempDir, TemplateManager)>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    setup_config(config_dir.path())?;
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    Ok((config_dir, workspace, manager))
+}
+
+/// Installs the `Rust++` language file `.rpp.toml` and returns its path
+fn install_language_file(manager: &TemplateManager) -> anyhow::Result<PathBuf>
+{
+    manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false)?;
+    Ok(manager.workspace.join(".rpp.toml"))
+}
+
+#[test]
+fn test_update_commands_need_global_templates() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+
+    let partial = manager.update_partial(&[".rpp.toml".to_string()], &[], None, None, false, false);
+    assert!(partial.is_err_and(|e| e.to_string().contains("Global templates not found")) == true);
+    let full = manager.update_full(None, None, false, false);
+    assert!(full.is_err_and(|e| e.to_string().contains("Global templates not found")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_commands_report_broken_catalogs_and_trackers() -> anyhow::Result<()>
+{
+    let (config_dir, workspace, manager) = fixture()?;
+    crate::test_support::break_tracker(workspace.path());
+    assert!(manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false).is_err() == true);
+    assert!(manager.update_full(None, None, false, false).is_err() == true);
+
+    fs::write(config_dir.path().join("templates.yml"), "version: [broken")?;
+    assert!(manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_commands_reject_unknown_languages_and_agents() -> anyhow::Result<()>
+{
+    let (_config_dir, workspace, manager) = fixture()?;
+
+    let partial_lang = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Cobol"), None, false, false);
+    assert!(partial_lang.is_err_and(|e| e.to_string().contains("Available languages: Rust++")) == true);
+    let full_lang = manager.update_full(Some("Cobol"), None, false, false);
+    assert!(full_lang.is_err_and(|e| e.to_string().contains("Language 'Cobol' not found")) == true);
+    assert!(manager.update_partial(&[".rpp.toml".to_string()], &[], None, Some("ghost"), false, false).is_err() == true);
+
+    // An agent installed earlier that the catalog no longer knows passes the install check but cannot be resolved.
+    let mut tracker = FileTracker::new(workspace.path())?;
+    tracker.record_installation(&workspace.path().join("GONE.md"), "sha".into(), 5, crate::LANG_NONE.into(), "gone".into(), "agent".into());
+    tracker.save()?;
+    assert!(manager.update_full(None, Some("gone"), false, false).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_partial_defaults_to_the_installed_language_and_takes_absolute_paths() -> anyhow::Result<()>
+{
+    let (config_dir, workspace, manager) = fixture()?;
+    let target = install_language_file(&manager)?;
+    fs::write(config_dir.path().join("rpp-format.toml"), "max_width = 140\n")?;
+
+    manager.update_partial(&[target.to_string_lossy().into_owned()], &[], None, None, false, false)?;
+    assert_eq!(fs::read_to_string(workspace.path().join(".rpp.toml"))?, "max_width = 140\n");
+    Ok(())
+}
+
+#[test]
+fn test_update_partial_refreshes_several_skills_at_once() -> anyhow::Result<()>
+{
+    let (_config_dir, workspace, manager) = fixture()?;
+
+    manager.update_partial(&[], &["git-workflow".to_string(), "rpp-conventions".to_string()], Some("Rust++"), None, false, false)?;
+    assert!(workspace.path().join(".agents/skills/git-workflow/SKILL.md").is_file() == true);
+    assert!(workspace.path().join(".agents/skills/rpp-conventions/SKILL.md").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_partial_lists_available_targets_for_unmatched_selectors() -> anyhow::Result<()>
+{
+    let (_config_dir, _workspace, manager) = fixture()?;
+
+    let result = manager.update_partial(&[".rpp.toml".to_string(), "nope.toml".to_string()], &[], Some("Rust++"), None, false, false);
+    let message = result.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(message.contains("Available files:\n  .rpp.toml") == true, "{}", message);
+    assert!(message.contains("Available skills:\n  (none)") == true, "{}", message);
+    Ok(())
+}
+
+#[test]
+fn test_update_partial_needs_every_installed_skill_in_the_cache() -> anyhow::Result<()>
+{
+    let (config_dir, _workspace, manager) = fixture()?;
+    install_language_file(&manager)?;
+    fs::remove_dir_all(config_dir.path().join("skills/rpp-conventions"))?;
+
+    let result = manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false);
+    assert!(result.is_err_and(|e| e.to_string().contains("templates --update")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_commands_report_unreadable_tracked_targets() -> anyhow::Result<()>
+{
+    let (_config_dir, _workspace, manager) = fixture()?;
+    let target = install_language_file(&manager)?;
+    fs::remove_file(&target)?;
+    fs::create_dir_all(&target)?;
+
+    assert!(manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false).is_err() == true);
+    assert!(manager.update_full(Some("Rust++"), None, false, false).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_commands_report_unwritable_targets() -> anyhow::Result<()>
+{
+    let (_config_dir, workspace, manager) = fixture()?;
+    let skills = workspace.path().join(".agents/skills");
+    fs::create_dir_all(&skills)?;
+    fs::write(skills.join("git-workflow"), "a file where the skill directory belongs")?;
+
+    assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false).is_err() == true);
+    assert!(manager.update_full(None, None, false, false).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_full_keeps_modified_stale_files_and_forgets_deleted_ones() -> anyhow::Result<()>
+{
+    let (config_dir, workspace, manager) = fixture()?;
+    install_git_workflow_skill(&manager)?;
+    fs::remove_file(config_dir.path().join("skills/git-workflow/scripts/hook.sh"))?;
+    let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
+
+    fs::write(&hook, "#!/bin/sh\necho mine\n")?;
+    manager.update_full(None, None, false, false)?;
+    assert_eq!(fs::read_to_string(&hook)?, "#!/bin/sh\necho mine\n", "a modified stale file is kept without --force");
+
+    fs::remove_file(&hook)?;
+    manager.update_full(None, None, false, false)?;
+    assert!(FileTracker::new(workspace.path())?.get_metadata(&hook).is_none() == true, "a deleted stale file leaves the tracker");
+    Ok(())
+}
+
+#[test]
+fn test_update_full_reports_stale_files_it_cannot_check_or_delete() -> anyhow::Result<()>
+{
+    let (config_dir, workspace, manager) = fixture()?;
+    install_git_workflow_skill(&manager)?;
+    fs::remove_file(config_dir.path().join("skills/git-workflow/scripts/hook.sh"))?;
+    let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
+    fs::remove_file(&hook)?;
+    fs::create_dir_all(&hook)?;
+
+    assert!(manager.update_full(None, None, false, false).is_err() == true, "a directory cannot be hashed");
+    assert!(manager.update_full(None, None, true, false).is_err() == true, "a directory cannot be deleted as a file");
+    Ok(())
+}
+
+#[test]
+fn test_update_full_dry_run_previews_overwrites_and_stale_removals() -> anyhow::Result<()>
+{
+    let (config_dir, workspace, manager) = fixture()?;
+    install_git_workflow_skill(&manager)?;
+    fs::write(config_dir.path().join("skills/git-workflow/SKILL.md"), "# Git Workflow v2\n")?;
+    fs::remove_file(config_dir.path().join("skills/git-workflow/scripts/hook.sh"))?;
+
+    manager.update_full(None, None, false, true)?;
+    assert_eq!(fs::read_to_string(workspace.path().join(".agents/skills/git-workflow/SKILL.md"))?, "# Git Workflow\n");
+    assert!(workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh").exists() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_full_refreshes_merged_files_only_when_forced() -> anyhow::Result<()>
+{
+    let (config_dir, _workspace, manager) = fixture()?;
+    manager.update_full(Some("Rust++"), None, false, false)?;
+    let target = manager.workspace.join(".rpp.toml");
+
+    // Record the file as merged: its content differs from the template it was based on.
+    let merged = "max_width = 120\n# merged\n";
+    fs::write(&target, merged)?;
+    let mut tracker = FileTracker::new(&manager.workspace)?;
+    let metadata = tracker.get_metadata(&target).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
+    let template_sha = FileTracker::calculate_sha256(&config_dir.path().join("rpp-format.toml"))?;
+    tracker.record_installation_with_template(
+        &target,
+        FileTracker::calculate_sha256_bytes(merged.as_bytes()),
+        template_sha,
+        5,
+        &metadata.lang,
+        &metadata.agent,
+        metadata.category
+    );
+    tracker.save()?;
+
+    manager.update_full(Some("Rust++"), None, false, false)?;
+    assert_eq!(fs::read_to_string(&target)?, merged, "a merged file of an unchanged template is current");
+
+    fs::write(config_dir.path().join("rpp-format.toml"), "max_width = 140\n")?;
+    manager.update_full(Some("Rust++"), None, false, false)?;
+    assert_eq!(fs::read_to_string(&target)?, merged, "'merge' is the update path once the template moves on");
+
+    manager.update_full(Some("Rust++"), None, true, false)?;
+    assert_eq!(fs::read_to_string(&target)?, "max_width = 140\n");
+    Ok(())
+}
+
+#[test]
+fn test_update_full_does_not_create_files_for_agents_that_were_never_installed() -> anyhow::Result<()>
+{
+    let (config_dir, workspace, manager) = fixture()?;
+    let catalog = fs::read_to_string(config_dir.path().join("templates.yml"))?
+        .replace("  bogus: {}\n", "  bogus:\n    instructions:\n      - source: bogus.md\n        target: '$workspace/BOGUS.md'\n");
+    fs::write(config_dir.path().join("templates.yml"), catalog)?;
+    fs::write(config_dir.path().join("bogus.md"), "# Bogus\n")?;
+    fs::create_dir_all(workspace.path().join(".bogus"))?;
+
+    manager.update_full(None, None, false, false)?;
+    assert!(workspace.path().join("BOGUS.md").exists() == false, "a marker directory is not an install record");
+
+    // A tracked file is restored even when no installed agent owns it.
+    let mut tracker = FileTracker::new(workspace.path())?;
+    tracker.record_installation(&workspace.path().join("BOGUS.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "agent".into());
+    tracker.save()?;
+    manager.update_full(None, None, false, false)?;
+    assert_eq!(fs::read_to_string(workspace.path().join("BOGUS.md"))?, "# Bogus\n");
+    Ok(())
+}
+
+#[test]
+fn test_update_full_never_prunes_skill_files_outside_the_workspace() -> anyhow::Result<()>
+{
+    let (_config_dir, workspace, manager) = fixture()?;
+    install_git_workflow_skill(&manager)?;
+    let userprofile = tempfile::TempDir::new()?;
+    let shared = userprofile.path().join(".bogus/skills/git-workflow/old.md");
+    fs::create_dir_all(shared.with_file_name(""))?;
+    fs::write(&shared, "shared by other projects")?;
+    let mut tracker = FileTracker::new(workspace.path())?;
+    tracker.record_installation(&shared, FileTracker::calculate_sha256(&shared)?, 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "skill".into());
+    tracker.save()?;
+
+    manager.update_full(None, None, false, false)?;
+    assert!(shared.exists() == true);
+    assert!(FileTracker::new(workspace.path())?.get_metadata(&shared).is_some() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_full_narrowed_still_resolves_the_whole_workspace() -> anyhow::Result<()>
+{
+    let (config_dir, workspace, manager) = fixture()?;
+    let catalog = fs::read_to_string(config_dir.path().join("templates.yml"))?
+        .replace("languages:\n", "languages:\n  Cobol:\n    skills:\n      - source: 'skills/cobol-style'\n        target: '$workspace'\n");
+    fs::write(config_dir.path().join("templates.yml"), catalog)?;
+    let mut tracker = FileTracker::new(workspace.path())?;
+    tracker.record_installation(&workspace.path().join("COBOL.md"), "sha".into(), 5, "Cobol".into(), crate::AGENT_ALL.into(), "language".into());
+    tracker.save()?;
+
+    let result = manager.update_full(Some("Rust++"), None, false, false);
+    assert!(result.is_err_and(|e| e.to_string().contains("templates --update")) == true, "the installed Cobol skill is missing from the cache");
     Ok(())
 }

@@ -219,13 +219,10 @@ impl Config
 
     fn save_to(&self, path: &Path) -> Result<()>
     {
-        if let Some(parent) = path.parent()
-        {
-            fs::create_dir_all(parent)?;
-        }
-
-        let content = serde_yaml::to_string(self)?;
-        fs::write(path, content)?;
+        // `with_file_name("")` is the parent directory without an `Option` (empty for a bare file name).
+        fs::create_dir_all(path.with_file_name(""))?;
+        // Serializing cannot fail in practice; one chain keeps a single, testable error path.
+        serde_yaml::to_string(self).map_err(std::io::Error::other).and_then(|content| fs::write(path, content))?;
         Ok(())
     }
 

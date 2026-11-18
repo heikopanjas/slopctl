@@ -57,6 +57,27 @@ fn test_parse_github_url_invalid()
 {
     assert!(parse_github_url("https://gitlab.com/user/repo").is_none());
     assert!(parse_github_url("not-a-url").is_none());
+    assert!(parse_github_url("https://github.com/user").is_none(), "a repository needs an owner and a name");
+}
+
+#[test]
+fn test_parse_github_url_falls_back_to_main_for_other_pages() -> anyhow::Result<()>
+{
+    let parsed = parse_github_url("http://github.com/user/repo/pulls/1").ok_or_else(|| anyhow::anyhow!("parse failed"))?;
+    assert_eq!((parsed.owner.as_str(), parsed.repo.as_str(), parsed.branch.as_str(), parsed.path.as_str()), ("user", "repo", "main", ""));
+
+    let branch_only = parse_github_url("https://github.com/user/repo/tree/develop").ok_or_else(|| anyhow::anyhow!("parse failed"))?;
+    assert_eq!((branch_only.branch.as_str(), branch_only.path.as_str()), ("develop", ""));
+    Ok(())
+}
+
+#[test]
+fn test_repo_relative_template_path_prefixes_only_a_subpath()
+{
+    let mut parsed = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: String::new() };
+    assert_eq!(repo_relative_template_path(&parsed, "templates.yml"), PathBuf::from("templates.yml"));
+    parsed.path = "sub/dir".into();
+    assert_eq!(repo_relative_template_path(&parsed, "templates.yml"), Path::new("sub/dir").join("templates.yml"));
 }
 
 thread_local! {
@@ -157,6 +178,54 @@ fn test_get_bytes_reports_http_and_connection_errors()
 }
 
 #[test]
+fn test_get_bytes_reports_a_truncated_body() -> anyhow::Result<()>
+{
+    // A stub server announces more bytes than it sends, then closes the connection.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/file", listener.local_addr()?);
+    let server = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut request = [0u8; 4096];
+        let _ = std::io::Read::read(&mut stream, &mut request)?;
+        std::io::Write::write_all(&mut stream, b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+    });
+
+    let result = crate::test_support::offline_github().get_bytes_with_retry(&url, None);
+    server.join().map_err(|_| anyhow::anyhow!("stub server panicked"))??;
+    assert!(result.is_err() == true, "a body shorter than its Content-Length is an error");
+    Ok(())
+}
+
+#[test]
+fn test_download_text_requires_utf8() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let _text = server.mock("GET", "/text").with_body("plain text").create();
+    let _binary = server.mock("GET", "/binary").with_body([0xff, 0xfe]).create();
+    let github = crate::test_support::mock_github(&server);
+
+    assert_eq!(github.download_text(&format!("{}/text", server.url()))?, "plain text");
+    assert!(github.download_text(&format!("{}/binary", server.url())).is_err() == true);
+    assert!(crate::test_support::offline_github().download_text("http://127.0.0.1:1/text").is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_throttle_recovers_from_a_poisoned_lock()
+{
+    let _ = std::thread::spawn(|| {
+        let _guard = RAW_DOWNLOAD_THROTTLE.lock();
+        panic!("poison the raw download throttle");
+    })
+    .join();
+    assert!(RAW_DOWNLOAD_THROTTLE.is_poisoned() == true);
+
+    crate::test_support::offline_github().throttle_raw_download();
+    RAW_DOWNLOAD_THROTTLE.clear_poison();
+    assert!(RAW_DOWNLOAD_THROTTLE.lock().is_ok_and(|last| last.is_some()) == true, "the throttle still records the download");
+}
+
+#[test]
 fn test_download_file_writes_into_new_parent_directories() -> anyhow::Result<()>
 {
     let mut server = mockito::Server::new();
@@ -254,6 +323,65 @@ fn test_repo_tarball_cache_downloads_each_repository_once() -> anyhow::Result<()
 }
 
 #[test]
+fn test_repo_tarball_cache_reports_download_and_extraction_failures()
+{
+    let key = RepoTarballKey { owner: "user".into(), repo: "repo".into(), branch: "main".into() };
+    assert!(RepoTarballCache::new().repo_root(&crate::test_support::offline_github(), &key).is_err() == true);
+
+    let mut server = mockito::Server::new();
+    let _tarball = server.mock("GET", "/repos/user/repo/tarball/main").with_body(gzip(&[b'x'; 512])).create();
+    assert!(RepoTarballCache::new().repo_root(&crate::test_support::mock_github(&server), &key).is_err() == true);
+}
+
+#[test]
+fn test_extract_tarball_gz_skips_links_and_paths_leaving_the_destination() -> anyhow::Result<()>
+{
+    let tarball = raw_tarball(&[
+        ("owner-repo-deadbeef/docs/", tar::EntryType::Directory, b""),
+        ("owner-repo-deadbeef/kept.md", tar::EntryType::Regular, b"kept"),
+        ("owner-repo-deadbeef/link", tar::EntryType::Symlink, b""),
+        ("owner-repo-deadbeef/../escaped.md", tar::EntryType::Regular, b"escaped")
+    ]);
+    let dest = tempfile::TempDir::new()?;
+    let root = extract_tarball_gz(&tarball, &dest.path().join("out"))?;
+
+    assert_eq!(fs::read_to_string(root.join("kept.md"))?, "kept");
+    assert!(root.join("docs").is_dir() == true, "directory entries are unpacked");
+    assert!(root.join("link").exists() == false && root.join("link").is_symlink() == false, "symlinks are skipped");
+    assert!(dest.path().join("out/escaped.md").exists() == false, "a parent component is skipped");
+    Ok(())
+}
+
+#[test]
+fn test_extract_tarball_gz_reports_invalid_archives_and_destinations() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, "a file")?;
+    let valid = crate::test_support::github_tarball_with_skill("fake-skill", b"skill");
+
+    assert!(extract_tarball_gz(&valid, &blocker).is_err() == true, "the destination is a file");
+    assert!(extract_tarball_gz(&gzip(&[b'x'; 512]), &dir.path().join("corrupt")).is_err() == true, "a corrupt entry header");
+    let conflict = raw_tarball(&[("root/a", tar::EntryType::Regular, b"file"), ("root/a/b", tar::EntryType::Regular, b"child")]);
+    assert!(extract_tarball_gz(&conflict, &dir.path().join("conflict")).is_err() == true, "an entry below a file cannot be unpacked");
+    Ok(())
+}
+
+#[test]
+fn test_extract_tarball_gz_requires_exactly_one_root_directory() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let no_root = raw_tarball(&[("loose.md", tar::EntryType::Regular, b"loose")]);
+    let two_roots = raw_tarball(&[("first/a.md", tar::EntryType::Regular, b"a"), ("second/b.md", tar::EntryType::Regular, b"b")]);
+
+    let none = extract_tarball_gz(&no_root, &dir.path().join("none"));
+    assert!(none.is_err_and(|e| e.to_string().contains("found 0")) == true);
+    let two = extract_tarball_gz(&two_roots, &dir.path().join("two"));
+    assert!(two.is_err_and(|e| e.to_string().contains("found 2")) == true);
+    Ok(())
+}
+
+#[test]
 fn test_extract_tarball_gz_strips_github_root() -> anyhow::Result<()>
 {
     let tarball = build_test_github_tarball("fake-skill", b"# Fake skill\n");
@@ -278,6 +406,99 @@ fn test_discover_skills_in_dir_finds_skill_md() -> anyhow::Result<()>
     assert_eq!(found[0].0, "fake-skill");
     assert!(found[0].1.ends_with("fake-skill") == true);
     Ok(())
+}
+
+#[test]
+fn test_discover_skills_in_dir_walks_nested_directories_in_name_order() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    for skill in ["group/zeta", "alpha"]
+    {
+        fs::create_dir_all(dir.path().join(skill))?;
+        fs::write(dir.path().join(skill).join("SKILL.md"), "# Skill\n")?;
+    }
+    fs::write(dir.path().join("README.md"), "not a skill")?;
+    fs::create_dir_all(dir.path().join("empty"))?;
+
+    let names: Vec<String> = discover_skills_in_dir(dir.path()).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["alpha", "zeta"]);
+    Ok(())
+}
+
+#[test]
+fn test_discover_skills_in_dir_treats_a_skill_root_as_one_skill() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let skill = dir.path().join("fake-skill");
+    fs::create_dir_all(skill.join("nested"))?;
+    fs::write(skill.join("SKILL.md"), "# Fake skill\n")?;
+    fs::write(skill.join("nested/SKILL.md"), "# Nested\n")?;
+
+    assert_eq!(discover_skills_in_dir(&skill), [("fake-skill".to_string(), skill.clone())]);
+    assert!(discover_skills_in_dir(&dir.path().join("missing")).is_empty() == true);
+    Ok(())
+}
+
+#[test]
+fn test_copy_skill_tree_replaces_an_existing_copy() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let source = dir.path().join("source");
+    fs::create_dir_all(&source)?;
+    fs::write(source.join("SKILL.md"), "new")?;
+    let dest = dir.path().join("skills/fake-skill");
+    fs::create_dir_all(&dest)?;
+    fs::write(dest.join("stale.md"), "stale")?;
+
+    copy_skill_tree(&source, &dest)?;
+    assert_eq!(fs::read_to_string(dest.join("SKILL.md"))?, "new");
+    assert!(dest.join("stale.md").exists() == false, "the old copy is removed first");
+    Ok(())
+}
+
+#[test]
+fn test_copy_skill_tree_reports_failures() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let source = dir.path().join("source");
+    fs::create_dir_all(&source)?;
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, "a file")?;
+
+    assert!(copy_skill_tree(&source, &blocker.join("skill")).is_err() == true, "the parent is a file");
+    assert!(copy_skill_tree(&dir.path().join("missing"), &dir.path().join("skill")).is_err() == true, "the source is missing");
+    assert!(copy_skill_tree(&source, &blocker).is_err() == true, "an existing file is not a skill directory to replace");
+    Ok(())
+}
+
+/// Gzip-compresses `bytes`
+fn gzip(bytes: &[u8]) -> Vec<u8>
+{
+    use std::io::Write;
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).expect("compress test data");
+    encoder.finish().expect("finish gzip")
+}
+
+/// Builds a gzipped tarball from raw entries, bypassing the path checks of `tar::Builder`
+fn raw_tarball(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8>
+{
+    let mut bytes = Vec::new();
+    for (name, entry_type, content) in entries
+    {
+        let mut header = tar::Header::new_gnu();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(*entry_type);
+        header.set_cksum();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.extend_from_slice(content);
+        bytes.resize(bytes.len().div_ceil(512) * 512, 0);
+    }
+    bytes.extend_from_slice(&[0; 1024]);
+    gzip(&bytes)
 }
 
 /// Builds a GitHub-style tarball with a single root directory prefix

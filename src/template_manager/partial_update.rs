@@ -57,7 +57,7 @@ impl TemplateManager
 
         // Resolve language scope: explicit override must exist; an auto-detected stale
         // language is quietly dropped so resolution still covers agent/top-level targets.
-        let tracker = FileTracker::new(workspace)?;
+        let mut tracker = FileTracker::new(workspace)?;
         let effective_lang = match lang
         {
             | Some(l) =>
@@ -207,54 +207,16 @@ impl TemplateManager
             return Err(anyhow::anyhow!("The following targets are customized or untracked:\n{}\n\nUse --force to overwrite them.", details));
         }
 
+        let to_refresh: Vec<(&PathBuf, &ResolvedFile)> = selected.iter().map(|(target, entry)| (target, *entry)).collect();
+        let stale: Vec<&PathBuf> = stale.iter().collect();
         if dry_run == true
         {
-            println!("{} Files that would be refreshed:", "→".blue());
-            for target in selected.keys()
-            {
-                let display = display_path(target, workspace);
-                if target.exists() == true
-                {
-                    println!("  {} {} (would be overwritten)", "●".yellow(), display.yellow());
-                }
-                else
-                {
-                    println!("  {} {} (would be created)", "●".green(), display.green());
-                }
-            }
-            if stale.is_empty() == false
-            {
-                println!("\n{} Files that would be removed (stale):", "→".blue());
-                for target in &stale
-                {
-                    println!("  {} {} (would be removed)", "●".red(), display_path(target, workspace).red());
-                }
-            }
-            println!("\n{} Dry run complete. No files were modified.", "✓".green());
+            report_dry_run(&to_refresh, &stale, workspace);
             return Ok(());
         }
 
-        let mut file_tracker = FileTracker::new(workspace)?;
         println!("{} Refreshing selected templates", "→".blue());
-        for (target, entry) in &selected
-        {
-            crate::utils::copy_file_with_mkdir(&entry.source, target)?;
-            let sha = FileTracker::calculate_sha256(target)?;
-            file_tracker.record_installation_with_owners(target, sha, config.version, &entry.lang, &entry.agent, entry.category.clone());
-            file_tracker.set_origin(target, entry.origin.as_deref());
-            println!("  {} {}", "✓".green(), display_path(target, workspace).yellow());
-        }
-        for target in &stale
-        {
-            if target.exists() == true
-            {
-                crate::utils::remove_file_and_cleanup_parents(target)?;
-            }
-            file_tracker.remove_entry(target);
-            println!("  {} {} (removed stale)", "✓".green(), display_path(target, workspace).red());
-        }
-        file_tracker.save()?;
-
+        apply_refresh(&mut tracker, workspace, config.version, &to_refresh, &stale)?;
         println!("{} Refresh complete.", "✓".green());
         Ok(())
     }
@@ -292,7 +254,7 @@ impl TemplateManager
 
         let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
         let config = &catalogs.templates;
-        let tracker = FileTracker::new(workspace)?;
+        let mut tracker = FileTracker::new(workspace)?;
 
         // An explicitly requested agent must already be tracker-installed: --agent narrows
         // scope, it never authorizes creating that agent's files (see the candidate-loop
@@ -303,10 +265,21 @@ impl TemplateManager
             return Err(anyhow::anyhow!("Agent '{}' is not installed in this workspace.\nUse 'slopctl init --agent {}' to install it.", name, name));
         }
 
-        let resolved_sets = self.resolve_workspace_sets(&catalogs, &tracker, workspace, lang, agent, force, dry_run)?;
+        // The narrowed scope resolves first, so an unknown --lang is reported before anything else.
+        let narrowed = lang.is_some() == true || agent.is_some() == true;
+        let narrowed_sets = if narrowed == true
+        {
+            Some(self.resolve_workspace_sets(&catalogs, &tracker, workspace, lang, agent, force, dry_run)?)
+        }
+        else
+        {
+            None
+        };
+        let workspace_sets = self.resolve_workspace_sets(&catalogs, &tracker, workspace, None, None, force, dry_run)?;
+        let resolved_sets = narrowed_sets.as_ref().unwrap_or(&workspace_sets);
 
         let mut candidates: BTreeMap<PathBuf, &ResolvedFile> = BTreeMap::new();
-        for set in &resolved_sets
+        for set in resolved_sets
         {
             for entry in &set.files
             {
@@ -317,15 +290,7 @@ impl TemplateManager
         // Prune tracked files of still-resolved skills that were removed upstream.
         // Skills that left the catalog entirely are untouched; 'remove' owns that case.
         // Staleness is judged against the whole workspace, never a narrowed scope.
-        let narrowed = lang.is_some() == true || agent.is_some() == true;
-        let desired = if narrowed == true
-        {
-            self.desired_targets(&catalogs, &tracker, workspace, force, dry_run)?
-        }
-        else
-        {
-            candidates.keys().cloned().collect()
-        };
+        let desired: BTreeSet<PathBuf> = workspace_sets.iter().flat_map(|set| set.files.iter().map(|entry| normalize_path(&entry.target))).collect();
         let resolved_skill_names: Vec<String> = candidates.keys().filter_map(|target| skill_name_of(target)).collect::<BTreeSet<String>>().into_iter().collect();
         let stale = collect_stale_skill_files(&tracker, workspace, &resolved_skill_names, &candidates, &desired, narrowed);
 
@@ -352,9 +317,12 @@ impl TemplateManager
                 {
                     to_refresh.push((target, entry));
                 }
-                else if let Some(owner) = entry.agent.first()
+                else
                 {
-                    *agent_skipped.entry(owner.clone()).or_insert(0) += 1;
+                    for owner in &entry.agent
+                    {
+                        *agent_skipped.entry(owner.clone()).or_insert(0) += 1;
+                    }
                 }
             }
             else if template_engine::is_changelog_protected(target) == true
@@ -368,39 +336,26 @@ impl TemplateManager
             }
             else
             {
-                match tracker.check_modification(target)?
+                // An unmodified or merged file is current while the template it came from is unchanged.
+                // For an unmodified file that template is its installed content (`template_sha()`).
+                let (status, source_sha) =
+                    tracker.check_modification(target).and_then(|status| FileTracker::calculate_sha256(&entry.source).map(|source_sha| (status, source_sha)))?;
+                let current = tracker.get_metadata(target).is_some_and(|metadata| metadata.template_sha() == source_sha);
+                match status
                 {
+                    | FileStatus::Unmodified | FileStatus::Merged if current == true => up_to_date += 1,
                     | FileStatus::Unmodified | FileStatus::Deleted =>
                     {
-                        if FileTracker::calculate_sha256(&entry.source)? == FileTracker::calculate_sha256(target)?
-                        {
-                            up_to_date += 1;
-                        }
-                        else
-                        {
-                            origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
-                            to_refresh.push((target, entry));
-                        }
+                        origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
+                        to_refresh.push((target, entry));
                     }
-                    | FileStatus::Merged =>
+                    // Once the template of a merged file moves on, 'merge' is the update path and --force overwrites.
+                    | FileStatus::Merged if force == true =>
                     {
-                        // A merged file is current while its template is unchanged; once the
-                        // template moves on, 'merge' is the update path and --force overwrites.
-                        let source_sha = FileTracker::calculate_sha256(&entry.source)?;
-                        if tracker.get_metadata(target).is_some_and(|metadata| metadata.template_sha() == source_sha) == true
-                        {
-                            up_to_date += 1;
-                        }
-                        else if force == true
-                        {
-                            origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
-                            to_refresh.push((target, entry));
-                        }
-                        else
-                        {
-                            merged_skipped.push(display_path(target, workspace));
-                        }
+                        origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
+                        to_refresh.push((target, entry));
                     }
+                    | FileStatus::Merged => merged_skipped.push(display_path(target, workspace)),
                     | FileStatus::Modified | FileStatus::NotTracked =>
                     {
                         origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
@@ -454,67 +409,16 @@ impl TemplateManager
 
         if dry_run == true
         {
-            println!("{} Files that would be refreshed:", "→".blue());
-            for (target, _) in &to_refresh
-            {
-                let display = display_path(target, workspace);
-                if target.exists() == true
-                {
-                    println!("  {} {} (would be overwritten)", "●".yellow(), display.yellow());
-                }
-                else
-                {
-                    println!("  {} {} (would be created)", "●".green(), display.green());
-                }
-            }
-            for path in &skipped
-            {
-                println!("  {} {} (skipped - local modifications preserved)", "○".yellow(), path);
-            }
-            for path in &merged_skipped
-            {
-                println!("  {} {} (skipped - merged, template changed)", "○".yellow(), path);
-            }
-            for path in &changelog_skipped
-            {
-                println!("  {} {} (skipped - changelog log preserved)", "○".yellow(), path);
-            }
-            for (agent_name, count) in &agent_skipped
-            {
-                println!("  {} {} file(s) for agent '{}' (skipped - agent not installed)", "○".yellow(), count, agent_name);
-            }
-            if stale_to_remove.is_empty() == false
-            {
-                println!("\n{} Files that would be removed (stale):", "→".blue());
-                for target in &stale_to_remove
-                {
-                    println!("  {} {} (would be removed)", "●".red(), display_path(target, workspace).red());
-                }
-            }
-            println!("\n{} Dry run complete. No files were modified.", "✓".green());
+            report_skipped(&skipped);
+            report_merged_skipped(&merged_skipped);
+            report_changelog_skipped(&changelog_skipped);
+            report_agent_skipped(&agent_skipped);
+            report_dry_run(&to_refresh, &stale_to_remove, workspace);
             return Ok(());
         }
 
-        let mut file_tracker = FileTracker::new(workspace)?;
         println!("{} Refreshing workspace templates", "→".blue());
-        for (target, entry) in &to_refresh
-        {
-            crate::utils::copy_file_with_mkdir(&entry.source, target)?;
-            let sha = FileTracker::calculate_sha256(target)?;
-            file_tracker.record_installation_with_owners(target, sha, config.version, &entry.lang, &entry.agent, entry.category.clone());
-            file_tracker.set_origin(target, entry.origin.as_deref());
-            println!("  {} {}", "✓".green(), display_path(target, workspace).yellow());
-        }
-        for target in &stale_to_remove
-        {
-            if target.exists() == true
-            {
-                crate::utils::remove_file_and_cleanup_parents(target)?;
-            }
-            file_tracker.remove_entry(target);
-            println!("  {} {} (removed stale)", "✓".green(), display_path(target, workspace).red());
-        }
-        file_tracker.save()?;
+        apply_refresh(&mut tracker, workspace, config.version, &to_refresh, &stale_to_remove)?;
 
         report_skipped(&skipped);
         report_merged_skipped(&merged_skipped);
@@ -627,6 +531,57 @@ pub(super) fn effective_agent_scope(agent: Option<&str>, catalogs: &EffectiveCat
             }
         }
     }
+}
+
+/// Prints what a refresh would write and delete, without touching the workspace
+fn report_dry_run(to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf], workspace: &Path)
+{
+    println!("{} Files that would be refreshed:", "→".blue());
+    for (target, _) in to_refresh
+    {
+        let display = display_path(target, workspace);
+        if target.exists() == true
+        {
+            println!("  {} {} (would be overwritten)", "●".yellow(), display.yellow());
+        }
+        else
+        {
+            println!("  {} {} (would be created)", "●".green(), display.green());
+        }
+    }
+    for target in stale
+    {
+        println!("  {} {} (would be removed as stale)", "●".red(), display_path(target, workspace).red());
+    }
+    println!("\n{} Dry run complete. No files were modified.", "✓".green());
+}
+
+/// Copies refreshed targets, deletes stale ones, and records both in the tracker
+///
+/// # Errors
+///
+/// Returns an error if a target cannot be written or hashed, a stale file cannot be deleted, or
+/// the tracker cannot be saved
+fn apply_refresh(tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]) -> Result<()>
+{
+    for (target, entry) in to_refresh
+    {
+        let sha = crate::utils::copy_file_with_mkdir(&entry.source, target).and_then(|()| FileTracker::calculate_sha256(target))?;
+        tracker.record_installation_with_owners(target, sha, version, &entry.lang, &entry.agent, entry.category.clone());
+        tracker.set_origin(target, entry.origin.as_deref());
+        println!("  {} {}", "✓".green(), display_path(target, workspace).yellow());
+    }
+    for target in stale
+    {
+        // A stale file the user already deleted only leaves the tracker.
+        if target.exists() == true
+        {
+            crate::utils::remove_file_and_cleanup_parents(target)?;
+        }
+        tracker.remove_entry(target);
+        println!("  {} {} (removed stale)", "✓".green(), display_path(target, workspace).red());
+    }
+    tracker.save()
 }
 
 /// Returns true when a missing target may be created by a full update
@@ -747,10 +702,11 @@ fn collect_stale_skill_files(
 /// are not reported; the refresh records their origin.
 fn describe_origin_switch(tracker: &FileTracker, target: &Path, entry: &ResolvedFile, workspace: &Path) -> Option<String>
 {
-    let previous = tracker.get_metadata(target)?.origin.as_deref()?;
-    let current = entry.origin.as_deref()?;
-    require!(previous != current, None);
-    Some(format!("{}: now from template system '{}' (was '{}')", display_path(target, workspace), current, previous))
+    let previous = tracker.get_metadata(target).and_then(|metadata| metadata.origin.as_deref());
+    previous
+        .zip(entry.origin.as_deref())
+        .filter(|(previous, current)| previous != current)
+        .map(|(previous, current)| format!("{}: now from template system '{}' (was '{}')", display_path(target, workspace), current, previous))
 }
 
 /// Renders a target path relative to the workspace for display

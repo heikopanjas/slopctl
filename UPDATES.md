@@ -4,6 +4,33 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-19 00:02 (v23.4.3, coverage of the medium files)
+
+- `config`, `github`, `template_manager/agents`, `template_manager/models`
+  and `partial_update` reach 100% on functions, lines, regions and
+  branches, along with the new `template_manager/catalog_file`
+- `agents --update/--verify` and `models --update/--verify` were line-for-
+  line copies of each other, and `DownloadManager` had two more copies of
+  the catalog download; one `CatalogFile` (fetch, install, verify) now
+  serves both catalogs, so its paths are written and tested once
+- behavior change: a catalog is validated before it is written, also when
+  downloaded; `--verify` stops at the first issue and reports it as
+  `Verification failed: <issue>`
+- `GitHub::download_text` replaces a temp-file round trip; GitHub URL
+  parsing, tarball extraction and skill discovery lost guards that could
+  never fail
+- `update` and `update --file/--skill` share the dry-run preview and the
+  copy-and-record step, and reuse the tracker they already loaded; a
+  narrowed `update` resolves the whole workspace once instead of twice
+- `update` counts files of never-installed agents for every owning agent,
+  and a refreshed file's origin switch is computed without early returns
+- `list_models_catalog` dropped an embedded-fallback label that could
+  not occur, since loading fails without a catalog file
+- AGENTS.md notes that or-pattern match guards are counted once per
+  alternative
+- version bump: 23.4.2 to 23.4.3 (PATCH - tests, internal cleanup and
+  verify message wording)
+
 ### 2026-11-18 23:44 (v23.4.2, coverage of the small and medium files)
 
 - phase 3 of the coverage work: `bom`, `cli`, `model_defaults`, `git`,

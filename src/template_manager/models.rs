@@ -1,15 +1,18 @@
 //! Model defaults catalog command
 
-use std::{fs, path::Path};
-
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
+use super::{TemplateManager, catalog_file::CatalogFile};
 use crate::{
     Result,
-    download_manager::DownloadManager,
-    github::{self, GitHub},
     model_defaults::{self, MODEL_DEFAULTS_FILE}
+};
+
+/// The model defaults catalog in the config directory
+const MODEL_CATALOG: CatalogFile = CatalogFile {
+    file_name: MODEL_DEFAULTS_FILE,
+    command:   "models",
+    validate:  |content| model_defaults::parse_model_catalog(content).map(|catalog| format!("version {}, {} provider(s)", catalog.version, catalog.providers.len()))
 };
 
 impl TemplateManager
@@ -29,36 +32,7 @@ impl TemplateManager
     /// Returns an error if the source cannot be read, copied, downloaded, or parsed.
     pub fn download_or_copy_model_defaults(&self, source: &str) -> Result<()>
     {
-        if source.starts_with("http://") == true || source.starts_with("https://") == true
-        {
-            println!("{} Downloading model defaults from URL...", "→".blue());
-            let download_manager = DownloadManager::new(self.config_dir.clone(), self.github.clone());
-            download_manager.download_model_defaults_from_url(source)?;
-        }
-        else
-        {
-            let source_path = Path::new(source);
-            let catalog_source = if source_path.is_file() == true
-            {
-                source_path.to_path_buf()
-            }
-            else
-            {
-                source_path.join(MODEL_DEFAULTS_FILE)
-            };
-
-            if catalog_source.exists() == false
-            {
-                return Err(anyhow::anyhow!("Model defaults source does not exist: {}", catalog_source.display()));
-            }
-
-            model_defaults::load_model_catalog_file(&catalog_source)?;
-            println!("{} Copying model defaults from local path...", "→".blue());
-            fs::create_dir_all(&self.config_dir)?;
-            fs::copy(&catalog_source, self.config_dir.join(MODEL_DEFAULTS_FILE))?;
-        }
-
-        Ok(())
+        MODEL_CATALOG.install(&self.github, &self.config_dir, source)
     }
 
     /// List known model defaults from the catalog
@@ -69,14 +43,7 @@ impl TemplateManager
     pub fn list_models_catalog(&self) -> Result<()>
     {
         let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir)?;
-        let source = if self.has_model_defaults() == true
-        {
-            self.config_dir.join(MODEL_DEFAULTS_FILE).display().to_string()
-        }
-        else
-        {
-            "embedded fallback".to_string()
-        };
+        let source = self.config_dir.join(MODEL_DEFAULTS_FILE).display().to_string();
 
         println!("{}", "Model Defaults:".bold());
         println!("  {} Source: {}", "→".blue(), source.yellow());
@@ -109,122 +76,8 @@ impl TemplateManager
     /// Returns an error summarising the number of issues found.
     pub fn verify_models(&self, source: &str) -> Result<()>
     {
-        let mut issues: Vec<String> = Vec::new();
-
-        println!("{} Model defaults YAML", "→".blue());
-        let local_catalog = match model_defaults::load_model_catalog_from_dir(&self.config_dir)
-        {
-            | Ok(catalog) =>
-            {
-                println!("  {} version: {}", "✓".green(), catalog.version);
-                println!("  {} providers: {}", "✓".green(), catalog.providers.len());
-                Some(catalog)
-            }
-            | Err(e) =>
-            {
-                println!("  {} {}", "✗".red(), e);
-                issues.push(format!("model defaults parse error: {}", e));
-                None
-            }
-        };
-
-        println!("{} Source freshness", "→".blue());
-        if local_catalog.is_some() == true
-        {
-            self.verify_model_source_freshness(source, &mut issues);
-        }
-
-        println!();
-        if issues.is_empty() == true
-        {
-            println!("{} All checks passed", "✓".green());
-            Ok(())
-        }
-        else
-        {
-            Err(anyhow::anyhow!("Verification found {} issue(s)", issues.len()))
-        }
+        MODEL_CATALOG.verify(&self.github, &self.config_dir, source)
     }
-
-    fn verify_model_source_freshness(&self, source: &str, issues: &mut Vec<String>)
-    {
-        let local_path = self.config_dir.join(MODEL_DEFAULTS_FILE);
-        let local_content = match fs::read_to_string(&local_path)
-        {
-            | Ok(content) => content,
-            | Err(e) =>
-            {
-                let msg = format!("cannot read local {}: {}", MODEL_DEFAULTS_FILE, e);
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
-                return;
-            }
-        };
-
-        let remote_content = match fetch_model_defaults_yml(&self.github, source)
-        {
-            | Ok(content) => content,
-            | Err(e) =>
-            {
-                let msg = format!("cannot fetch source {}: {}", MODEL_DEFAULTS_FILE, e);
-                println!("  {} {}", "!".yellow(), msg);
-                issues.push(msg);
-                return;
-            }
-        };
-
-        if let Err(e) = model_defaults::parse_model_catalog(&remote_content)
-        {
-            let msg = format!("source {} is invalid: {}", MODEL_DEFAULTS_FILE, e);
-            println!("  {} {}", "✗".red(), msg);
-            issues.push(msg);
-            return;
-        }
-
-        if local_content == remote_content
-        {
-            println!("  {} local catalog matches source", "✓".green());
-        }
-        else
-        {
-            let msg = format!("local {} differs from source; run slopctl models --update", MODEL_DEFAULTS_FILE);
-            println!("  {} {}", "!".yellow(), msg);
-            issues.push(msg);
-        }
-    }
-}
-
-/// Fetch model defaults from a local path or GitHub source
-///
-/// # Errors
-///
-/// Returns an error if the source cannot be read or downloaded.
-pub fn fetch_model_defaults_yml(github: &GitHub, source: &str) -> Result<String>
-{
-    if source.starts_with("http://") == true || source.starts_with("https://") == true
-    {
-        return fetch_remote_model_defaults_yml(github, source);
-    }
-
-    let source_path = Path::new(source);
-    let catalog_path = if source_path.is_file() == true
-    {
-        source_path.to_path_buf()
-    }
-    else
-    {
-        source_path.join(MODEL_DEFAULTS_FILE)
-    };
-    Ok(fs::read_to_string(catalog_path)?)
-}
-
-fn fetch_remote_model_defaults_yml(github: &GitHub, source: &str) -> Result<String>
-{
-    let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format"))?;
-    let temp_dir = tempfile::TempDir::new()?;
-    let dest_path = temp_dir.path().join(MODEL_DEFAULTS_FILE);
-    github.download_file(&github.raw_file_url(&parsed, MODEL_DEFAULTS_FILE), &dest_path)?;
-    Ok(fs::read_to_string(dest_path)?)
 }
 
 #[cfg(test)] mod tests;

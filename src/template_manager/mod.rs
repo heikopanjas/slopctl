@@ -1,6 +1,7 @@
 //! Template management functionality for slopctl
 
 mod agents;
+mod catalog_file;
 mod doctor;
 mod list;
 mod merge;

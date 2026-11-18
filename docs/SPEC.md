@@ -1,6 +1,6 @@
 # slopctl specification
 
-**Spec version:** 1 (describes slopctl v23.4.2)
+**Spec version:** 1 (describes slopctl v23.4.3)
 **Last reviewed:** 2026-11-18
 
 This document defines what slopctl does, command by command and concept by concept. It describes the current behavior of the code and marks every place where that behavior is wrong, inconsistent, or undefined. Each such place has an issue box with a proposed solution. Section 11 collects all issues in one register.
@@ -588,7 +588,7 @@ Any issue makes the exit code non-zero.
 
 > <a id="spec-08"></a>**SPEC-08** · P2 · verify
 >
-> **Problem.** An unreachable source is a warning in `templates --verify` (`verify.rs:452`) and an error in `agents --verify` and `models --verify` (`agents.rs:165-174`). Freshness for non-git sources compares only `templates.yml`, so changed skill files go unnoticed. `--from` is not remembered, so a `--verify` after `--update --from X` reports the cache as stale against the configured source.
+> **Problem.** An unreachable source is a warning in `templates --verify` (`verify.rs:452`) and an error in `agents --verify` and `models --verify` (`catalog_file.rs:99`). Freshness for non-git sources compares only `templates.yml`, so changed skill files go unnoticed. `--from` is not remembered, so a `--verify` after `--update --from X` reports the cache as stale against the configured source.
 >
 > **Proposal.** Unreachable is a warning everywhere, with a non-zero exit only under a `--strict` flag. Non-git freshness compares a hash over every referenced file. The manifest records the uri actually fetched, and `--verify` without `--from` compares against that.
 

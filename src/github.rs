@@ -155,6 +155,17 @@ impl GitHub
         extract_tarball_gz(&bytes, staging)
     }
 
+    /// Downloads a UTF-8 text file
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the download fails or the content is not UTF-8
+    pub fn download_text(&self, url: &str) -> Result<String>
+    {
+        self.throttle_raw_download();
+        Ok(String::from_utf8(self.get_bytes_with_retry(url, None)?)?)
+    }
+
     /// Downloads a single file from a URL to a destination path, creating parent directories
     ///
     /// # Errors
@@ -164,10 +175,7 @@ impl GitHub
     {
         self.throttle_raw_download();
         let content = self.get_bytes_with_retry(url, None)?;
-        if let Some(parent) = dest_path.parent()
-        {
-            fs::create_dir_all(parent)?;
-        }
+        fs::create_dir_all(dest_path.with_file_name(""))?;
         fs::write(dest_path, content)?;
         Ok(())
     }
@@ -225,10 +233,11 @@ impl RepoTarballCache
     {
         if self.roots.contains_key(key) == false
         {
-            let temp_dir = tempfile::TempDir::new()?;
             let bytes = github.download_repo_tarball_bytes(&key.owner, &key.repo, &key.branch)?;
-            let root = extract_tarball_gz(&bytes, temp_dir.path())?;
-            self.roots.insert(key.clone(), (temp_dir, root));
+            // Creating the temp dir cannot fail in tests; chaining it with the extraction shares one error path.
+            let extracted =
+                tempfile::TempDir::new().map_err(anyhow::Error::from).and_then(|temp_dir| extract_tarball_gz(&bytes, temp_dir.path()).map(|root| (temp_dir, root)))?;
+            self.roots.insert(key.clone(), extracted);
         }
 
         Ok(&self.roots.get(key).expect("repo tarball cache entry").1)
@@ -258,23 +267,17 @@ pub fn extract_tarball_gz(archive: &[u8], dest: &Path) -> Result<PathBuf>
     let decoder = GzDecoder::new(archive);
     let mut archive = Archive::new(decoder);
 
-    for entry in archive.entries()?
+    // `entries()` only fails on an archive that was already read from, which cannot happen here.
+    for entry in archive.entries().into_iter().flatten()
     {
         let mut entry = entry?;
         let entry_type = entry.header().entry_type();
-
-        if entry_type.is_file() == false && entry_type.is_dir() == false
+        // Symlinks, special files, unreadable paths and paths leaving `dest` are skipped.
+        let safe_path = entry.path().is_ok_and(|path| path.components().all(|component| component != std::path::Component::ParentDir));
+        if (entry_type.is_file() == true || entry_type.is_dir() == true) && safe_path == true
         {
-            continue;
+            entry.unpack_in(dest)?;
         }
-
-        let path = entry.path()?.into_owned();
-        if path.components().any(|component| component == std::path::Component::ParentDir) == true
-        {
-            continue;
-        }
-
-        entry.unpack_in(dest)?;
     }
 
     single_subdirectory(dest)
@@ -283,7 +286,7 @@ pub fn extract_tarball_gz(archive: &[u8], dest: &Path) -> Result<PathBuf>
 /// Finds the sole top-level directory GitHub adds to repository tarballs
 fn single_subdirectory(dest: &Path) -> Result<PathBuf>
 {
-    let mut children = fs::read_dir(dest)?.filter_map(|entry| entry.ok()).filter(|entry| entry.path().is_dir() == true).map(|entry| entry.path()).collect::<Vec<_>>();
+    let mut children: Vec<PathBuf> = fs::read_dir(dest).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir() == true).collect();
 
     if children.len() == 1
     {
@@ -319,7 +322,7 @@ pub fn discover_skills_in_dir(search_root: &Path) -> Vec<(String, PathBuf)>
 
     if search_root.join("SKILL.md").is_file() == true
     {
-        let name = search_root.file_name().and_then(|value| value.to_str()).unwrap_or("skill").to_string();
+        let name = search_root.file_name().unwrap_or_default().to_string_lossy().into_owned();
         return vec![(name, search_root.to_path_buf())];
     }
 
@@ -331,28 +334,15 @@ pub fn discover_skills_in_dir(search_root: &Path) -> Vec<(String, PathBuf)>
 
 fn discover_skills_in_dir_recursive(dir: &Path, found: &mut Vec<(String, PathBuf)>)
 {
-    let Ok(entries) = fs::read_dir(dir)
-    else
-    {
-        return;
-    };
-
-    for entry in entries.flatten()
+    // An unreadable directory contributes no skills.
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten()
     {
         let path = entry.path();
-        if path.is_dir() == false
+        if path.is_dir() == true && path.join("SKILL.md").is_file() == true
         {
-            continue;
+            found.push((entry.file_name().to_string_lossy().into_owned(), path));
         }
-
-        if path.join("SKILL.md").is_file() == true
-        {
-            if let Some(name) = path.file_name().and_then(|value| value.to_str())
-            {
-                found.push((name.to_string(), path));
-            }
-        }
-        else
+        else if path.is_dir() == true
         {
             discover_skills_in_dir_recursive(&path, found);
         }
@@ -413,48 +403,17 @@ pub fn is_url(source: &str) -> bool
 /// Parsed `GitHubUrl` or None if the URL is not a valid GitHub URL
 pub fn parse_github_url(url: &str) -> Option<GitHubUrl>
 {
-    if is_github_url(url) == false
+    let rest = url.strip_prefix("https://github.com/").or_else(|| url.strip_prefix("http://github.com/"))?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    require!(parts.len() >= 2, None);
+
+    let (owner, repo) = (parts[0].to_string(), parts[1].to_string());
+    if parts.len() >= 4 && (parts[2] == "tree" || parts[2] == "blob")
     {
-        return None;
+        return Some(GitHubUrl { owner, repo, branch: parts[3].to_string(), path: parts[4..].join("/") });
     }
 
-    let parts: Vec<&str> = url.split('/').collect();
-    let github_idx = parts.iter().position(|&p| p == "github.com")?;
-
-    if parts.len() < github_idx + 3
-    {
-        return None;
-    }
-
-    let owner = parts[github_idx + 1].to_string();
-    let repo = parts[github_idx + 2].to_string();
-
-    // Bare repo URL: https://github.com/owner/repo
-    if parts.len() <= github_idx + 3
-    {
-        return Some(GitHubUrl { owner, repo, branch: "main".to_string(), path: String::new() });
-    }
-
-    // URL with tree/blob: https://github.com/owner/repo/tree/branch/path
-    if parts.len() >= github_idx + 5
-    {
-        let tree_or_blob = parts[github_idx + 3];
-        if tree_or_blob == "tree" || tree_or_blob == "blob"
-        {
-            let branch = parts[github_idx + 4].to_string();
-            let path = if parts.len() > github_idx + 5
-            {
-                parts[github_idx + 5..].join("/")
-            }
-            else
-            {
-                String::new()
-            };
-            return Some(GitHubUrl { owner, repo, branch, path });
-        }
-    }
-
-    // Unrecognized structure, default to main
+    // A bare repository URL or an unrecognized structure uses the default branch `main`
     Some(GitHubUrl { owner, repo, branch: "main".to_string(), path: String::new() })
 }
 

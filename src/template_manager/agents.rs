@@ -1,16 +1,19 @@
 //! Agent defaults catalog command
 
-use std::{fs, path::Path};
-
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
+use super::{TemplateManager, catalog_file::CatalogFile};
 use crate::{
     Result,
     agent_defaults::{self, AGENT_DEFAULTS_FILE},
-    agent_overlay::load_effective_catalogs_lenient,
-    download_manager::DownloadManager,
-    github::{self, GitHub}
+    agent_overlay::load_effective_catalogs_lenient
+};
+
+/// The agent defaults catalog in the config directory
+const AGENT_CATALOG: CatalogFile = CatalogFile {
+    file_name: AGENT_DEFAULTS_FILE,
+    command:   "agents",
+    validate:  |content| agent_defaults::parse_agent_catalog(content).map(|catalog| format!("version {}, {} agent(s)", catalog.version, catalog.agents.len()))
 };
 
 impl TemplateManager
@@ -30,36 +33,7 @@ impl TemplateManager
     /// Returns an error if the source cannot be read, copied, downloaded, or parsed.
     pub fn download_or_copy_agent_defaults(&self, source: &str) -> Result<()>
     {
-        if source.starts_with("http://") == true || source.starts_with("https://") == true
-        {
-            println!("{} Downloading agent defaults from URL...", "→".blue());
-            let download_manager = DownloadManager::new(self.config_dir.clone(), self.github.clone());
-            download_manager.download_agent_defaults_from_url(source)?;
-        }
-        else
-        {
-            let source_path = Path::new(source);
-            let catalog_source = if source_path.is_file() == true
-            {
-                source_path.to_path_buf()
-            }
-            else
-            {
-                source_path.join(AGENT_DEFAULTS_FILE)
-            };
-
-            if catalog_source.exists() == false
-            {
-                return Err(anyhow::anyhow!("Agent defaults source does not exist: {}", catalog_source.display()));
-            }
-
-            agent_defaults::load_agent_catalog_file(&catalog_source)?;
-            println!("{} Copying agent defaults from local path...", "→".blue());
-            fs::create_dir_all(&self.config_dir)?;
-            fs::copy(&catalog_source, self.config_dir.join(AGENT_DEFAULTS_FILE))?;
-        }
-
-        Ok(())
+        AGENT_CATALOG.install(&self.github, &self.config_dir, source)
     }
 
     /// List known agent defaults
@@ -110,122 +84,8 @@ impl TemplateManager
     /// Returns an error summarising the number of issues found.
     pub fn verify_agents(&self, source: &str) -> Result<()>
     {
-        let mut issues: Vec<String> = Vec::new();
-
-        println!("{} Agent defaults YAML", "→".blue());
-        let local_catalog = match agent_defaults::load_agent_catalog_from_dir(&self.config_dir)
-        {
-            | Ok(catalog) =>
-            {
-                println!("  {} version: {}", "✓".green(), catalog.version);
-                println!("  {} agents: {}", "✓".green(), catalog.agents.len());
-                Some(catalog)
-            }
-            | Err(e) =>
-            {
-                println!("  {} {}", "✗".red(), e);
-                issues.push(format!("agent defaults parse error: {}", e));
-                None
-            }
-        };
-
-        println!("{} Source freshness", "→".blue());
-        if local_catalog.is_some() == true
-        {
-            self.verify_agent_source_freshness(source, &mut issues);
-        }
-
-        println!();
-        if issues.is_empty() == true
-        {
-            println!("{} All checks passed", "✓".green());
-            Ok(())
-        }
-        else
-        {
-            Err(anyhow::anyhow!("Verification found {} issue(s)", issues.len()))
-        }
+        AGENT_CATALOG.verify(&self.github, &self.config_dir, source)
     }
-
-    fn verify_agent_source_freshness(&self, source: &str, issues: &mut Vec<String>)
-    {
-        let local_path = self.config_dir.join(AGENT_DEFAULTS_FILE);
-        let local_content = match fs::read_to_string(&local_path)
-        {
-            | Ok(content) => content,
-            | Err(e) =>
-            {
-                let msg = format!("cannot read local {}: {}", AGENT_DEFAULTS_FILE, e);
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
-                return;
-            }
-        };
-
-        let remote_content = match fetch_agent_defaults_yml(&self.github, source)
-        {
-            | Ok(content) => content,
-            | Err(e) =>
-            {
-                let msg = format!("cannot fetch source {}: {}", AGENT_DEFAULTS_FILE, e);
-                println!("  {} {}", "!".yellow(), msg);
-                issues.push(msg);
-                return;
-            }
-        };
-
-        if let Err(e) = agent_defaults::parse_agent_catalog(&remote_content)
-        {
-            let msg = format!("source {} is invalid: {}", AGENT_DEFAULTS_FILE, e);
-            println!("  {} {}", "✗".red(), msg);
-            issues.push(msg);
-            return;
-        }
-
-        if local_content == remote_content
-        {
-            println!("  {} local catalog matches source", "✓".green());
-        }
-        else
-        {
-            let msg = format!("local {} differs from source; run slopctl agents --update", AGENT_DEFAULTS_FILE);
-            println!("  {} {}", "!".yellow(), msg);
-            issues.push(msg);
-        }
-    }
-}
-
-/// Fetch agent defaults from a local path or GitHub source
-///
-/// # Errors
-///
-/// Returns an error if the source cannot be read or downloaded.
-pub fn fetch_agent_defaults_yml(github: &GitHub, source: &str) -> Result<String>
-{
-    if source.starts_with("http://") == true || source.starts_with("https://") == true
-    {
-        return fetch_remote_agent_defaults_yml(github, source);
-    }
-
-    let source_path = Path::new(source);
-    let catalog_path = if source_path.is_file() == true
-    {
-        source_path.to_path_buf()
-    }
-    else
-    {
-        source_path.join(AGENT_DEFAULTS_FILE)
-    };
-    Ok(fs::read_to_string(catalog_path)?)
-}
-
-fn fetch_remote_agent_defaults_yml(github: &GitHub, source: &str) -> Result<String>
-{
-    let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format"))?;
-    let temp_dir = tempfile::TempDir::new()?;
-    let dest_path = temp_dir.path().join(AGENT_DEFAULTS_FILE);
-    github.download_file(&github.raw_file_url(&parsed, AGENT_DEFAULTS_FILE), &dest_path)?;
-    Ok(fs::read_to_string(dest_path)?)
 }
 
 #[cfg(test)] mod tests;

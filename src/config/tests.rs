@@ -540,3 +540,94 @@ fn test_baseline_source_takes_ref_and_path_from_the_uri_scope() -> Result<()>
     assert_eq!(effective.baseline_source(), Some(BaselineSource { uri: "/tmp/fake".to_string(), git_ref: None, path: None }));
     Ok(())
 }
+
+#[test]
+fn test_every_plain_key_round_trips_through_set_get_list_and_unset() -> anyhow::Result<()>
+{
+    let mut config = Config::default();
+    let keys: Vec<&str> = Config::valid_keys().into_iter().filter(|key| key.contains("<id>") == false).collect();
+    for key in &keys
+    {
+        config.set(key, &format!("value-of-{}", key))?;
+    }
+    let listed = config.list();
+    for key in &keys
+    {
+        assert_eq!(config.get(key), Some(format!("value-of-{}", key)), "get {}", key);
+        assert_eq!(listed.get(*key), Some(&format!("value-of-{}", key)), "list {}", key);
+    }
+    for key in &keys
+    {
+        config.unset(key)?;
+        assert!(config.get(key).is_none() == true, "unset {}", key);
+    }
+    assert!(config.list().is_empty() == true);
+    Ok(())
+}
+
+#[test]
+fn test_layer_keys_round_trip_and_reject_unknown_fields() -> anyhow::Result<()>
+{
+    let mut config = Config::default();
+    config.set("templates.layers.fake-layer.uri", "/tmp/fake-layer")?;
+    config.set("templates.layers.fake-layer.ref", "main")?;
+    config.set("templates.layers.fake-layer.path", "templates")?;
+
+    assert_eq!(config.get("templates.layers.fake-layer"), Some("/tmp/fake-layer".to_string()), "the bare key reads the uri");
+    assert_eq!(config.get("templates.layers.fake-layer.path"), Some("templates".to_string()));
+    assert!(config.get("templates.layers.fake-layer.bogus").is_none() == true);
+    assert!(config.get("templates.layers.bogus-layer.uri").is_none() == true);
+    assert_eq!(config.list().get("templates.layers.fake-layer.path"), Some(&"templates".to_string()));
+
+    assert!(config.unset("templates.layers.fake-layer.bogus").is_err_and(|e| e.to_string().contains("Unknown config key")) == true);
+    config.unset("templates.layers.fake-layer.ref")?;
+    config.unset("templates.layers.fake-layer.path")?;
+    assert!(config.get("templates.layers.fake-layer.ref").is_none() == true && config.get("templates.layers.fake-layer.path").is_none() == true);
+    config.unset("templates.layers.fake-layer")?;
+    assert!(config.templates.layers.is_empty() == true);
+    Ok(())
+}
+
+#[test]
+fn test_effective_layers_reject_invalid_ids_and_missing_uris() -> anyhow::Result<()>
+{
+    let ws_dir = tempfile::TempDir::new()?;
+    let slopctl = ws_dir.path().join(".slopctl");
+    fs::create_dir_all(&slopctl)?;
+
+    fs::write(slopctl.join("config.yml"), "templates:\n  layers:\n    - id: ''\n      uri: /tmp/x\n")?;
+    let empty_id = EffectiveConfig::load(None, ws_dir.path())?.layers();
+    assert!(empty_id.is_err_and(|e| e.to_string().contains("Invalid template layer id")) == true);
+
+    fs::write(slopctl.join("config.yml"), "templates:\n  layers:\n    - id: fake-layer\n      uri: ''\n")?;
+    let no_uri = EffectiveConfig::load(None, ws_dir.path())?.layers();
+    assert!(no_uri.is_err_and(|e| e.to_string().contains("has no uri")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_config_files_report_read_and_write_failures() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    fs::create_dir_all(Config::get_workspace_path(dir.path()))?;
+    assert!(Config::load_workspace(dir.path()).is_err() == true, "a config path that is a directory cannot be read");
+    assert!(Config::default().save_workspace(dir.path()).is_err() == true, "nor written");
+
+    let blocked = dir.path().join("blocked");
+    fs::write(&blocked, "a file where the global dir belongs")?;
+    assert!(Config::default().save_global(&blocked).is_err() == true, "the directory cannot be created");
+
+    let global = tempfile::TempDir::new()?;
+    fs::write(Config::global_path_in(global.path()), "templates: [broken")?;
+    assert!(EffectiveConfig::load(Some(global.path()), dir.path().join("elsewhere").as_path()).is_err() == true, "an invalid global config is reported");
+    Ok(())
+}
+
+#[test]
+fn test_system_ids_allow_only_lowercase_letters_digits_hyphens_and_underscores()
+{
+    assert!(is_valid_system_id("fake_layer-2") == true);
+    assert!(is_valid_system_id("") == false, "an id names something");
+    assert!(is_valid_system_id("Fake") == false, "uppercase is rejected");
+    assert!(is_valid_system_id("fake.layer") == false, "a dot would split the config key");
+}

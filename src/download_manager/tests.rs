@@ -68,43 +68,6 @@ fn test_collect_local_skill_sources_all_sections()
 }
 
 #[test]
-fn test_download_agent_defaults_from_url_via_mock_server() -> anyhow::Result<()>
-{
-    let config_dir = tempfile::TempDir::new()?;
-    let agent_yaml = b"version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-                           '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
-
-    let mut server = mockito::Server::new();
-    let raw = server.mock("GET", "/test/repo/main/templates/v5/agent-defaults.yml").with_body(agent_yaml).create();
-
-    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
-    dm.download_agent_defaults_from_url("https://github.com/test/repo/tree/main/templates/v5")?;
-    raw.assert();
-
-    assert!(config_dir.path().join(AGENT_DEFAULTS_FILE).exists() == true, "agent-defaults.yml must be written to config dir");
-    Ok(())
-}
-
-#[test]
-fn test_download_model_defaults_from_url_via_mock_server() -> anyhow::Result<()>
-{
-    let config_dir = tempfile::TempDir::new()?;
-    let model_yaml =
-        b"version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
-              default_model: llama3.2\n";
-
-    let mut server = mockito::Server::new();
-    let raw = server.mock("GET", "/test/repo/main/templates/v5/model-defaults.yml").with_body(model_yaml).create();
-
-    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
-    dm.download_model_defaults_from_url("https://github.com/test/repo/tree/main/templates/v5")?;
-    raw.assert();
-
-    assert!(config_dir.path().join(MODEL_DEFAULTS_FILE).exists() == true, "model-defaults.yml must be written to config dir");
-    Ok(())
-}
-
-#[test]
 fn test_collect_url_skill_sources_collects_urls()
 {
     let mut config = empty_config();
