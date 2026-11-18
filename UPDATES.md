@@ -4,6 +4,26 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 22:30 (v23.3.11, testable command line)
+
+- moved argument parsing, command dispatch and error reporting from
+  `main.rs` into the library module `src/app.rs`; `main()` now only calls
+  `slopctl::app::run_from_args(std::env::args_os())`
+- `run_from_args` parses with `Cli::try_parse_from` and returns an exit
+  code instead of calling `std::process::exit`; it delegates to
+  `run_with_manager`, which takes the `TemplateManager` factory as an
+  argument, so tests can inject a temp cache or a failing factory
+- usage errors still print their hints and now return a `Reported`
+  marker, so `report` does not print them twice; console output and exit
+  codes are unchanged (1 for failures, clap codes for argument errors)
+- `completions` writes to an injected writer
+- added `tests/cli.rs`, the single approved top-level test file: it runs
+  the compiled binary, because `main()` only executes there
+- the former binary tests now run as library tests in `src/app/tests.rs`
+- rationale: phase 2 of the coverage work; the command line was the
+  largest untestable block
+- version bump: 23.3.10 to 23.3.11 (PATCH - internal refactor)
+
 ### 2026-11-18 22:25 (v23.3.10, tests move out of the source files)
 
 - moved every inline `#[cfg(test)] mod tests` block into its own file,

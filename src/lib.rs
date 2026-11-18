@@ -29,6 +29,7 @@ macro_rules! require {
 
 pub mod agent_defaults;
 mod agent_overlay;
+pub mod app;
 mod bom;
 pub mod cli;
 mod config;

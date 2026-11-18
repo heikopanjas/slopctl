@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.3.10)
+**Last updated:** 2026-11-18 (v23.3.11)
 
 <!-- {mission} -->
 
@@ -89,7 +89,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - Branch model: `develop` is the active branch; `main` receives stable merges only
 - Always use `--dry-run` to verify CLI behavior before writing destructive tests
 - A dry run and a read-only command (`status`, `doctor` without `--fix`, `doctor --smart`) must not write any file, in the workspace or outside it. Pass `apply = false` to `try_migrate_tracker` from them, and never call `FileTracker::save()` on a dry-run path; `test_dry_runs_and_read_only_commands_write_nothing` guards this, so add new dry-run commands to it
-- Keep `main.rs` thin (CLI parsing and dispatch only); business logic belongs in library modules
+- `main.rs` only calls `slopctl::app::run_from_args(std::env::args_os())`. Argument parsing, command dispatch, and error reporting live in `src/app.rs`, so tests can run any command line through `run_with_manager` with an injected `TemplateManager`. Library code never calls `std::process::exit`: it returns an error, and a usage error that already printed its hints returns the `Reported` marker so `report` does not print it twice. Business logic belongs in library modules
 - One public struct or major component per source file; shared helpers go in `utils.rs`
 
 ### Toolchain Pinning
@@ -157,7 +157,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 
 ### Testing
 
-Tests never live in a production source file. Each module's tests are a child module in their own file: a source file declares `#[cfg(test)] mod tests;` as its last item, and the tests live in `src/<module>/tests.rs` (e.g. `src/file_tracker.rs` → `src/file_tracker/tests.rs`, `src/template_manager/remove.rs` → `src/template_manager/remove/tests.rs`, `src/template_manager/mod.rs` → `src/template_manager/tests.rs`). As child modules they keep access to private items through `use super::*;`, so nothing becomes public for testing. The crate roots `lib.rs` and `main.rs` would both resolve `mod tests;` to `src/tests.rs`, so they use `#[path = "lib/tests.rs"]` and `#[path = "main/tests.rs"]`.
+Tests never live in a production source file. Each module's tests are a child module in their own file: a source file declares `#[cfg(test)] mod tests;` as its last item, and the tests live in `src/<module>/tests.rs` (e.g. `src/file_tracker.rs` → `src/file_tracker/tests.rs`, `src/template_manager/remove.rs` → `src/template_manager/remove/tests.rs`, `src/template_manager/mod.rs` → `src/template_manager/tests.rs`). As child modules they keep access to private items through `use super::*;`, so nothing becomes public for testing. The crate root `lib.rs` would resolve `mod tests;` to `src/tests.rs`, so it uses `#[path = "lib/tests.rs"]`; `main.rs` has no tests of its own (the binary smoke test covers it).
 
 - Unit tests: `src/<module>/tests.rs`, named `test_<scenario>_<expected_outcome>`
 - Integration tests: cross-command scenarios live in `src/template_manager/tests/integration.rs`; the only top-level `tests/` file allowed is a small end-to-end smoke test that runs the compiled binary, because `main()` only executes there

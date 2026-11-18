@@ -1,7 +1,5 @@
 use super::*;
 
-static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn test_resolve_mission_content_inline()
 {
@@ -62,7 +60,7 @@ fn test_resolve_models_source_returns_default()
 #[test]
 fn test_handle_config_list_empty_workspace() -> Result<()>
 {
-    let _lock = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::test_support::cwd_test_guard();
     let workspace = tempfile::TempDir::new()?;
     let original = std::env::current_dir()?;
     std::env::set_current_dir(workspace.path())?;
@@ -75,7 +73,7 @@ fn test_handle_config_list_empty_workspace() -> Result<()>
 #[test]
 fn test_handle_config_set_and_get() -> Result<()>
 {
-    let _lock = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::test_support::cwd_test_guard();
     let workspace = tempfile::TempDir::new()?;
     let original = std::env::current_dir()?;
     std::env::set_current_dir(workspace.path())?;
@@ -89,7 +87,7 @@ fn test_handle_config_set_and_get() -> Result<()>
 #[test]
 fn test_handle_config_delete() -> Result<()>
 {
-    let _lock = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::test_support::cwd_test_guard();
     let workspace = tempfile::TempDir::new()?;
     let original = std::env::current_dir()?;
     std::env::set_current_dir(workspace.path())?;
@@ -104,5 +102,72 @@ fn test_handle_config_delete() -> Result<()>
 fn test_handle_config_global_list() -> Result<()>
 {
     handle_config(None, vec![], true, None, true)?;
+    Ok(())
+}
+
+/// Template manager on an empty temp cache directory
+fn temp_manager(dir: &tempfile::TempDir) -> TemplateManager
+{
+    TemplateManager { config_dir: dir.path().join("cache") }
+}
+
+#[test]
+fn test_run_with_manager_parse_error_returns_clap_exit_code()
+{
+    let code = run_with_manager(["slopctl", "nonsense"], || -> Result<TemplateManager> { panic!("parse errors must not create a manager") });
+    assert_eq!(code, ExitCode::from(2));
+}
+
+#[test]
+fn test_run_with_manager_version_succeeds()
+{
+    let code = run_with_manager(["slopctl", "--version"], || -> Result<TemplateManager> { panic!("--version must not create a manager") });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+#[test]
+fn test_run_with_manager_reports_manager_failure()
+{
+    let code = run_with_manager(["slopctl", "status"], || Err(anyhow::anyhow!("no cache directory")));
+    assert_eq!(code, ExitCode::FAILURE);
+}
+
+#[test]
+fn test_run_with_manager_runs_command() -> Result<()>
+{
+    let _guard = crate::test_support::cwd_test_guard();
+    let dir = tempfile::TempDir::new()?;
+    std::env::set_current_dir(dir.path())?;
+
+    let code = run_with_manager(["slopctl", "remove", "--purge", "--dry-run"], || Ok(temp_manager(&dir)));
+    assert_eq!(code, ExitCode::SUCCESS);
+    Ok(())
+}
+
+#[test]
+fn test_run_with_manager_reports_command_failure() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let code = run_with_manager(["slopctl", "remove"], || Ok(temp_manager(&dir)));
+    assert_eq!(code, ExitCode::FAILURE);
+    Ok(())
+}
+
+#[test]
+fn test_report_does_not_repeat_reported_errors()
+{
+    assert_eq!(report(Err(Reported.into())), ExitCode::FAILURE);
+    assert_eq!(report(Ok(())), ExitCode::SUCCESS);
+    assert_eq!(Reported.to_string(), "error already reported");
+}
+
+#[test]
+fn test_run_completions_writes_to_given_writer() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let cli = Cli::try_parse_from(["slopctl", "completions", "bash"])?;
+    let mut out: Vec<u8> = Vec::new();
+    run(cli, &temp_manager(&dir), &mut out)?;
+    assert!(String::from_utf8(out)?.contains("slopctl") == true, "the completion script must name the program");
     Ok(())
 }
