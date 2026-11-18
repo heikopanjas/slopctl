@@ -910,14 +910,9 @@ fn test_merge_writes_diverged_file_via_llm_hook() -> anyhow::Result<()>
     fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
     let merged_content = "# My Customized Project\n\n## Updated Rules\nDo things the merged way.\n";
-    let _hook = crate::llm::set_chat_test_hook(Box::new(move |_msgs| {
-        Ok(crate::llm::ChatResponse {
-            content:       merged_content.to_string(),
-            input_tokens:  Some(100),
-            output_tokens: Some(50),
-            stop_reason:   Some("end_turn".to_string())
-        })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, merged_content, "stop");
 
     let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None };
     fixture.manager().merge(&options, false, false, false)?;
@@ -949,14 +944,9 @@ fn test_merge_preview_writes_sidecar() -> anyhow::Result<()>
     let slopctl_dir = workspace.path().join(".slopctl");
     fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse {
-            content:       "# Preview merged\n".to_string(),
-            input_tokens:  Some(50),
-            output_tokens: Some(20),
-            stop_reason:   Some("stop".to_string())
-        })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, "# Preview merged\n", "stop");
 
     let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None };
     fixture.manager().merge(&options, false, true, false)?;
@@ -990,14 +980,9 @@ fn test_merge_truncated_response_keeps_partial() -> anyhow::Result<()>
     let slopctl_dir = workspace.path().join(".slopctl");
     fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse {
-            content:       "# Partial content that got cut off".to_string(),
-            input_tokens:  Some(100),
-            output_tokens: Some(32768),
-            stop_reason:   Some("max_tokens".to_string())
-        })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, "# Partial content that got cut off", "length");
 
     let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None };
     fixture.manager().merge(&options, false, false, false)?;
@@ -1723,9 +1708,9 @@ fn test_merge_recreates_prompt_files_for_all_detected_agents() -> anyhow::Result
 
     // Deleted files classify as New (no LLM needed); the hook guards against any
     // unexpected divergence reaching a real provider.
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse { content: String::new(), input_tokens: None, output_tokens: None, stop_reason: Some("end_turn".to_string()) })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, "", "stop");
 
     let options = crate::MergeOptions { lang: None, agent: None, mission: None };
     fixture.manager().merge(&options, false, false, false)?;

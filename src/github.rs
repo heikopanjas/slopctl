@@ -8,21 +8,17 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
     thread,
     time::{Duration, Instant}
 };
 
 use flate2::read::GzDecoder;
-use reqwest::{
-    blocking::Client,
-    header::{ACCEPT, USER_AGENT}
-};
+use reqwest::header::{ACCEPT, USER_AGENT};
 use tar::Archive;
 
 use crate::{Result, utils::copy_dir_all};
 
-static GITHUB_CLIENT: OnceLock<Client> = OnceLock::new();
 static RAW_DOWNLOAD_THROTTLE: Mutex<Option<Instant>> = Mutex::new(None);
 
 const MAX_HTTP_RETRIES: u32 = 5;
@@ -34,18 +30,6 @@ pub const GITHUB_API_BASE: &str = "https://api.github.com";
 
 /// GitHub raw file content base URL
 pub const GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
-
-fn github_client() -> &'static Client
-{
-    GITHUB_CLIENT.get_or_init(|| {
-        Client::builder()
-            .user_agent("slopctl")
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(300))
-            .build()
-            .expect("failed to build GitHub HTTP client")
-    })
-}
 
 /// Returns seconds to wait from a GitHub `Retry-After` header, or a default backoff
 fn retry_after_secs(response: &reqwest::blocking::Response) -> u64
@@ -105,7 +89,7 @@ impl GitHub
         let mut attempt = 1;
         loop
         {
-            let mut request = github_client().get(url).header(USER_AGENT, "slopctl");
+            let mut request = crate::http::client().get(url).header(USER_AGENT, "slopctl");
             if let Some(value) = accept
             {
                 request = request.header(ACCEPT, value);

@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.3.14)
+**Last updated:** 2026-11-18 (v23.3.15)
 
 <!-- {mission} -->
 
@@ -155,6 +155,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - Keep change history transparent through commit messages
 - GitHub API access is unauthenticated (no tokens or credentials); unauthenticated limits apply (~60 REST requests/hour per IP, plus raw.githubusercontent.com throttling)
 - Every GitHub request goes through a `github::GitHub` value (API base URL, raw-content base URL, and the `sleep` used for retries and throttling). `TemplateManager`, `DownloadManager`, and `TemplateEngine` each own one; `GitHub::default()` targets the public hosts. Never hard-code a GitHub host outside `github.rs`, and never add test hooks or `#[cfg(test)]` switches to network code: tests use `test_support::mock_github(&server)` against a `mockito` server or `test_support::offline_github()`, which points at a closed local port so an accidental request fails immediately
+- LLM providers are tested the same way: `LlmClient` takes its chat endpoint from the model catalog, so tests write a catalog that points at a `mockito` server (`test_support::write_ollama_model_defaults` plus `mock_ollama_reply` for `merge`/`doctor --smart`; provider-specific SSE bodies in `src/llm/tests.rs`). There is no chat test hook; never add one. `mockito` pools its servers, so dropping a `Server` does not close it: a refused-connection test must use a closed port such as `http://127.0.0.1:1`. All HTTP goes through the shared `http::client()`
 - Git template sources are cloned with the user's installed `git` (`src/git.rs`); authentication for private repositories is delegated to the user's SSH keys and credential helpers. slopctl never reads, stores, or passes credentials
 - Template marker detection prevents accidental overwrites of user-customized files
 
@@ -168,7 +169,7 @@ Tests never live in a production source file. Each module's tests are a child mo
 - Test serialization: Tests that call `std::env::set_current_dir` start with `crate::test_support::cwd_test_guard()`, which holds `CWD_LOCK` and restores the cwd
 - Env var serialization: every test that sets, removes, or reads an environment variable another test changes (e.g. `XDG_CONFIG_HOME`, `*_API_KEY`) must hold `crate::test_support::ENV_LOCK`, taken with `.lock().unwrap_or_else(|e| e.into_inner())`; never declare a module-local env lock, since two locks do not exclude each other. This includes read-only tests: reading the same variable twice without the lock races with any concurrent writer
 - CI runs `cargo test --verbose` on Linux, macOS, and Windows (nightly toolchain)
-- Coverage target: strict 100% of production code on all four metrics (functions, lines, regions, branches). Coverage suppressions (`#[coverage(off)]`, excluded lines or files other than test files) are never used; make code testable instead (inject dependencies; use mocks, stubs, and spies; test network code against a local mock HTTP server). Measure with `cargo llvm-cov --branch --summary-only --ignore-filename-regex '(/tests\.rs|/tests/|/test_support\.rs)$'` (the filter excludes test files only). A CI gate is a roadmap item; for now this is a local check
+- Coverage target: strict 100% of production code on all four metrics (functions, lines, regions, branches). Coverage suppressions (`#[coverage(off)]`, excluded lines or files other than test files) are never used; make code testable instead (inject dependencies; use mocks, stubs, and spies; test network code against a local mock HTTP server). Measure with `cargo llvm-cov --branch --summary-only --ignore-filename-regex '(/tests\.rs|/tests/|/test_support\.rs)$'` (the filter excludes test files only). A CI gate is a roadmap item; for now this is a local check. Branchy code must not be generic over closures: every closure type creates its own monomorphized copy whose branches are counted separately, so take callbacks as `&mut dyn FnMut(..)` (as `LlmClient::chat_stream` does)
 - Testing framework: Built-in Rust test harness with `assert!`, `assert_eq!`, `assert_ne!`
 - Rust source tests must not use real-world coding-agent or programming-language fixture names. Use artificial agents `bogus` and `fake`; use artificial languages `Rust++` and `CppScript`. Real supported names belong only in shipped template/catalog data, not source fixtures.
 

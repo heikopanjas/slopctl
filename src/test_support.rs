@@ -121,3 +121,26 @@ pub(crate) fn github_tarball_with_skill(skill_name: &str, skill_content: &[u8]) 
 {
     github_tarball_at(&format!("{}/SKILL.md", skill_name), skill_content)
 }
+
+/// Writes a model catalog to `config_dir` whose only provider, Ollama, talks to `server`
+///
+/// Ollama needs no API key, so tests can run a full LLM round trip against the mock server.
+pub(crate) fn write_ollama_model_defaults(config_dir: &std::path::Path, server: &mockito::Server) -> anyhow::Result<()>
+{
+    let catalog = format!(
+        "version: 1\nproviders:\n  - name: ollama\n    endpoint: {url}/api/chat\n    models_endpoint: {url}/api/tags\n    default_model: test-ollama-model\n",
+        url = server.url()
+    );
+    std::fs::write(config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE), catalog)?;
+    Ok(())
+}
+
+/// Mocks one Ollama chat reply, streamed as JSON lines like the real API
+///
+/// `done_reason` is `stop` for a complete answer and `length` for one cut off at the token limit.
+pub(crate) fn mock_ollama_reply(server: &mut mockito::Server, content: &str, done_reason: &str) -> mockito::Mock
+{
+    let chunk = serde_json::json!({ "message": { "content": content }, "done": false });
+    let done = serde_json::json!({ "done": true, "prompt_eval_count": 50, "eval_count": 20, "done_reason": done_reason });
+    server.mock("POST", "/api/chat").with_body(format!("{}\n{}\n", chunk, done)).create()
+}

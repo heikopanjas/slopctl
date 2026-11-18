@@ -37,6 +37,7 @@ mod download_manager;
 mod file_tracker;
 mod git;
 pub mod github;
+mod http;
 pub mod llm;
 pub mod model_defaults;
 mod template_engine;

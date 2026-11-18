@@ -4,6 +4,33 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 23:11 (v23.3.15, LLM providers tested against a mock server)
+
+- removed the thread-local chat test hook (`set_chat_test_hook`) from
+  `llm.rs`; `merge` and `doctor --smart` tests now run a real Ollama
+  round trip against `mockito`, using new `test_support` helpers
+  `write_ollama_model_defaults` and `mock_ollama_reply`
+- new tests cover the three streaming formats (Ollama JSON lines,
+  OpenAI-compatible and Anthropic server-sent events) including request
+  headers and bodies, skipped malformed lines, token usage, stop reasons,
+  provider errors, the missing Anthropic key and refused connections, and
+  check that debug output never contains the API key
+- deleted `LlmClient::list_models` and its provider variants, which had
+  no caller, together with the client's models endpoint and
+  `model_defaults::get_models_endpoint_from_catalog`; the
+  `models_endpoint` catalog field stays because `model-defaults.yml` is
+  shared with slopctl-starter and shown by `models --list`
+- `llm.rs` reaches 100% on functions, lines, regions and branches
+- GitHub and LLM requests share one lazily built client in the new
+  `http` module, which removes the untestable `Client::builder()` error
+  path from `LlmClient::new`
+- `chat_stream` takes `&mut dyn FnMut(&str)` instead of a generic
+  closure; each closure type created its own copy of the streaming code
+  with separately counted branches
+- refused-connection tests use the closed port `127.0.0.1:1`: `mockito`
+  pools its servers, so a dropped server keeps answering
+- version bump: 23.3.14 to 23.3.15 (PATCH - internal refactor)
+
 ### 2026-11-18 23:05 (v23.3.14, injectable GitHub access)
 
 - every GitHub request now goes through a `github::GitHub` value holding

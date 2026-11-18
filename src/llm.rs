@@ -4,48 +4,13 @@
 //! API keys are read from environment variables; Ollama requires no key.
 
 use std::{
-    cell::RefCell,
     env,
-    io::{BufRead, BufReader},
-    time::Duration
+    io::{BufRead, BufReader}
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{Result, model_defaults, model_defaults::ModelCatalog};
-
-// ── Test injection hooks ─────────────────────────────────────────────────────
-
-type ChatHook = Box<dyn Fn(&[ChatMessage]) -> Result<ChatResponse>>;
-
-thread_local! {
-    static CHAT_HOOK: RefCell<Option<ChatHook>> = const { RefCell::new(None) };
-}
-
-/// RAII guard that clears the chat test hook when dropped
-pub struct ChatTestHookGuard
-{
-    _private: ()
-}
-
-impl Drop for ChatTestHookGuard
-{
-    fn drop(&mut self)
-    {
-        CHAT_HOOK.with(|h| *h.borrow_mut() = None);
-    }
-}
-
-/// Install a test hook for `LlmClient::chat()` and `LlmClient::chat_stream()`
-///
-/// When set, the hook intercepts all chat calls and returns the hook's result
-/// instead of making real HTTP requests.  The returned guard clears the hook
-/// on drop.
-pub fn set_chat_test_hook(hook: ChatHook) -> ChatTestHookGuard
-{
-    CHAT_HOOK.with(|h| *h.borrow_mut() = Some(hook));
-    ChatTestHookGuard { _private: () }
-}
 
 /// Supported LLM providers
 #[derive(Debug, Clone, PartialEq)]
@@ -139,17 +104,6 @@ impl Provider
         model_defaults::get_endpoint_from_catalog(catalog, self.name())
             .ok_or_else(|| anyhow::anyhow!("no endpoint configured for provider '{}'; run slopctl templates --update", self.name()))
     }
-
-    /// Returns the API endpoint URL for listing available models from a specific catalog
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the provider has no models endpoint configured.
-    fn models_endpoint<'a>(&self, catalog: &'a ModelCatalog) -> Result<&'a str>
-    {
-        model_defaults::get_models_endpoint_from_catalog(catalog, self.name())
-            .ok_or_else(|| anyhow::anyhow!("no models_endpoint configured for provider '{}'; run slopctl templates --update", self.name()))
-    }
 }
 
 /// A message in the chat completion request
@@ -177,12 +131,10 @@ pub struct ChatResponse
 /// Client for making LLM API calls
 pub struct LlmClient
 {
-    provider:        Provider,
-    model:           String,
-    api_key:         Option<String>,
-    endpoint:        String,
-    models_endpoint: String,
-    http:            reqwest::blocking::Client
+    provider: Provider,
+    model:    String,
+    api_key:  Option<String>,
+    endpoint: String
 }
 
 impl std::fmt::Debug for LlmClient
@@ -198,8 +150,8 @@ impl LlmClient
     /// Creates a new LLM client for the given provider and model
     ///
     /// Reads the API key from the appropriate environment variable.
-    /// Ollama does not require an API key. Resolves the model, endpoint, and
-    /// models-listing endpoint from the given model defaults catalog.
+    /// Ollama does not require an API key. Resolves the model and the chat
+    /// endpoint from the given model defaults catalog.
     ///
     /// # Arguments
     ///
@@ -229,11 +181,8 @@ impl LlmClient
             | None => provider.default_model(catalog)?.to_string()
         };
         let endpoint = provider.endpoint(catalog)?.to_string();
-        let models_endpoint = provider.models_endpoint(catalog)?.to_string();
 
-        let http = reqwest::blocking::Client::builder().user_agent("slopctl").connect_timeout(Duration::from_secs(30)).timeout(Duration::from_secs(300)).build()?;
-
-        Ok(Self { provider, model: model_name, api_key, endpoint, models_endpoint, http })
+        Ok(Self { provider, model: model_name, api_key, endpoint })
     }
 
     /// Sends a chat completion request and returns the response with usage metadata
@@ -241,29 +190,15 @@ impl LlmClient
     /// Convenience wrapper around `chat_stream` with a no-op callback.
     pub fn chat(&self, messages: &[ChatMessage]) -> Result<ChatResponse>
     {
-        let hooked = CHAT_HOOK.with(|h| h.borrow().as_ref().map(|hook| hook(messages)));
-        if let Some(result) = hooked
-        {
-            return result;
-        }
-        self.chat_stream(messages, |_| {})
+        self.chat_stream(messages, &mut |_| {})
     }
 
     /// Sends a streaming chat completion request, invoking `on_chunk` for each content token
     ///
     /// Returns the accumulated response with full content and usage metadata.
     /// The `on_chunk` callback receives each content fragment as it arrives.
-    pub fn chat_stream(&self, messages: &[ChatMessage], mut on_chunk: impl FnMut(&str)) -> Result<ChatResponse>
+    pub fn chat_stream(&self, messages: &[ChatMessage], on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
     {
-        let hooked = CHAT_HOOK.with(|h| h.borrow().as_ref().map(|hook| hook(messages)));
-        if let Some(result) = hooked
-        {
-            if let Ok(ref resp) = result
-            {
-                on_chunk(&resp.content);
-            }
-            return result;
-        }
         match self.provider
         {
             | Provider::Anthropic => self.stream_anthropic(messages, on_chunk),
@@ -283,99 +218,8 @@ impl LlmClient
         &self.model
     }
 
-    /// Queries the provider's API for available models
-    ///
-    /// Returns a sorted list of model identifier strings.
-    /// Each provider has a different response format:
-    /// - OpenAI / Mistral: `data[].id`
-    /// - Anthropic: `data[].id` (with `x-api-key` auth and `anthropic-version` header)
-    /// - Ollama: `models[].name`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the API call fails or the response cannot be parsed
-    pub fn list_models(&self) -> Result<Vec<String>>
-    {
-        match self.provider
-        {
-            | Provider::Anthropic => self.list_models_anthropic(),
-            | Provider::Ollama => self.list_models_ollama(),
-            | _ => self.list_models_openai_compatible()
-        }
-    }
-
-    /// Lists models via the OpenAI-compatible `/v1/models` endpoint (OpenAI, Mistral)
-    fn list_models_openai_compatible(&self) -> Result<Vec<String>>
-    {
-        let mut request = self.http.get(&self.models_endpoint);
-
-        if let Some(ref key) = self.api_key
-        {
-            request = request.bearer_auth(key);
-        }
-
-        let response = request.send()?;
-        let status = response.status();
-
-        if status.is_success() == false
-        {
-            let error_body = response.text().unwrap_or_default();
-            return Err(anyhow::anyhow!("{} API error ({}): {}", self.provider_name(), status, error_body));
-        }
-
-        let json: serde_json::Value = response.json()?;
-        let mut models: Vec<String> =
-            json["data"].as_array().map(|arr| arr.iter().filter_map(|m| m["id"].as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-
-        models.sort();
-        Ok(models)
-    }
-
-    /// Lists models via the Anthropic `/v1/models` endpoint
-    fn list_models_anthropic(&self) -> Result<Vec<String>>
-    {
-        let key = self.api_key.as_deref().ok_or_else(|| anyhow::anyhow!("Anthropic API key not set"))?;
-
-        let response = self.http.get(&self.models_endpoint).query(&[("limit", "1000")]).header("x-api-key", key).header("anthropic-version", "2023-06-01").send()?;
-
-        let status = response.status();
-
-        if status.is_success() == false
-        {
-            let error_body = response.text().unwrap_or_default();
-            return Err(anyhow::anyhow!("Anthropic API error ({}): {}", status, error_body));
-        }
-
-        let json: serde_json::Value = response.json()?;
-        let mut models: Vec<String> =
-            json["data"].as_array().map(|arr| arr.iter().filter_map(|m| m["id"].as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-
-        models.sort();
-        Ok(models)
-    }
-
-    /// Lists models via the Ollama `/api/tags` endpoint
-    fn list_models_ollama(&self) -> Result<Vec<String>>
-    {
-        let response = self.http.get(&self.models_endpoint).send()?;
-        let status = response.status();
-
-        if status.is_success() == false
-        {
-            let error_body = response.text().unwrap_or_default();
-            return Err(anyhow::anyhow!("Ollama API error ({}): {}", status, error_body));
-        }
-
-        let json: serde_json::Value = response.json()?;
-        let mut models: Vec<String> =
-            json["models"].as_array().map(|arr| arr.iter().filter_map(|m| m["name"].as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-
-        models.sort();
-        Ok(models)
-    }
-
     /// Streaming OpenAI-compatible chat completion (OpenAI, Ollama, Mistral)
-    fn stream_openai_compatible(&self, messages: &[ChatMessage], mut on_chunk: impl FnMut(&str)) -> Result<ChatResponse>
+    fn stream_openai_compatible(&self, messages: &[ChatMessage], on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
     {
         let mut body = serde_json::json!({
             "model": self.model,
@@ -394,7 +238,7 @@ impl LlmClient
             body["stream_options"] = serde_json::json!({"include_usage": true});
         }
 
-        let mut request = self.http.post(&self.endpoint).json(&body);
+        let mut request = crate::http::client().post(&self.endpoint).json(&body);
 
         if let Some(ref key) = self.api_key
         {
@@ -480,7 +324,7 @@ impl LlmClient
     }
 
     /// Streaming Anthropic Messages API
-    fn stream_anthropic(&self, messages: &[ChatMessage], mut on_chunk: impl FnMut(&str)) -> Result<ChatResponse>
+    fn stream_anthropic(&self, messages: &[ChatMessage], on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
     {
         let system_msg = messages.iter().find(|m| m.role == "system").map(|m| m.content.as_str()).unwrap_or("");
 
@@ -497,8 +341,7 @@ impl LlmClient
 
         let key = self.api_key.as_deref().ok_or_else(|| anyhow::anyhow!("Anthropic API key not set"))?;
 
-        let response = self
-            .http
+        let response = crate::http::client()
             .post(&self.endpoint)
             .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01")

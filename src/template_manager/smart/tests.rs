@@ -84,14 +84,9 @@ fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
     std::fs::create_dir_all(&slopctl_dir)?;
     std::fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse {
-            content:       r#"[{"kind":"contradiction","description":"Do X conflicts with Never do X"}]"#.to_string(),
-            input_tokens:  Some(50),
-            output_tokens: Some(20),
-            stop_reason:   Some("stop".to_string())
-        })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, r#"[{"kind":"contradiction","description":"Do X conflicts with Never do X"}]"#, "stop");
 
     let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let issues = manager.smart_doctor()?;
@@ -137,9 +132,9 @@ fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
     std::fs::create_dir_all(&slopctl_dir)?;
     std::fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse { content: "[]".to_string(), input_tokens: Some(30), output_tokens: Some(5), stop_reason: Some("stop".to_string()) })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, "[]", "stop");
 
     let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let issues = manager.smart_doctor()?;

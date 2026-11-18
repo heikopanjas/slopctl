@@ -1,6 +1,6 @@
 # slopctl specification
 
-**Spec version:** 1 (describes slopctl v23.3.9)
+**Spec version:** 1 (describes slopctl v23.3.15)
 **Last reviewed:** 2026-11-18
 
 This document defines what slopctl does, command by command and concept by concept. It describes the current behavior of the code and marks every place where that behavior is wrong, inconsistent, or undefined. Each such place has an issue box with a proposed solution. Section 11 collects all issues in one register.
@@ -616,6 +616,8 @@ Same flags and rules as `templates`.
 > **Problem.** `models --list` fails when `model-defaults.yml` is missing (`models.rs:71`), so its embedded-fallback branch never runs. LLM error messages tell the user to run `slopctl templates --update`, which does not refresh an existing model catalog ([SPEC-07](#spec-07)). `LlmClient::list_models` exists but no command calls it.
 >
 > **Proposal.** Fall back to the embedded catalog in `--list`. Point error messages to `slopctl models --update`. Either expose `list_models` (for example `models --list --remote`) or delete it.
+>
+> **`list_models` removed in v23.3.15.** `LlmClient::list_models` and its provider variants had no caller and were deleted together with the client's models endpoint. The `models_endpoint` catalog field stays, because `model-defaults.yml` is shared with slopctl-starter and `models --list` shows it. The `--list` fallback and the error hints are still open.
 
 ### 8.3 `init`
 

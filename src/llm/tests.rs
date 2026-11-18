@@ -227,12 +227,200 @@ fn test_detect_from_env_none()
     }
 }
 
-#[test]
-fn test_provider_models_endpoint()
+/// Environment variable the mock catalog names as the API key source
+const MOCK_KEY_ENV: &str = "SLOPCTL_TEST_LLM_KEY";
+
+/// Catalog whose providers all talk to `server`; with `keyed`, OpenAI and Anthropic read `MOCK_KEY_ENV`
+fn mock_catalog(server: &mockito::Server, keyed: bool) -> ModelCatalog
 {
-    let catalog = test_catalog();
-    assert_eq!(Provider::OpenAi.models_endpoint(&catalog).expect("configured"), "https://api.openai.com/v1/models");
-    assert_eq!(Provider::Anthropic.models_endpoint(&catalog).expect("configured"), "https://api.anthropic.com/v1/models");
-    assert_eq!(Provider::Ollama.models_endpoint(&catalog).expect("configured"), "http://localhost:11434/api/tags");
-    assert_eq!(Provider::Mistral.models_endpoint(&catalog).expect("configured"), "https://api.mistral.ai/v1/models");
+    catalog_at(&server.url(), keyed)
+}
+
+/// Catalog whose providers all talk to `url`
+fn catalog_at(url: &str, keyed: bool) -> ModelCatalog
+{
+    let key = if keyed == true
+    {
+        format!("    api_key_env: {}\n", MOCK_KEY_ENV)
+    }
+    else
+    {
+        String::new()
+    };
+    model_defaults::parse_model_catalog(&format!(
+        "version: 1\nproviders:\n  - name: openai\n{key}    endpoint: {url}/openai\n    models_endpoint: {url}/models\n    default_model: gpt-test\n  - name: \
+         anthropic\n{key}    endpoint: {url}/anthropic\n    models_endpoint: {url}/models\n    default_model: claude-test\n  - name: ollama\n    endpoint: \
+         {url}/ollama\n    models_endpoint: {url}/models\n    default_model: llama-test\n",
+        key = key,
+        url = url
+    ))
+    .expect("mock model catalog should parse")
+}
+
+/// Client for `provider` on the mock catalog, with the API key set while the client is created
+fn mock_client(provider: Provider, server: &mockito::Server, keyed: bool) -> LlmClient
+{
+    client_at(provider, &server.url(), keyed)
+}
+
+/// Client for `provider` talking to `url`
+fn client_at(provider: Provider, url: &str, keyed: bool) -> LlmClient
+{
+    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe { env::set_var(MOCK_KEY_ENV, "test-key") };
+    let client = LlmClient::new(provider, None, &catalog_at(url, keyed));
+    unsafe { env::remove_var(MOCK_KEY_ENV) };
+    client.expect("mock client should build")
+}
+
+fn conversation() -> Vec<ChatMessage>
+{
+    vec![ChatMessage { role: "system".into(), content: "be brief".into() }, ChatMessage { role: "user".into(), content: "hello".into() }]
+}
+
+#[test]
+fn test_chat_stream_ollama_collects_chunks_and_usage() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let body = "{\"message\":{\"content\":\"Hel\"},\"done\":false}\n\nnot \
+                json\n{\"message\":{\"content\":\"lo\"},\"done\":false}\n{\"done\":true,\"prompt_eval_count\":7,\"eval_count\":3,\"done_reason\":\"stop\"}\n";
+    let chat = server
+        .mock("POST", "/ollama")
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({ "model": "llama-test", "stream": true, "max_tokens": 32768 })))
+        .with_body(body)
+        .expect(1)
+        .create();
+
+    let mut chunks = Vec::new();
+    let response = mock_client(Provider::Ollama, &server, false).chat_stream(&conversation(), &mut |chunk| chunks.push(chunk.to_string()))?;
+
+    assert_eq!(chunks, vec!["Hel", "lo"], "empty and malformed lines are skipped");
+    assert_eq!(response.content, "Hello");
+    assert_eq!((response.input_tokens, response.output_tokens, response.stop_reason.as_deref()), (Some(7), Some(3), Some("stop")));
+    chat.assert();
+    Ok(())
+}
+
+#[test]
+fn test_chat_stream_openai_reads_server_sent_events_until_done() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let body = ": keep-alive\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\ndata: \
+                {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"length\"}]}\ndata: not json\ndata: \
+                {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\ndata: [DONE]\ndata: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n";
+    let chat = server
+        .mock("POST", "/openai")
+        .match_header("authorization", "Bearer test-key")
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({ "stream": true, "max_completion_tokens": 32768, "stream_options": { "include_usage": true } })))
+        .with_body(body)
+        .expect(1)
+        .create();
+
+    let response = mock_client(Provider::OpenAi, &server, true).chat(&conversation())?;
+
+    assert_eq!(response.content, "Hello", "content after [DONE] is ignored");
+    assert_eq!((response.input_tokens, response.output_tokens, response.stop_reason.as_deref()), (Some(5), Some(2), Some("length")));
+    chat.assert();
+    Ok(())
+}
+
+#[test]
+fn test_chat_stream_anthropic_reads_typed_events() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9}}}\ndata: \
+                {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Hi\"}}\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"partial_json\":\"{}\"}}\ndata: \
+                {\"type\":\"ping\"}\ndata: not json\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n";
+    let chat = server
+        .mock("POST", "/anthropic")
+        .match_header("x-api-key", "test-key")
+        .match_header("anthropic-version", "2023-06-01")
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({ "system": "be brief", "messages": [{ "role": "user", "content": "hello" }] })))
+        .with_body(body)
+        .expect(1)
+        .create();
+
+    let mut chunks = Vec::new();
+    let response = mock_client(Provider::Anthropic, &server, true).chat_stream(&conversation(), &mut |chunk| chunks.push(chunk.to_string()))?;
+
+    assert_eq!(chunks, vec!["Hi"]);
+    assert_eq!((response.input_tokens, response.output_tokens, response.stop_reason.as_deref()), (Some(9), Some(4), Some("end_turn")));
+    chat.assert();
+    Ok(())
+}
+
+#[test]
+fn test_chat_stream_reports_provider_errors() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let _openai = server.mock("POST", "/openai").with_status(500).with_body("upstream down").create();
+    let _anthropic = server.mock("POST", "/anthropic").with_status(401).with_body("bad key").create();
+
+    let openai = mock_client(Provider::OpenAi, &server, true).chat(&conversation());
+    assert!(openai.is_err_and(|e| e.to_string().contains("openai API error (500 Internal Server Error): upstream down")) == true);
+
+    let anthropic = mock_client(Provider::Anthropic, &server, true).chat(&conversation());
+    assert!(anthropic.is_err_and(|e| e.to_string().contains("Anthropic API error (401 Unauthorized): bad key")) == true);
+
+    let unkeyed = mock_client(Provider::Anthropic, &server, false).chat(&conversation());
+    assert!(unkeyed.is_err_and(|e| e.to_string().contains("Anthropic API key not set")) == true, "no request without a key");
+
+    Ok(())
+}
+
+#[test]
+fn test_llm_client_debug_output_hides_the_api_key()
+{
+    let server = mockito::Server::new();
+    let client = mock_client(Provider::OpenAi, &server, true);
+    let debug = format!("{:?}", client);
+    assert!(debug.contains("gpt-test") == true && debug.contains("OpenAi") == true);
+    assert!(debug.contains("test-key") == false, "the API key must never appear in debug output");
+}
+
+#[test]
+fn test_detect_from_env_skips_providers_without_a_key_variable()
+{
+    let server = mockito::Server::new();
+    assert!(Provider::detect_from_env(&mock_catalog(&server, false)).is_none() == true, "providers without api_key_env are never detected");
+}
+
+#[test]
+fn test_llm_client_new_reports_providers_missing_from_the_catalog()
+{
+    let server = mockito::Server::new();
+    let catalog = mock_catalog(&server, false);
+
+    let no_model = LlmClient::new(Provider::Mistral, None, &catalog);
+    assert!(no_model.is_err_and(|e| e.to_string().contains("no default model configured for provider 'mistral'")) == true);
+
+    let no_endpoint = LlmClient::new(Provider::Mistral, Some("mistral-test"), &catalog);
+    assert!(no_endpoint.is_err_and(|e| e.to_string().contains("no endpoint configured for provider 'mistral'")) == true);
+}
+
+#[test]
+fn test_chat_stream_reports_refused_connections_for_every_format()
+{
+    // A closed port; a dropped mockito server would keep answering, because mockito pools its servers.
+    let closed = "http://127.0.0.1:1";
+    for client in [client_at(Provider::OpenAi, closed, true), client_at(Provider::Anthropic, closed, true), client_at(Provider::Ollama, closed, false)]
+    {
+        assert!(client.chat(&conversation()).is_err() == true, "{} must report a refused connection", client.provider_name());
+    }
+}
+
+#[test]
+fn test_chat_stream_reports_unreadable_stream_lines()
+{
+    let mut server = mockito::Server::new();
+    let broken: &[u8] = b"data: \xff\xfe\n";
+    for path in ["/openai", "/anthropic", "/ollama"]
+    {
+        server.mock("POST", path).with_body(broken).create();
+    }
+
+    for client in [mock_client(Provider::OpenAi, &server, true), mock_client(Provider::Anthropic, &server, true), mock_client(Provider::Ollama, &server, false)]
+    {
+        assert!(client.chat(&conversation()).is_err() == true, "{} must report a line that is not UTF-8", client.provider_name());
+    }
 }

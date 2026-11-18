@@ -297,7 +297,7 @@ impl TemplateManager
                     let mut char_count: usize = 0;
                     let start = std::time::Instant::now();
 
-                    let response = llm.chat_stream(&messages, |chunk| {
+                    let response = llm.chat_stream(&messages, &mut |chunk| {
                         let _ = partial_file.write_all(chunk.as_bytes());
                         char_count += chunk.len();
                         if verbose == true

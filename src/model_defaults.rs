@@ -75,12 +75,6 @@ pub fn get_endpoint_from_catalog<'a>(catalog: &'a ModelCatalog, provider: &str) 
     get_provider_entry(catalog, provider).map(|p| p.endpoint.as_str())
 }
 
-/// Get the model-listing endpoint URL for a provider from a specific catalog
-pub fn get_models_endpoint_from_catalog<'a>(catalog: &'a ModelCatalog, provider: &str) -> Option<&'a str>
-{
-    get_provider_entry(catalog, provider).map(|p| p.models_endpoint.as_str())
-}
-
 /// Load the model defaults catalog from a template cache directory
 ///
 /// # Errors
