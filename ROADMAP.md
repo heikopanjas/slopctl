@@ -15,6 +15,20 @@ usable instead of perpetually stale.
 
 ## Open items
 
+### Consider a coverage gate in CI
+
+slopctl targets strict 100% coverage of production code on all four
+metrics (functions, lines, regions, branches), with no coverage
+suppressions. For now this is a local check (`cargo llvm-cov --branch`,
+test files excluded by filename).
+
+- **Status:** open, to decide once the codebase reaches 100%.
+- **Hook:** a Linux-only nightly job in `.github/workflows/build.yml` that
+  runs the coverage command and fails when any metric drops below 100%.
+- **Consider:** branch coverage is still an unstable `rustc` option, so a
+  toolchain bump can change the numbers; the job should use the pinned
+  `rust-toolchain.toml` like the other jobs.
+
 ### Review whether `$userprofile` installs are still needed
 
 `$userprofile` targets install files into the user's home directory instead

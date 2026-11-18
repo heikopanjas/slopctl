@@ -41,6 +41,7 @@ pub mod model_defaults;
 mod template_engine;
 mod template_layer;
 mod template_manager;
+#[cfg(test)] mod test_support;
 mod utils;
 
 pub use anyhow::Result;
@@ -54,46 +55,6 @@ pub use utils::{
     FileActionResponse, collect_files_recursive, confirm_action, copy_dir_all, copy_file_with_mkdir, prompt_file_modification, remove_file_and_cleanup_parents
 };
 
-/// Serializes tests that modify environment variables (process-global state).
-/// Shared across all test modules in the crate.
 #[cfg(test)]
-pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
-mod tests
-{
-    #[test]
-    fn test_require_passes_when_true()
-    {
-        fn check(val: bool) -> Option<&'static str>
-        {
-            require!(val == true, None);
-            Some("ok")
-        }
-        assert_eq!(check(true), Some("ok"));
-    }
-
-    #[test]
-    fn test_require_returns_when_false()
-    {
-        fn check(val: bool) -> Option<&'static str>
-        {
-            require!(val == true, None);
-            Some("ok")
-        }
-        assert_eq!(check(false), None);
-    }
-
-    #[test]
-    fn test_require_with_result() -> anyhow::Result<()>
-    {
-        fn validate(name: &str) -> crate::Result<()>
-        {
-            require!(name.is_empty() == false, Err(anyhow::anyhow!("name must not be empty")));
-            Ok(())
-        }
-        assert!(validate("hello").is_ok() == true);
-        assert!(validate("").is_err() == true);
-        Ok(())
-    }
-}
+#[path = "lib/tests.rs"]
+mod tests;

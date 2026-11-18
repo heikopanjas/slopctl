@@ -4,6 +4,30 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 22:25 (v23.3.10, tests move out of the source files)
+
+- moved every inline `#[cfg(test)] mod tests` block into its own file,
+  `src/<module>/tests.rs`, declared as `#[cfg(test)] mod tests;`; the
+  crate roots use `#[path = "lib/tests.rs"]` and `#[path = "main/tests.rs"]`
+  because both would otherwise resolve to `src/tests.rs`
+- moved `integration_tests.rs` to `src/template_manager/tests/integration.rs`
+- moved the shared helpers `ENV_LOCK`, `CWD_LOCK` and `cwd_test_guard` into
+  `src/test_support.rs`, and the test-only `validate_no_duplicate_targets`
+  into `src/template_engine/tests.rs`
+- the tests were copied verbatim and reindented with `cargo fmt`, which
+  never alters string literals; test counts are unchanged (530, 11, 1)
+- decision: slopctl targets strict 100% production-code coverage on
+  functions, lines, regions and branches, with no coverage suppressions;
+  hard-to-test code gets refactored and tested with mocks, stubs, spies
+  and a local mock HTTP server
+- AGENTS.md documents the test layout, the coverage target and the
+  coverage command, which excludes test files by filename only; baseline
+  is 67.7% regions, 75.5% functions, 70.4% lines, 63.9% branches
+- remaining `#[cfg(test)]` switches in `agent_overlay.rs` and `github.rs`
+  hide real code paths from coverage; replacing them is phase 2
+- ROADMAP.md gains an item to consider a coverage gate in CI
+- version bump: 23.3.9 to 23.3.10 (PATCH - test layout only)
+
 ### 2026-11-18 21:48 (v23.3.9, dry runs write nothing)
 
 - fixed SPEC-48: the legacy global tracker migration ran before every

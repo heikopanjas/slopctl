@@ -4,12 +4,12 @@
 
 use std::{fs, path::Path};
 
-use super::cwd_test_guard;
 use crate::{
     FileTracker, MergeOptions, TemplateManager, UpdateOptions,
     agent_defaults::AGENT_DEFAULTS_FILE,
     model_defaults::MODEL_DEFAULTS_FILE,
-    template_engine::{CHANGELOG_MARKER, TEMPLATE_MARKER}
+    template_engine::{CHANGELOG_MARKER, TEMPLATE_MARKER},
+    test_support::cwd_test_guard
 };
 
 // ── Fixture ──────────────────────────────────────────────────────────────────

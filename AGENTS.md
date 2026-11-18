@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.3.9)
+**Last updated:** 2026-11-18 (v23.3.10)
 
 <!-- {mission} -->
 
@@ -157,13 +157,15 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 
 ### Testing
 
-Unit tests are co-located with implementation in each source file under `#[cfg(test)] mod tests`.
+Tests never live in a production source file. Each module's tests are a child module in their own file: a source file declares `#[cfg(test)] mod tests;` as its last item, and the tests live in `src/<module>/tests.rs` (e.g. `src/file_tracker.rs` → `src/file_tracker/tests.rs`, `src/template_manager/remove.rs` → `src/template_manager/remove/tests.rs`, `src/template_manager/mod.rs` → `src/template_manager/tests.rs`). As child modules they keep access to private items through `use super::*;`, so nothing becomes public for testing. The crate roots `lib.rs` and `main.rs` would both resolve `mod tests;` to `src/tests.rs`, so they use `#[path = "lib/tests.rs"]` and `#[path = "main/tests.rs"]`.
 
-- Unit tests: In-file `#[cfg(test)]` modules, named `test_<scenario>_<expected_outcome>`
-- Integration tests: Manual CLI verification with `--dry-run` flag
-- Test serialization: Tests that call `std::env::set_current_dir` share a `CWD_LOCK` mutex to prevent race conditions
-- Env var serialization: every test that sets, removes, or reads an environment variable another test changes (e.g. `XDG_CONFIG_HOME`, `*_API_KEY`) must hold `crate::ENV_LOCK` (`lib.rs`), taken with `.lock().unwrap_or_else(|e| e.into_inner())`; never declare a module-local env lock, since two locks do not exclude each other. This includes read-only tests: reading the same variable twice without the lock races with any concurrent writer
+- Unit tests: `src/<module>/tests.rs`, named `test_<scenario>_<expected_outcome>`
+- Integration tests: cross-command scenarios live in `src/template_manager/tests/integration.rs`; the only top-level `tests/` file allowed is a small end-to-end smoke test that runs the compiled binary, because `main()` only executes there
+- Shared helpers for process-global state live in `src/test_support.rs` (`#[cfg(test)] mod test_support;` in `lib.rs`); never put test-only items (`#[cfg(test)]` functions, statics, or `#[cfg(test)]`/`#[cfg(not(test))]` switches) into production files
+- Test serialization: Tests that call `std::env::set_current_dir` start with `crate::test_support::cwd_test_guard()`, which holds `CWD_LOCK` and restores the cwd
+- Env var serialization: every test that sets, removes, or reads an environment variable another test changes (e.g. `XDG_CONFIG_HOME`, `*_API_KEY`) must hold `crate::test_support::ENV_LOCK`, taken with `.lock().unwrap_or_else(|e| e.into_inner())`; never declare a module-local env lock, since two locks do not exclude each other. This includes read-only tests: reading the same variable twice without the lock races with any concurrent writer
 - CI runs `cargo test --verbose` on Linux, macOS, and Windows (nightly toolchain)
+- Coverage target: strict 100% of production code on all four metrics (functions, lines, regions, branches). Coverage suppressions (`#[coverage(off)]`, excluded lines or files other than test files) are never used; make code testable instead (inject dependencies; use mocks, stubs, and spies; test network code against a local mock HTTP server). Measure with `cargo llvm-cov --branch --summary-only --ignore-filename-regex '(/tests\.rs|/tests/|/test_support\.rs)$'` (the filter excludes test files only). A CI gate is a roadmap item; for now this is a local check
 - Testing framework: Built-in Rust test harness with `assert!`, `assert_eq!`, `assert_ne!`
 - Rust source tests must not use real-world coding-agent or programming-language fixture names. Use artificial agents `bogus` and `fake`; use artificial languages `Rust++` and `CppScript`. Real supported names belong only in shipped template/catalog data, not source fixtures.
 
@@ -468,24 +470,26 @@ Load the `rust-build-commands` skill when building or running the project.
 
 **Testing:**
 
-- Write unit tests alongside implementation in the same file
-- Use `#[cfg(test)]` module for tests
+- Put unit tests in a child module in its own file: declare `#[cfg(test)] mod tests;` in the source file and write the tests in `src/<module>/tests.rs` (see "Testing" above)
 - Name test functions descriptively: `test_<scenario>_<expected_outcome>`
 - Use `assert!`, `assert_eq!`, `assert_ne!` macros
 - Test both success and error cases
 - Example:
 
   ```rust
+  // src/github.rs (last item)
   #[cfg(test)]
-  mod tests
-  {
-      use super::*;
+  mod tests;
+  ```
 
-      #[test]
-      fn test_parse_github_url_valid()
-      {
-          // Test implementation
-      }
+  ```rust
+  // src/github/tests.rs
+  use super::*;
+
+  #[test]
+  fn test_parse_github_url_valid()
+  {
+      // Test implementation
   }
   ```
 
@@ -651,6 +655,9 @@ cargo clippy
 
 # Run clippy with all warnings
 cargo clippy -- -W clippy::all
+
+# Measure production-code coverage (functions, lines, regions, branches); target is 100%
+cargo llvm-cov --branch --summary-only --ignore-filename-regex '(/tests\.rs|/tests/|/test_support\.rs)$'
 ```
 
 ### Build & Deploy
