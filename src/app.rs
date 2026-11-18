@@ -15,7 +15,8 @@ use crate::{
     CatalogSource, Config, EffectiveConfig, MergeOptions, Result, TemplateManager, UpdateOptions,
     agent_defaults::AGENT_DEFAULTS_FILE,
     cli::{Cli, Commands},
-    model_defaults::MODEL_DEFAULTS_FILE
+    model_defaults::MODEL_DEFAULTS_FILE,
+    utils::{LinePrompt, Prompt}
 };
 
 /// Default template source URL (V5 templates - agents.md standard)
@@ -564,7 +565,9 @@ where
             return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(1));
         }
     };
-    let result = make_manager().map_err(|e| anyhow::anyhow!("Failed to initialize template manager: {}", e)).and_then(|manager| run(cli, &manager, &mut io::stdout()));
+    let result = make_manager()
+        .map_err(|e| anyhow::anyhow!("Failed to initialize template manager: {}", e))
+        .and_then(|manager| run(cli, &manager, &mut LinePrompt::new(io::BufReader::new(io::stdin()), io::stdout()), &mut io::stdout()));
     report(result)
 }
 
@@ -591,12 +594,13 @@ fn report(result: Result<()>) -> ExitCode
 ///
 /// * `cli` - Parsed command line
 /// * `manager` - Template manager for the global template cache
+/// * `prompt` - Asks for confirmations (the terminal in production)
 /// * `completions_out` - Destination for `completions` output
 ///
 /// # Errors
 ///
 /// Returns an error if the command fails; usage errors are printed here and returned as already reported
-pub fn run(cli: Cli, manager: &TemplateManager, completions_out: &mut dyn Write) -> Result<()>
+pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, completions_out: &mut dyn Write) -> Result<()>
 {
     match cli.command
     {
@@ -850,11 +854,11 @@ pub fn run(cli: Cli, manager: &TemplateManager, completions_out: &mut dyn Write)
         {
             if purge == true
             {
-                manager.remove_purge(force, dry_run)
+                manager.remove_purge(force, dry_run, prompt)
             }
             else if let Some(source) = source
             {
-                manager.remove_source(&source, force, dry_run)
+                manager.remove_source(&source, force, dry_run, prompt)
             }
             else if all == true && (agent.is_some() == true || lang.is_some() == true)
             {
@@ -866,7 +870,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, completions_out: &mut dyn Write)
             }
             else
             {
-                manager.remove(agent.as_deref(), lang.as_deref(), force, dry_run)
+                manager.remove(agent.as_deref(), lang.as_deref(), force, dry_run, prompt)
             }
         }
         | Commands::Merge { lang, agent, mission, preview, dry_run, verbose } =>

@@ -2,12 +2,9 @@
 
 use std::{
     env, fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-    process::Command
+    io::{BufRead, Write},
+    path::{Path, PathBuf}
 };
-
-use owo_colors::OwoColorize;
 
 use crate::Result;
 
@@ -230,186 +227,50 @@ pub fn collect_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(
     Ok(())
 }
 
-/// Prompts the user for confirmation and returns true if they confirm
+/// Asks the user yes/no questions
 ///
-/// Displays the prompt and waits for user input. Returns true only if
-/// the user enters 'y' or 'Y'.
-///
-/// # Arguments
-///
-/// * `prompt` - The confirmation prompt to display
-///
-/// # Errors
-///
-/// Returns an error if reading from stdin fails
-pub fn confirm_action(prompt: &str) -> Result<bool>
+/// Commands take a `Prompt` instead of reading the terminal directly, so tests can
+/// answer with a scripted double and check which questions were asked.
+pub trait Prompt
 {
-    print!("{}", prompt);
-    io::stdout().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-
-    Ok(input.trim().eq_ignore_ascii_case("y"))
+    /// Asks `question` and returns true when the answer is yes
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the question cannot be shown or the answer cannot be read
+    fn confirm(&mut self, question: &str) -> Result<bool>;
 }
 
-/// Response from interactive file modification prompt
-#[derive(Debug, PartialEq)]
-pub enum FileActionResponse
+/// Prompt that writes questions to `output` and reads one answer line per question from `input`
+///
+/// Only `y` or `Y` (surrounding whitespace ignored) counts as yes. The terminal prompt is
+/// `LinePrompt::new(io::BufReader::new(io::stdin()), io::stdout())`.
+pub struct LinePrompt<R, W>
 {
-    Skip,
-    Overwrite,
-    Quit
+    input:  R,
+    output: W
 }
 
-/// Prompts user for action when a modified file is detected
-///
-/// Shows the file path and SHA checksums, then presents options to:
-/// - Skip (keep local version)
-/// - Overwrite (use new template)
-/// - Show diff
-/// - Quit operation
-///
-/// # Arguments
-///
-/// * `file_path` - Path to the modified file
-/// * `original_sha` - SHA checksum when file was originally installed
-/// * `current_sha` - Current SHA checksum of the file
-/// * `template_path` - Path to the new template file (for diff)
-///
-/// # Returns
-///
-/// Returns the user's choice or an error if input fails
-///
-/// # Errors
-///
-/// Returns an error if reading from stdin fails or showing diff fails
-pub fn prompt_file_modification(file_path: &Path, original_sha: &str, current_sha: &str, template_path: &Path) -> Result<FileActionResponse>
+impl<R: BufRead, W: Write> LinePrompt<R, W>
 {
-    loop
+    /// Creates a prompt on the given answer source and question destination
+    pub fn new(input: R, output: W) -> Self
     {
-        println!();
-        println!("{} {}", "File has been modified:".yellow(), file_path.display().yellow().bold());
-        println!();
-        println!("  Original SHA: {}", original_sha.dimmed());
-        println!("  Current SHA:  {}", current_sha.dimmed());
-        println!();
-        println!("Options:");
-        println!("  [{}] Skip (keep your version)", "s".green().bold());
-        println!("  [{}] Overwrite (use new template)", "o".red().bold());
-        println!("  [{}] Show diff", "d".blue().bold());
-        println!("  [{}] Quit operation", "q".yellow().bold());
-        println!();
-        print!("{} ", "Choice:".cyan());
-        io::stdout().flush()?;
-
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        let choice = input.trim().to_lowercase();
-
-        match choice.as_str()
-        {
-            | "s" | "skip" => return Ok(FileActionResponse::Skip),
-            | "o" | "overwrite" => return Ok(FileActionResponse::Overwrite),
-            | "q" | "quit" => return Ok(FileActionResponse::Quit),
-            | "d" | "diff" =>
-            {
-                show_diff(file_path, template_path)?;
-            }
-            | _ =>
-            {
-                println!("{} Invalid choice. Please enter s, o, d, or q.", "!".red());
-            }
-        }
+        Self { input, output }
     }
 }
 
-/// Shows a diff between two files using external diff command
-///
-/// Attempts to use `diff -u` for unified diff output. If diff command
-/// is not available, shows a simple notification.
-///
-/// # Arguments
-///
-/// * `file_a` - First file path (current version)
-/// * `file_b` - Second file path (new template)
-///
-/// # Errors
-///
-/// Returns an error if diff command execution fails
-fn show_diff(file_a: &Path, file_b: &Path) -> Result<()>
+impl<R: BufRead, W: Write> Prompt for LinePrompt<R, W>
 {
-    println!();
-    println!("{}", "═".repeat(80).dimmed());
-
-    // Try to use external diff command
-    let result = Command::new("diff").arg("-u").arg("--color=auto").arg(file_a).arg(file_b).status();
-
-    match result
+    fn confirm(&mut self, question: &str) -> Result<bool>
     {
-        | Ok(status) =>
-        {
-            // diff returns 0 if files are identical, 1 if different, 2 on error
-            if status.code() == Some(2)
-            {
-                println!("{} Error running diff command", "!".red());
-                show_simple_diff(file_a, file_b)?;
-            }
-        }
-        | Err(_) =>
-        {
-            // diff command not available, show simple comparison
-            println!("{} diff command not available, showing file sizes:", "!".yellow());
-            show_simple_diff(file_a, file_b)?;
-        }
+        write!(self.output, "{}", question)?;
+        self.output.flush()?;
+
+        let mut answer = String::new();
+        self.input.read_line(&mut answer)?;
+        Ok(answer.trim().eq_ignore_ascii_case("y"))
     }
-
-    println!("{}", "═".repeat(80).dimmed());
-    println!();
-
-    Ok(())
-}
-
-/// Shows a simple file comparison when diff command is not available
-///
-/// # Arguments
-///
-/// * `file_a` - First file path
-/// * `file_b` - Second file path
-///
-/// # Errors
-///
-/// Returns an error if file metadata cannot be read
-fn show_simple_diff(file_a: &Path, file_b: &Path) -> Result<()>
-{
-    let meta_a = fs::metadata(file_a)?;
-    let meta_b = fs::metadata(file_b)?;
-
-    println!("  Current file:  {} ({} bytes)", file_a.display(), meta_a.len());
-    println!("  Template file: {} ({} bytes)", file_b.display(), meta_b.len());
-
-    // Show first few lines of each file
-    let content_a = fs::read_to_string(file_a).unwrap_or_else(|_| String::from("<binary file>"));
-    let content_b = fs::read_to_string(file_b).unwrap_or_else(|_| String::from("<binary file>"));
-
-    let lines_a: Vec<&str> = content_a.lines().take(5).collect();
-    let lines_b: Vec<&str> = content_b.lines().take(5).collect();
-
-    println!();
-    println!("  Current file (first 5 lines):");
-    for line in lines_a
-    {
-        println!("    {}", line.dimmed());
-    }
-
-    println!();
-    println!("  Template file (first 5 lines):");
-    for line in lines_b
-    {
-        println!("    {}", line.dimmed());
-    }
-
-    Ok(())
 }
 
 #[cfg(test)] mod tests;

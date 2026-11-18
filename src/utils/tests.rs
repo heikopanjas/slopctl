@@ -169,3 +169,76 @@ fn test_collect_files_recursive_nested() -> anyhow::Result<()>
     assert_eq!(files.len(), 2);
     Ok(())
 }
+
+/// Writer stub whose writes fail
+struct FailingWriter;
+
+impl Write for FailingWriter
+{
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize>
+    {
+        Err(std::io::Error::other("write failed"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()>
+    {
+        Ok(())
+    }
+}
+
+/// Writer stub that accepts writes but fails to flush
+struct FailingFlush;
+
+impl Write for FailingFlush
+{
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize>
+    {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()>
+    {
+        Err(std::io::Error::other("flush failed"))
+    }
+}
+
+/// Reader stub whose reads fail
+struct FailingReader;
+
+impl std::io::Read for FailingReader
+{
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize>
+    {
+        Err(std::io::Error::other("read failed"))
+    }
+}
+
+#[test]
+fn test_line_prompt_accepts_only_y_as_yes() -> anyhow::Result<()>
+{
+    let mut output: Vec<u8> = Vec::new();
+    {
+        let mut prompt = LinePrompt::new(std::io::Cursor::new("y\n Y \nn\n\nyes\n"), &mut output);
+        assert!(prompt.confirm("first? ")? == true);
+        assert!(prompt.confirm("second? ")? == true, "surrounding whitespace and case are ignored");
+        assert!(prompt.confirm("third? ")? == false);
+        assert!(prompt.confirm("fourth? ")? == false, "an empty answer is no");
+        assert!(prompt.confirm("fifth? ")? == false, "only a single y counts as yes");
+        assert!(prompt.confirm("sixth? ")? == false, "end of input is no");
+    }
+    assert_eq!(String::from_utf8(output)?, "first? second? third? fourth? fifth? sixth? ");
+    Ok(())
+}
+
+#[test]
+fn test_line_prompt_reports_io_errors()
+{
+    let write_error = LinePrompt::new(std::io::Cursor::new("y\n"), FailingWriter).confirm("question? ");
+    assert!(write_error.is_err() == true, "a failing write must be reported");
+
+    let flush_error = LinePrompt::new(std::io::Cursor::new("y\n"), FailingFlush).confirm("question? ");
+    assert!(flush_error.is_err() == true, "a failing flush must be reported");
+
+    let read_error = LinePrompt::new(std::io::BufReader::new(FailingReader), Vec::new()).confirm("question? ");
+    assert!(read_error.is_err() == true, "a failing read must be reported");
+}

@@ -167,7 +167,7 @@ fn test_run_completions_writes_to_given_writer() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     let cli = Cli::try_parse_from(["slopctl", "completions", "bash"])?;
     let mut out: Vec<u8> = Vec::new();
-    run(cli, &temp_manager(&dir), &mut out)?;
+    run(cli, &temp_manager(&dir), &mut crate::test_support::ScriptedPrompt::default(), &mut out)?;
     assert!(String::from_utf8(out)?.contains("slopctl") == true, "the completion script must name the program");
     Ok(())
 }

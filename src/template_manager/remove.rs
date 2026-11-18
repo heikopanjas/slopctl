@@ -16,7 +16,7 @@ use crate::{
     bom::BillOfMaterials,
     file_tracker::{FileStatus, FileTracker},
     template_engine,
-    utils::{collect_files_recursive, confirm_action, remove_file_and_cleanup_parents}
+    utils::{Prompt, collect_files_recursive, remove_file_and_cleanup_parents}
 };
 
 /// Files selected for purge plus the preservation decisions for user-owned content
@@ -120,11 +120,12 @@ impl TemplateManager
     /// * `lang` - Optional language name. If Some, removes disk files for that language.
     /// * `force` - If true, skip confirmation prompt
     /// * `dry_run` - If true, only show what would be removed without actually removing
+    /// * `prompt` - Asks for confirmation unless `force` is set
     ///
     /// # Errors
     ///
     /// Returns an error if file deletion fails or the current directory cannot be determined
-    pub fn remove(&self, agent: Option<&str>, lang: Option<&str>, force: bool, dry_run: bool) -> Result<()>
+    pub fn remove(&self, agent: Option<&str>, lang: Option<&str>, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
         let current_dir = std::env::current_dir()?;
         let _ = self.try_migrate_tracker(&current_dir, dry_run == false);
@@ -513,7 +514,7 @@ impl TemplateManager
         report_kept(&kept);
         println!();
 
-        if force == false && confirm_action(&format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if force == false && prompt.confirm(&format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
             println!("{} Operation cancelled", "✗".red());
             return Ok(());
@@ -613,11 +614,12 @@ impl TemplateManager
     /// * `source` - Template system id, as recorded in the tracker
     /// * `force` - Skip the confirmation prompt
     /// * `dry_run` - Preview what would be removed without making changes
+    /// * `prompt` - Asks for confirmation unless `force` is set
     ///
     /// # Errors
     ///
     /// Returns an error if the tracker cannot be read or written
-    pub fn remove_source(&self, source: &str, force: bool, dry_run: bool) -> Result<()>
+    pub fn remove_source(&self, source: &str, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
         let current_dir = std::env::current_dir()?;
         let mut file_tracker = FileTracker::new(&current_dir)?;
@@ -678,7 +680,7 @@ impl TemplateManager
             println!("\n{} Dry run complete. No files were modified.", "✓".green());
             return Ok(());
         }
-        if force == false && confirm_action(&format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if force == false && prompt.confirm(&format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
             println!("{} Operation cancelled", "✗".red());
             return Ok(());
@@ -717,11 +719,12 @@ impl TemplateManager
     ///
     /// * `force` - Skip confirmation prompt; also deletes a customized AGENTS.md
     /// * `dry_run` - Preview what would be removed without making changes
+    /// * `prompt` - Asks for confirmation unless `force` is set
     ///
     /// # Errors
     ///
     /// Returns an error if file deletion fails or the current directory cannot be determined
-    pub fn remove_purge(&self, force: bool, dry_run: bool) -> Result<()>
+    pub fn remove_purge(&self, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
         let current_dir = std::env::current_dir()?;
         let _ = self.try_migrate_tracker(&current_dir, dry_run == false);
@@ -758,7 +761,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        if force == false && confirm_action(&format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
+        if force == false && prompt.confirm(&format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
         {
             println!("{} Operation cancelled", "→".blue());
             return Ok(());

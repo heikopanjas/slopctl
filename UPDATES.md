@@ -4,6 +4,24 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 22:37 (v23.3.12, injectable confirmation prompts)
+
+- replaced `confirm_action`, which read stdin and wrote stdout directly,
+  with a `utils::Prompt` trait; `remove`, `remove_source` and
+  `remove_purge` take `&mut dyn Prompt`
+- production uses `LinePrompt` on stdin and stdout, created once in
+  `app.rs`; reading only happens when a question is asked
+- tests use `test_support::ScriptedPrompt`, which answers from a script,
+  records every question and fails on an unexpected one; new tests cover
+  yes and no answers for every remove mode and the write, flush and read
+  error paths of `LinePrompt`
+- deleted `prompt_file_modification`, `show_diff`, `show_simple_diff` and
+  `FileActionResponse`: nothing called them; the library is not published
+  (installed with `cargo install --path .`), so the removed re-exports
+  break no users
+- console output and behavior are unchanged
+- version bump: 23.3.11 to 23.3.12 (PATCH - internal refactor)
+
 ### 2026-11-18 22:30 (v23.3.11, testable command line)
 
 - moved argument parsing, command dispatch and error reporting from

@@ -47,3 +47,32 @@ pub(crate) fn cwd_test_guard() -> CwdTestGuard
     let _ = std::env::set_current_dir(orig);
     CwdTestGuard { _lock: lock }
 }
+
+/// Prompt test double: answers from a script and records every question (stub and spy)
+///
+/// A question beyond the scripted answers is an error, so a test that does not expect
+/// a confirmation fails when one is asked.
+#[derive(Default)]
+pub(crate) struct ScriptedPrompt
+{
+    answers:       std::collections::VecDeque<bool>,
+    pub questions: Vec<String>
+}
+
+impl ScriptedPrompt
+{
+    /// A prompt that answers the given questions in order
+    pub fn answering(answers: &[bool]) -> Self
+    {
+        Self { answers: answers.iter().copied().collect(), questions: Vec::new() }
+    }
+}
+
+impl crate::utils::Prompt for ScriptedPrompt
+{
+    fn confirm(&mut self, question: &str) -> crate::Result<bool>
+    {
+        self.questions.push(question.to_string());
+        self.answers.pop_front().ok_or_else(|| anyhow::anyhow!("unexpected confirmation prompt: {}", question))
+    }
+}

@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.3.11)
+**Last updated:** 2026-11-18 (v23.3.12)
 
 <!-- {mission} -->
 
@@ -90,6 +90,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - Always use `--dry-run` to verify CLI behavior before writing destructive tests
 - A dry run and a read-only command (`status`, `doctor` without `--fix`, `doctor --smart`) must not write any file, in the workspace or outside it. Pass `apply = false` to `try_migrate_tracker` from them, and never call `FileTracker::save()` on a dry-run path; `test_dry_runs_and_read_only_commands_write_nothing` guards this, so add new dry-run commands to it
 - `main.rs` only calls `slopctl::app::run_from_args(std::env::args_os())`. Argument parsing, command dispatch, and error reporting live in `src/app.rs`, so tests can run any command line through `run_with_manager` with an injected `TemplateManager`. Library code never calls `std::process::exit`: it returns an error, and a usage error that already printed its hints returns the `Reported` marker so `report` does not print it twice. Business logic belongs in library modules
+- Commands never read the terminal directly: questions go through the `utils::Prompt` trait, passed in as `&mut dyn Prompt`. Production uses `LinePrompt` on stdin/stdout, created once in `app.rs`; tests use `test_support::ScriptedPrompt`, which answers from a script, records every question, and errors on an unexpected one
 - One public struct or major component per source file; shared helpers go in `utils.rs`
 
 ### Toolchain Pinning

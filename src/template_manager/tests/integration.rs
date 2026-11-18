@@ -205,17 +205,17 @@ providers:
 
     fn remove_all(&self) -> anyhow::Result<()>
     {
-        self.manager().remove(None, None, true, false)
+        self.manager().remove(None, None, true, false, &mut crate::test_support::ScriptedPrompt::default())
     }
 
     fn remove_agent(&self, agent: &str) -> anyhow::Result<()>
     {
-        self.manager().remove(Some(agent), None, true, false)
+        self.manager().remove(Some(agent), None, true, false, &mut crate::test_support::ScriptedPrompt::default())
     }
 
     fn remove_lang(&self, lang: &str) -> anyhow::Result<()>
     {
-        self.manager().remove(None, Some(lang), true, false)
+        self.manager().remove(None, Some(lang), true, false, &mut crate::test_support::ScriptedPrompt::default())
     }
 
     fn doctor(&self, fix: bool, dry_run: bool) -> anyhow::Result<()>
@@ -1252,8 +1252,8 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
     // Untracked targets block a partial refresh without --force; the failing run must not write either.
     assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, true).is_err() == true);
     manager.merge(&MergeOptions { lang: Some("Rust++"), agent: None, mission: None }, true, false, false)?;
-    manager.remove(None, Some("Rust++"), false, true)?;
-    manager.remove_purge(false, true)?;
+    manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove_purge(false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.status(false)?;
     manager.doctor(false, false, false, false)?;
     manager.doctor(true, true, false, false)?;
@@ -2419,7 +2419,7 @@ fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::R
     let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd);
     assert_eq!(orphans, vec![(crate::template_engine::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
 
-    fixture.manager().remove_source("fake-layer", true, false)?;
+    fixture.manager().remove_source("fake-layer", true, false, &mut crate::test_support::ScriptedPrompt::default())?;
     assert!(cwd.join(".agents/skills/fake-review").exists() == false, "remove --source deletes the layer's files");
     assert!(cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == true, "baseline files stay");
     assert!(fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd).is_empty() == true);
