@@ -15,7 +15,7 @@ use crate::{
     Result,
     agent_defaults::{self, AGENT_DEFAULTS_FILE},
     bom::TemplateConfig,
-    github,
+    github::{self, GitHub},
     model_defaults::{self, MODEL_DEFAULTS_FILE}
 };
 
@@ -28,7 +28,8 @@ pub type UrlSkillNames = BTreeMap<String, Vec<String>>;
 /// templates from GitHub repositories.
 pub struct DownloadManager
 {
-    config_dir: PathBuf
+    config_dir: PathBuf,
+    github:     GitHub
 }
 
 impl DownloadManager
@@ -38,9 +39,9 @@ impl DownloadManager
     /// # Arguments
     ///
     /// * `config_dir` - Path to the global template storage directory
-    pub fn new(config_dir: PathBuf) -> Self
+    pub fn new(config_dir: PathBuf, github: GitHub) -> Self
     {
-        Self { config_dir }
+        Self { config_dir, github }
     }
 
     /// Downloads templates from a GitHub URL
@@ -66,7 +67,7 @@ impl DownloadManager
         println!("{} Repository: {}/{} (branch: {})", "→".blue(), parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow());
 
         // Build base raw URL
-        let base_url = format!("https://raw.githubusercontent.com/{}/{}/{}", parsed.owner, parsed.repo, parsed.branch);
+        let base_url = format!("{}/{}/{}/{}", self.github.raw_base, parsed.owner, parsed.repo, parsed.branch);
         let url_path = if parsed.path.is_empty() == false
         {
             format!("/{}", parsed.path)
@@ -91,7 +92,7 @@ impl DownloadManager
             print!("{} Downloading {}... ", "→".blue(), source.yellow());
             io::stdout().flush()?;
 
-            match github::download_file(&file_url, &dest_path)
+            match self.github.download_file(&file_url, &dest_path)
             {
                 | Ok(_) => println!("{}", "✓".green()),
                 | Err(error) =>
@@ -216,7 +217,7 @@ impl DownloadManager
 
         println!("{} Repository: {}/{} (branch: {})", "→".blue(), parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow());
 
-        let base_url = format!("https://raw.githubusercontent.com/{}/{}/{}", parsed.owner, parsed.repo, parsed.branch);
+        let base_url = format!("{}/{}/{}/{}", self.github.raw_base, parsed.owner, parsed.repo, parsed.branch);
         let url_path = if parsed.path.is_empty() == false
         {
             format!("/{}", parsed.path)
@@ -233,7 +234,7 @@ impl DownloadManager
         print!("{} Downloading {}... ", "→".blue(), AGENT_DEFAULTS_FILE.yellow());
         io::stdout().flush()?;
 
-        match github::download_file(&catalog_url, &temp_path)
+        match self.github.download_file(&catalog_url, &temp_path)
         {
             | Ok(_) =>
             {
@@ -269,7 +270,7 @@ impl DownloadManager
 
         println!("{} Repository: {}/{} (branch: {})", "→".blue(), parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow());
 
-        let base_url = format!("https://raw.githubusercontent.com/{}/{}/{}", parsed.owner, parsed.repo, parsed.branch);
+        let base_url = format!("{}/{}/{}/{}", self.github.raw_base, parsed.owner, parsed.repo, parsed.branch);
         let url_path = if parsed.path.is_empty() == false
         {
             format!("/{}", parsed.path)
@@ -286,7 +287,7 @@ impl DownloadManager
         print!("{} Downloading {}... ", "→".blue(), MODEL_DEFAULTS_FILE.yellow());
         io::stdout().flush()?;
 
-        match github::download_file(&catalog_url, &temp_path)
+        match self.github.download_file(&catalog_url, &temp_path)
         {
             | Ok(_) =>
             {
@@ -359,7 +360,7 @@ impl DownloadManager
     fn copy_template_skill_from_tarball(&self, cache: &mut github::RepoTarballCache, parsed: &github::GitHubUrl, source: &str) -> Result<()>
     {
         let key = github::RepoTarballKey::from_github_url(parsed);
-        let repo_root = cache.repo_root(&key)?;
+        let repo_root = cache.repo_root(&self.github, &key)?;
         let skill_src = repo_root.join(github::repo_relative_template_path(parsed, source));
         let skill_dest = self.config_dir.join(source);
 
@@ -384,7 +385,7 @@ impl DownloadManager
         println!("{} Caching skills from {}...", "→".blue(), source.yellow());
 
         let key = github::RepoTarballKey::from_github_url(&parsed);
-        let repo_root = cache.repo_root(&key)?;
+        let repo_root = cache.repo_root(&self.github, &key)?;
         let search_root = if parsed.path.is_empty() == true
         {
             repo_root.to_path_buf()
@@ -435,7 +436,7 @@ impl DownloadManager
         print!("{} Downloading templates.yml... ", "→".blue());
         io::stdout().flush()?;
 
-        match github::download_file(&config_url, &config_path)
+        match self.github.download_file(&config_url, &config_path)
         {
             | Ok(_) => println!("{}", "✓".green()),
             | Err(e) =>

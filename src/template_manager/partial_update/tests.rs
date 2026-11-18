@@ -52,7 +52,7 @@ fn test_update_partial_refreshes_language_file() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -75,7 +75,7 @@ fn test_update_partial_refreshes_skill() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -99,7 +99,7 @@ fn test_update_partial_customized_without_force_errors() -> anyhow::Result<()>
     let target = workspace.path().join(".rpp.toml");
     fs::write(&target, "custom = true\n")?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let blocked = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false);
     let forced = if blocked.is_err() == true
     {
@@ -128,7 +128,7 @@ fn test_update_partial_unknown_selector_errors() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_partial(&["nope.toml".to_string()], &["ghost".to_string()], Some("Rust++"), None, false, false);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -149,7 +149,7 @@ fn test_update_partial_dry_run_writes_nothing() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, true);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -167,7 +167,7 @@ fn test_update_partial_rejects_agents_md() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_partial(&["AGENTS.md".to_string()], &[], None, None, false, false);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -187,7 +187,7 @@ fn test_update_partial_file_inside_skill_suggests_skill_flag() -> anyhow::Result
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_partial(&[".agents/skills/git-workflow/SKILL.md".to_string()], &[], None, None, false, false);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -207,7 +207,7 @@ fn test_update_partial_prunes_upstream_removed_skill_file() -> anyhow::Result<()
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     install_git_workflow_skill(&manager)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
@@ -233,7 +233,7 @@ fn test_update_partial_preserves_untracked_user_skill_file() -> anyhow::Result<(
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     install_git_workflow_skill(&manager)?;
 
     let notes = workspace.path().join(".agents/skills/git-workflow/notes.md");
@@ -257,7 +257,7 @@ fn test_update_partial_modified_stale_skill_file_requires_force() -> anyhow::Res
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     install_git_workflow_skill(&manager)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
@@ -285,7 +285,7 @@ fn test_update_partial_dry_run_reports_stale_without_deleting() -> anyhow::Resul
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     install_git_workflow_skill(&manager)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
@@ -311,7 +311,7 @@ fn test_update_partial_skill_only_leaves_language_file_untouched() -> anyhow::Re
     let lang_file = workspace.path().join(".rpp.toml");
     fs::write(&lang_file, "custom = true\n")?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -328,7 +328,7 @@ fn test_update_partial_skill_only_does_not_install_other_skills() -> anyhow::Res
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -347,7 +347,7 @@ fn test_update_partial_missing_cached_skill_errors() -> anyhow::Result<()>
     fs::remove_dir_all(config_dir.path().join("skills/git-workflow"))?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -358,7 +358,7 @@ fn test_update_partial_missing_cached_skill_errors() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_update_partial_local_cache_only_no_github_hook() -> anyhow::Result<()>
+fn test_update_partial_makes_no_network_requests() -> anyhow::Result<()>
 {
     let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
@@ -366,14 +366,13 @@ fn test_update_partial_local_cache_only_no_github_hook() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let _hook = crate::github::set_test_hooks(
-        Box::new(|_| panic!("update must not call GitHub list_directory_contents")),
-        Box::new(|_| panic!("update must not call GitHub download_file"))
-    );
-
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let mut server = mockito::Server::new();
+    let no_network = server.mock("GET", mockito::Matcher::Any).expect(0).create();
+    let mut manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    manager.github = crate::test_support::mock_github(&server);
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
     let _ = std::env::set_current_dir(std::env::temp_dir());
+    no_network.assert();
     Ok(())
 }
 
@@ -388,7 +387,7 @@ fn test_update_full_refreshes_unmodified_files() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.update_full(Some("Rust++"), None, false, false)?;
     let target = workspace.path().join(".rpp.toml");
     assert_eq!(fs::read_to_string(&target)?, "max_width = 120\n");
@@ -412,7 +411,7 @@ fn test_update_full_skips_modified_file_without_error() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
@@ -436,7 +435,7 @@ fn test_update_full_force_overwrites_modified_file() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
@@ -459,7 +458,7 @@ fn test_update_full_restores_deleted_file() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
@@ -483,7 +482,7 @@ fn test_update_full_prunes_stale_skill_file() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.update_full(None, None, false, false)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
@@ -508,7 +507,7 @@ fn test_update_full_dry_run_writes_nothing() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let result = manager.update_full(Some("Rust++"), None, false, true);
     let _ = std::env::set_current_dir(std::env::temp_dir());
 
@@ -519,7 +518,7 @@ fn test_update_full_dry_run_writes_nothing() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_update_full_local_cache_only_no_github_hook() -> anyhow::Result<()>
+fn test_update_full_makes_no_network_requests() -> anyhow::Result<()>
 {
     let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
@@ -527,14 +526,13 @@ fn test_update_full_local_cache_only_no_github_hook() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
     std::env::set_current_dir(workspace.path())?;
 
-    let _hook = crate::github::set_test_hooks(
-        Box::new(|_| panic!("update must not call GitHub list_directory_contents")),
-        Box::new(|_| panic!("update must not call GitHub download_file"))
-    );
-
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let mut server = mockito::Server::new();
+    let no_network = server.mock("GET", mockito::Matcher::Any).expect(0).create();
+    let mut manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    manager.github = crate::test_support::mock_github(&server);
     let result = manager.update_full(Some("Rust++"), None, false, false);
     let _ = std::env::set_current_dir(std::env::temp_dir());
     result?;
+    no_network.assert();
     Ok(())
 }

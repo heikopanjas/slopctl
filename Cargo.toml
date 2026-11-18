@@ -1,6 +1,6 @@
 [package]
 name = "slopctl"
-version = "23.3.13"
+version = "23.3.14"
 edition = "2024"
 homepage = "https://slopctl.me"
 repository = "https://github.com/heikopanjas/slopctl"
@@ -22,6 +22,7 @@ flate2 = "1.1"
 tar = "0.4"
 
 [dev-dependencies]
+mockito = "1.7.2"
 
 [build-dependencies]
 clap = { version = "4.5.20", features = ["derive"] }

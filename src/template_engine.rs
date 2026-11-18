@@ -252,7 +252,8 @@ pub fn is_changelog_protected(target: &Path) -> bool
 /// and skill installation. Supports V2-V4 template formats.
 pub struct TemplateEngine<'a>
 {
-    config_dir: &'a Path
+    config_dir: &'a Path,
+    github:     github::GitHub
 }
 
 impl<'a> TemplateEngine<'a>
@@ -262,9 +263,9 @@ impl<'a> TemplateEngine<'a>
     /// # Arguments
     ///
     /// * `config_dir` - Path to the global template storage directory
-    pub fn new(config_dir: &'a Path) -> Self
+    pub fn new(config_dir: &'a Path, github: github::GitHub) -> Self
     {
-        Self { config_dir }
+        Self { config_dir, github }
     }
 
     /// Returns the path to the global template storage directory
@@ -625,7 +626,7 @@ impl<'a> TemplateEngine<'a>
             print!("{} Downloading {}... ", "→".blue(), filename.yellow());
             io::stdout().flush()?;
 
-            match github::download_github_file(&parsed, &temp_path)
+            match self.github.download_github_file(&parsed, &temp_path)
             {
                 | Ok(_) =>
                 {
@@ -1780,7 +1781,7 @@ impl<'a> TemplateEngine<'a>
                 println!("{} Installing skills from {}...", "→".blue(), source.yellow());
 
                 let staging = temp_dir.join(format!("repo_{}_{}", parsed.owner, parsed.repo));
-                let repo_root = github::fetch_repo_extracted_into(&parsed.owner, &parsed.repo, &parsed.branch, &staging)?;
+                let repo_root = self.github.fetch_repo_extracted_into(&parsed.owner, &parsed.repo, &parsed.branch, &staging)?;
                 let search_root = if parsed.path.is_empty() == true
                 {
                     repo_root

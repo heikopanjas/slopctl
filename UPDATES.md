@@ -4,6 +4,34 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 23:05 (v23.3.14, injectable GitHub access)
+
+- every GitHub request now goes through a `github::GitHub` value holding
+  the API base URL, the raw-content base URL and the `sleep` used for
+  retries and throttling; `TemplateManager`, `DownloadManager` and
+  `TemplateEngine` own one, `fetch_catalog` and the remote catalog
+  fetchers take one; `GitHub::default()` targets the public hosts
+- removed the thread-local test hooks (`set_test_hooks`,
+  `set_tarball_test_hook`) and the `#[cfg(test)]` fake HTTP statuses; the
+  real request, retry and throttle code was never exercised in tests
+- removed the unused Contents API code (`list_directory_contents`,
+  `discover_skills`, `download_directory_*`, `GitHubContentEntry`,
+  `GitHubUrl::contents_api_url`, `child`, `skill_name`), superseded by
+  tarball downloads
+- `download_manager.rs` no longer hard-codes `raw.githubusercontent.com`
+- the retry loop no longer has an unreachable trailing return, and the
+  throttle no longer panics on a poisoned mutex
+- added `mockito` 1.7.2 as a dev-dependency; tests use
+  `test_support::mock_github` or `offline_github`, and `test_support`
+  gains a `manager` helper and the shared tarball builders
+- new tests cover retries with `Retry-After`, its cap and default, giving
+  up, HTTP and connection errors, throttling, raw and tarball downloads,
+  the tarball cache and the remote catalog fetchers; the update tests now
+  assert that no request reaches the mock server
+- checked a real `templates --update` and `--verify` against GitHub with
+  temporary cache and config directories
+- version bump: 23.3.13 to 23.3.14 (PATCH - internal refactor)
+
 ### 2026-11-18 22:53 (v23.3.13, injected global config directory)
 
 - removed the `#[cfg(test)]`/`#[cfg(not(test))]` switches in

@@ -75,8 +75,12 @@ fn test_resolve_provider_no_env_no_config_returns_error()
     // An empty global config dir, so merge.provider/merge.model cannot leak in.
     let config_temp = tempfile::tempdir().unwrap();
 
-    let result = TemplateManager { config_dir: config_temp.path().join("cache"), global_dir: Some(config_temp.path().to_path_buf()) }
-        .resolve_provider_and_model(&test_model_catalog());
+    let result = TemplateManager {
+        config_dir: config_temp.path().join("cache"),
+        global_dir: Some(config_temp.path().to_path_buf()),
+        github:     crate::test_support::offline_github()
+    }
+    .resolve_provider_and_model(&test_model_catalog());
     assert!(result.is_err() == true);
     assert!(result.unwrap_err().to_string().contains("No LLM provider") == true);
 
@@ -112,8 +116,12 @@ fn test_resolve_provider_detects_openai_from_env()
     // An empty global config dir, so merge.provider/merge.model cannot leak in.
     let config_temp = tempfile::tempdir().unwrap();
 
-    let result = TemplateManager { config_dir: config_temp.path().join("cache"), global_dir: Some(config_temp.path().to_path_buf()) }
-        .resolve_provider_and_model(&test_model_catalog());
+    let result = TemplateManager {
+        config_dir: config_temp.path().join("cache"),
+        global_dir: Some(config_temp.path().to_path_buf()),
+        github:     crate::test_support::offline_github()
+    }
+    .resolve_provider_and_model(&test_model_catalog());
     assert!(result.is_ok() == true);
     let (provider, _model) = result.unwrap();
     assert_eq!(provider, "openai");

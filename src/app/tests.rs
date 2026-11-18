@@ -109,7 +109,7 @@ fn test_handle_config_global_list() -> Result<()>
 /// Template manager on an empty temp cache directory
 fn temp_manager(dir: &tempfile::TempDir) -> TemplateManager
 {
-    TemplateManager { config_dir: dir.path().join("cache"), global_dir: None }
+    crate::test_support::manager(dir.path().join("cache"))
 }
 
 #[test]

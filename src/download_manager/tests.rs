@@ -68,33 +68,37 @@ fn test_collect_local_skill_sources_all_sections()
 }
 
 #[test]
-fn test_download_agent_defaults_from_url_via_hook() -> anyhow::Result<()>
+fn test_download_agent_defaults_from_url_via_mock_server() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
     let agent_yaml = b"version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
                            '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
 
-    let _hook = github::set_test_hooks(Box::new(|_url| Ok(vec![])), Box::new(move |_url| Ok(agent_yaml.to_vec())));
+    let mut server = mockito::Server::new();
+    let raw = server.mock("GET", "/test/repo/main/templates/v5/agent-defaults.yml").with_body(agent_yaml).create();
 
-    let dm = DownloadManager::new(config_dir.path().to_path_buf());
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
     dm.download_agent_defaults_from_url("https://github.com/test/repo/tree/main/templates/v5")?;
+    raw.assert();
 
     assert!(config_dir.path().join(AGENT_DEFAULTS_FILE).exists() == true, "agent-defaults.yml must be written to config dir");
     Ok(())
 }
 
 #[test]
-fn test_download_model_defaults_from_url_via_hook() -> anyhow::Result<()>
+fn test_download_model_defaults_from_url_via_mock_server() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
     let model_yaml =
         b"version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
               default_model: llama3.2\n";
 
-    let _hook = github::set_test_hooks(Box::new(|_url| Ok(vec![])), Box::new(move |_url| Ok(model_yaml.to_vec())));
+    let mut server = mockito::Server::new();
+    let raw = server.mock("GET", "/test/repo/main/templates/v5/model-defaults.yml").with_body(model_yaml).create();
 
-    let dm = DownloadManager::new(config_dir.path().to_path_buf());
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
     dm.download_model_defaults_from_url("https://github.com/test/repo/tree/main/templates/v5")?;
+    raw.assert();
 
     assert!(config_dir.path().join(MODEL_DEFAULTS_FILE).exists() == true, "model-defaults.yml must be written to config dir");
     Ok(())
@@ -114,57 +118,36 @@ fn test_collect_url_skill_sources_collects_urls()
 fn test_download_url_skill_to_cache_uses_no_list_hook() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
-    let tarball = build_test_github_tarball("fake-skill", b"# Fake skill\n");
+    let tarball = crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n");
 
-    let _tarball_hook = github::set_tarball_test_hook(Box::new(move |_owner, _repo, _branch| Ok(tarball.clone())));
-    let _hooks = github::set_test_hooks(Box::new(|_url| panic!("list_directory_contents must not be called during tarball skill cache")), Box::new(|_url| Ok(vec![])));
+    let mut server = mockito::Server::new();
+    let api = server.mock("GET", "/repos/user/repo/tarball/main").with_body(tarball).expect(1).create();
 
-    let dm = DownloadManager::new(config_dir.path().to_path_buf());
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
     let mut cache = github::RepoTarballCache::new();
     dm.download_url_skill_to_cache(&mut cache, "https://github.com/user/repo/tree/main")?;
+    api.assert();
 
     assert!(config_dir.path().join("skills/fake-skill/SKILL.md").exists() == true);
     Ok(())
 }
 
 #[test]
-fn test_copy_template_skill_from_tarball_via_hook() -> anyhow::Result<()>
+fn test_copy_template_skill_from_tarball_via_mock_server() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
-    let tarball = build_test_github_tarball_at("templates/v5/skills/fake-skill/SKILL.md", b"# Fake skill\n");
+    let tarball = crate::test_support::github_tarball_at("templates/v5/skills/fake-skill/SKILL.md", b"# Fake skill\n");
 
-    let _tarball_hook = github::set_tarball_test_hook(Box::new(move |_owner, _repo, _branch| Ok(tarball.clone())));
+    let mut server = mockito::Server::new();
+    let api = server.mock("GET", "/repos/user/repo/tarball/main").with_body(tarball).expect(1).create();
 
     let parsed = github::GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "templates/v5".into() };
 
-    let dm = DownloadManager::new(config_dir.path().to_path_buf());
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
     let mut cache = github::RepoTarballCache::new();
     dm.copy_template_skill_from_tarball(&mut cache, &parsed, "skills/fake-skill")?;
+    api.assert();
 
     assert!(config_dir.path().join("skills/fake-skill/SKILL.md").exists() == true);
     Ok(())
-}
-
-/// Builds a GitHub-style tarball containing a file at `repo_relative_path`
-fn build_test_github_tarball_at(repo_relative_path: &str, content: &[u8]) -> Vec<u8>
-{
-    use flate2::{Compression, write::GzEncoder};
-
-    let gz = GzEncoder::new(Vec::new(), Compression::default());
-    let mut builder = tar::Builder::new(gz);
-    let path = format!("owner-repo-deadbeef/{}", repo_relative_path);
-    let mut header = tar::Header::new_gnu();
-    header.set_size(content.len() as u64);
-    header.set_mode(0o644);
-    header.set_entry_type(tar::EntryType::Regular);
-    header.set_cksum();
-    builder.append_data(&mut header, &path, content).expect("append file to tarball");
-    builder.finish().expect("finish tarball");
-    builder.into_inner().expect("unwrap gzip encoder").finish().expect("finish gzip")
-}
-
-/// Builds a GitHub-style tarball with a skill directory at the repository root
-fn build_test_github_tarball(skill_name: &str, skill_content: &[u8]) -> Vec<u8>
-{
-    build_test_github_tarball_at(&format!("{}/SKILL.md", skill_name), skill_content)
 }

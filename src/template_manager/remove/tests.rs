@@ -100,7 +100,7 @@ fn test_remove_lang_unknown_no_error() -> anyhow::Result<()>
     let yaml = "languages:\n  Rust++:\n    files: []\n";
     fs::write(&config_path, yaml)?;
 
-    let manager = TemplateManager { config_dir: dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(dir.path().to_path_buf());
     let result = manager.remove(None, Some("nonexistent"), false, true, &mut crate::test_support::ScriptedPrompt::default());
     assert!(result.is_ok() == true);
     Ok(())
@@ -127,7 +127,7 @@ fn test_remove_agent_falls_back_to_file_tracker() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("bogus"), None, false, true, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -153,7 +153,7 @@ fn test_remove_lang_falls_back_to_file_tracker() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -181,7 +181,7 @@ fn test_remove_lang_removes_tracked_stale_file_when_language_exists() -> anyhow:
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(stale_file.exists() == false, "tracked stale language file must be removed even when the language remains in the catalog");
@@ -210,7 +210,7 @@ fn test_remove_lang_releases_shared_file_owner_and_keeps_file() -> anyhow::Resul
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(shared_file.exists() == true, "shared file must remain for its other language owner");
@@ -245,7 +245,7 @@ fn test_remove_lang_fallback_removes_language_skills_but_keeps_main() -> anyhow:
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -277,7 +277,7 @@ fn test_remove_lang_discovers_template_skill_files() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -307,7 +307,7 @@ fn test_remove_lang_discovers_url_skill_by_source_path_name() -> anyhow::Result<
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(skill_file.exists() == false, "an installed URL skill must be found by the source path's skill name");
@@ -332,7 +332,7 @@ fn test_remove_lang_removes_empty_url_skill_root() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(skill_dir.exists() == false, "empty skill root must be removed even when it contains no files");
@@ -362,7 +362,7 @@ fn test_remove_agent_without_tracker_keeps_untracked_files() -> anyhow::Result<(
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -465,7 +465,7 @@ fn test_remove_lang_and_purge_keep_userprofile_skill() -> anyhow::Result<()>
 
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
 
     // Regression (SPEC-25): removing a language deleted the shared skill for every project.
     manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
@@ -497,7 +497,7 @@ fn test_remove_all_keeps_untracked_skill_files() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.remove(None, None, true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(user_skill.exists() == true, "remove --all must keep untracked user skills, even with --force");
@@ -528,7 +528,7 @@ fn test_remove_agent_keeps_untracked_file_at_catalog_target() -> anyhow::Result<
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(installed_skill.exists() == false, "the agent's installed skill must be removed");
@@ -547,7 +547,7 @@ fn test_remove_purge_dry_run_no_files() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove_purge(false, true, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -575,7 +575,7 @@ fn test_remove_purge_deduplicates_bom_and_tracker_paths() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove_purge(true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -599,7 +599,7 @@ fn test_remove_purge_keeps_untracked_skill_files() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.remove_purge(true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(user_skill.exists() == true, "purge --force must keep untracked user skills");
@@ -626,7 +626,7 @@ fn test_remove_purge_skips_userprofile_skill_dir_scan() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove_purge(true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -651,7 +651,7 @@ fn test_remove_purge_preserves_customized_agents_md_when_tracked() -> anyhow::Re
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
 
     let PurgeTargets { files, agents_md_skipped: skipped, .. } = manager.collect_purge_targets(workspace.path(), false)?;
     assert!(skipped == true, "customized AGENTS.md should be flagged as skipped");
@@ -686,7 +686,7 @@ fn test_purge_skips_modified_changelog_marker_file() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
 
     let targets = manager.collect_purge_targets(workspace.path(), false)?;
     assert!(targets.changelog_skipped.iter().any(|f| f.ends_with("UPDATES.md")) == true, "modified changelog file must be reported as skipped");
@@ -712,7 +712,7 @@ fn test_purge_force_queues_modified_changelog_marker_file() -> anyhow::Result<()
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
 
     let targets = manager.collect_purge_targets(workspace.path(), true)?;
     assert!(targets.changelog_skipped.is_empty() == true, "with --force no changelog file is skipped");
@@ -745,7 +745,7 @@ fn test_remove_agent_skips_userprofile_skill_scan() -> anyhow::Result<()>
     // Use dry-run to inspect what would be removed without side effects.
     // The key assertion is that this succeeds without attempting to scan
     // the userprofile-based skill directory.
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("bogus"), None, false, true, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -771,7 +771,7 @@ fn test_remove_cross_client_agent_preserves_cross_client_skills_when_other_agent
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("fake"), None, false, true, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -809,7 +809,7 @@ fn test_remove_cross_client_agent_cleans_cross_client_skills_when_last_agent() -
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("fake"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -839,7 +839,7 @@ fn test_remove_agent_cleans_up_empty_marker_dir() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -869,7 +869,7 @@ fn test_remove_agent_keeps_nonempty_marker_dir() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -953,7 +953,7 @@ fn test_remove_agent_preserves_language_skills_in_cross_client_dir() -> anyhow::
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("fake"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -986,7 +986,7 @@ fn test_remove_lang_clears_installed_language_from_tracker() -> anyhow::Result<(
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     // remove --lang CppScript: lang_file must be deleted, AGENTS.md must remain
     let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::test_support::ScriptedPrompt::default());
 
@@ -1037,7 +1037,7 @@ fn test_remove_lang_removes_native_agent_skill_copies() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -1086,7 +1086,7 @@ fn test_remove_agent_removes_lang_skills_in_agent_skill_dir() -> anyhow::Result<
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -1109,7 +1109,7 @@ fn test_remove_agent_does_not_disturb_lang_artifacts() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -1137,7 +1137,7 @@ fn test_remove_lang_then_status_reports_no_lang() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::test_support::ScriptedPrompt::default());
 
     assert!(result.is_ok() == true);
@@ -1179,7 +1179,7 @@ fn test_remove_asks_before_deleting_and_honours_the_answer() -> anyhow::Result<(
     let (data_dir, workspace, agent_file) = workspace_with_tracked_agent_file()?;
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
 
     let mut declined = ScriptedPrompt::answering(&[false]);
     manager.remove(Some("bogus"), None, false, false, &mut declined)?;
@@ -1200,7 +1200,7 @@ fn test_remove_source_asks_before_deleting_and_honours_the_answer() -> anyhow::R
     let (data_dir, workspace, agent_file) = workspace_with_tracked_agent_file()?;
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
 
     let mut declined = ScriptedPrompt::answering(&[false]);
     manager.remove_source("fake-layer", false, false, &mut declined)?;
@@ -1219,7 +1219,7 @@ fn test_remove_purge_asks_before_deleting_and_honours_the_answer() -> anyhow::Re
     let (data_dir, workspace, agent_file) = workspace_with_tracked_agent_file()?;
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
 
     let mut declined = ScriptedPrompt::answering(&[false]);
     manager.remove_purge(false, false, &mut declined)?;

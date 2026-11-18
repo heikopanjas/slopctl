@@ -76,7 +76,7 @@ impl TemplateManager
                 }
 
                 let catalogs = crate::agent_overlay::load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
-                let engine = crate::template_engine::TemplateEngine::new(&self.config_dir);
+                let engine = crate::template_engine::TemplateEngine::new(&self.config_dir, self.github.clone());
                 engine.update(options, &catalogs)
             }
             | _ => Err(anyhow::anyhow!("Unsupported template version: {}. Please update slopctl to the latest version.", version))

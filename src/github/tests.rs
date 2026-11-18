@@ -59,87 +59,197 @@ fn test_parse_github_url_invalid()
     assert!(parse_github_url("not-a-url").is_none());
 }
 
-#[test]
-fn test_github_url_raw_file_url()
+thread_local! {
+    /// Delays requested from the GitHub client's `sleep` on this test's thread (spy)
+    static SLEEPS: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn record_sleep(delay: Duration)
 {
-    let url = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "skills/my-skill".into() };
-    assert_eq!(url.raw_file_url("SKILL.md"), "https://raw.githubusercontent.com/user/repo/main/skills/my-skill/SKILL.md");
+    SLEEPS.with(|sleeps| sleeps.borrow_mut().push(delay));
+}
+
+fn take_sleeps() -> Vec<Duration>
+{
+    SLEEPS.with(|sleeps| std::mem::take(&mut *sleeps.borrow_mut()))
+}
+
+/// Mock-server client whose waits are recorded instead of slept
+fn spying_github(server: &mockito::Server) -> GitHub
+{
+    GitHub { sleep: record_sleep, ..crate::test_support::mock_github(server) }
 }
 
 #[test]
-fn test_github_url_contents_api_url()
+fn test_default_targets_public_github_hosts()
 {
+    let github = GitHub::default();
+    assert_eq!(github.api_base, GITHUB_API_BASE);
+    assert_eq!(github.raw_base, GITHUB_RAW_BASE);
     let url = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "skills/my-skill".into() };
-    assert_eq!(url.contents_api_url(), "https://api.github.com/repos/user/repo/contents/skills/my-skill?ref=main");
+    assert_eq!(github.raw_file_url(&url, "SKILL.md"), "https://raw.githubusercontent.com/user/repo/main/skills/my-skill/SKILL.md");
+    assert_eq!(github.repo_tarball_url("user", "repo", "main"), "https://api.github.com/repos/user/repo/tarball/main");
 }
 
 #[test]
-fn test_github_url_contents_api_url_empty_path()
+fn test_raw_file_url_without_path_joins_repo_root()
 {
+    let github = crate::test_support::offline_github();
     let url = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: String::new() };
-    assert_eq!(url.contents_api_url(), "https://api.github.com/repos/user/repo/contents?ref=main");
-}
-
-// -- skill_name --
-
-#[test]
-fn test_skill_name_with_path()
-{
-    let url = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "skills/my-skill".into() };
-    assert_eq!(url.skill_name(), "my-skill");
+    assert_eq!(github.raw_file_url(&url, "templates.yml"), "http://127.0.0.1:1/user/repo/main/templates.yml");
 }
 
 #[test]
-fn test_skill_name_empty_path_uses_repo()
+fn test_get_bytes_retries_rate_limits_after_the_requested_delay() -> anyhow::Result<()>
 {
-    let url = GitHubUrl { owner: "twostraws".into(), repo: "swiftui-agent-skill".into(), branch: "main".into(), path: String::new() };
-    assert_eq!(url.skill_name(), "swiftui-agent-skill");
+    let mut server = mockito::Server::new();
+    let too_many = server.mock("GET", "/file").with_status(429).with_header("retry-after", "7").expect(1).create();
+    let unavailable = server.mock("GET", "/file").with_status(503).expect(1).create();
+    let ok = server.mock("GET", "/file").match_header("accept", "text/plain").with_body("content").expect(1).create();
+
+    let bytes = spying_github(&server).get_bytes_with_retry(&format!("{}/file", server.url()), Some("text/plain"))?;
+
+    assert_eq!(bytes, b"content");
+    assert_eq!(take_sleeps(), vec![Duration::from_secs(7), Duration::from_secs(2)], "Retry-After is honoured, 2s is the default");
+    too_many.assert();
+    unavailable.assert();
+    ok.assert();
+    Ok(())
 }
 
 #[test]
-fn test_skill_name_single_path_segment()
+fn test_get_bytes_caps_and_defaults_unusable_retry_after() -> anyhow::Result<()>
 {
-    let url = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "swiftui-pro".into() };
-    assert_eq!(url.skill_name(), "swiftui-pro");
+    let mut server = mockito::Server::new();
+    let _long = server.mock("GET", "/file").with_status(429).with_header("retry-after", "600").expect(1).create();
+    let _garbage = server.mock("GET", "/file").with_status(429).with_header("retry-after", "soon").expect(1).create();
+    let _ok = server.mock("GET", "/file").with_body("content").create();
+
+    spying_github(&server).get_bytes_with_retry(&format!("{}/file", server.url()), None)?;
+    assert_eq!(take_sleeps(), vec![Duration::from_secs(60), Duration::from_secs(2)], "delays are capped at 60s; unparsable ones use 2s");
+    Ok(())
 }
 
 #[test]
-fn test_skill_name_trailing_slash()
+fn test_get_bytes_gives_up_after_the_last_attempt()
 {
-    let url = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "skills/my-skill/".into() };
-    assert_eq!(url.skill_name(), "my-skill");
-}
+    let mut server = mockito::Server::new();
+    let unavailable = server.mock("GET", "/file").with_status(503).expect(MAX_HTTP_RETRIES as usize).create();
 
-// -- child --
+    let result = spying_github(&server).get_bytes_with_retry(&format!("{}/file", server.url()), None);
 
-#[test]
-fn test_child_empty_path()
-{
-    let parent = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: String::new() };
-    let child = parent.child("subdir");
-    assert_eq!(child.owner, "user");
-    assert_eq!(child.repo, "repo");
-    assert_eq!(child.branch, "main");
-    assert_eq!(child.path, "subdir");
+    assert!(result.is_err_and(|e| e.to_string().contains("rate limit exceeded")) == true);
+    assert_eq!(take_sleeps().len(), (MAX_HTTP_RETRIES - 1) as usize, "no wait after the final attempt");
+    unavailable.assert();
 }
 
 #[test]
-fn test_child_with_existing_path()
+fn test_get_bytes_reports_http_and_connection_errors()
 {
-    let parent = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "skills".into() };
-    let child = parent.child("my-skill");
-    assert_eq!(child.path, "skills/my-skill");
+    let mut server = mockito::Server::new();
+    let _missing = server.mock("GET", "/missing").with_status(404).create();
+
+    let http_error = crate::test_support::mock_github(&server).get_bytes_with_retry(&format!("{}/missing", server.url()), None);
+    assert!(http_error.is_err_and(|e| e.to_string().contains("HTTP 404")) == true);
+
+    let connection_error = crate::test_support::offline_github().get_bytes_with_retry("http://127.0.0.1:1/file", None);
+    assert!(connection_error.is_err() == true, "a refused connection is an error, not a retry");
 }
 
 #[test]
-fn test_send_with_retry_succeeds_after_429() -> anyhow::Result<()>
+fn test_download_file_writes_into_new_parent_directories() -> anyhow::Result<()>
 {
-    clear_mock_http_statuses();
-    push_mock_http_status(429);
-    push_mock_http_status(200);
+    let mut server = mockito::Server::new();
+    let _file = server.mock("GET", "/file").with_body("content").create();
+    let dir = tempfile::TempDir::new()?;
+    let dest = dir.path().join("nested/deeper/file.txt");
 
-    let bytes = get_bytes_with_retry("https://example.com/mock", None)?;
-    assert_eq!(bytes, b"mock-http-success");
+    crate::test_support::mock_github(&server).download_file(&format!("{}/file", server.url()), &dest)?;
+    assert_eq!(fs::read_to_string(&dest)?, "content");
+    Ok(())
+}
+
+#[test]
+fn test_download_file_reports_unwritable_destinations() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let _file = server.mock("GET", "/file").with_body("content").create();
+    let github = crate::test_support::mock_github(&server);
+    let url = format!("{}/file", server.url());
+    let dir = tempfile::TempDir::new()?;
+
+    assert!(github.download_file(&url, dir.path()).is_err() == true, "the destination is a directory");
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, "a file")?;
+    assert!(github.download_file(&url, &blocker.join("file.txt")).is_err() == true, "the parent is a file");
+    assert!(github.download_file("http://127.0.0.1:1/file", &dir.path().join("x")).is_err() == true, "download errors propagate");
+    Ok(())
+}
+
+#[test]
+fn test_download_file_throttles_back_to_back_downloads() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let _file = server.mock("GET", "/file").with_body("content").create();
+    let github = spying_github(&server);
+    let url = format!("{}/file", server.url());
+    let dir = tempfile::TempDir::new()?;
+
+    github.download_file(&url, &dir.path().join("a"))?;
+    github.download_file(&url, &dir.path().join("b"))?;
+    let sleeps = take_sleeps();
+    assert!(sleeps.is_empty() == false, "the second download waits for the minimum gap");
+    assert!(sleeps.iter().all(|delay| *delay <= RAW_DOWNLOAD_MIN_GAP) == true);
+    Ok(())
+}
+
+#[test]
+fn test_download_github_file_requests_the_raw_url() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let raw = server.mock("GET", "/user/repo/main/dir/file.yml").with_body("yaml").expect(1).create();
+    let dir = tempfile::TempDir::new()?;
+    let url = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "dir/file.yml".into() };
+
+    crate::test_support::mock_github(&server).download_github_file(&url, &dir.path().join("file.yml"))?;
+    assert_eq!(fs::read_to_string(dir.path().join("file.yml"))?, "yaml");
+    raw.assert();
+    Ok(())
+}
+
+#[test]
+fn test_fetch_repo_extracted_into_downloads_and_extracts_the_tarball() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let tarball = server
+        .mock("GET", "/repos/user/repo/tarball/main")
+        .match_header("accept", "application/vnd.github+json")
+        .with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n"))
+        .expect(1)
+        .create();
+    let staging = tempfile::TempDir::new()?;
+
+    let root = crate::test_support::mock_github(&server).fetch_repo_extracted_into("user", "repo", "main", staging.path())?;
+    assert_eq!(fs::read_to_string(root.join("fake-skill/SKILL.md"))?, "# Fake skill\n");
+    tarball.assert();
+    assert!(crate::test_support::offline_github().fetch_repo_extracted_into("user", "repo", "main", staging.path()).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_repo_tarball_cache_downloads_each_repository_once() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let tarball =
+        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"skill")).expect(1).create();
+    let github = crate::test_support::mock_github(&server);
+    let key = RepoTarballKey { owner: "user".into(), repo: "repo".into(), branch: "main".into() };
+    let mut cache = RepoTarballCache::default();
+
+    let first = cache.repo_root(&github, &key)?.to_path_buf();
+    let second = cache.repo_root(&github, &key)?.to_path_buf();
+    assert_eq!(first, second);
+    tarball.assert();
     Ok(())
 }
 

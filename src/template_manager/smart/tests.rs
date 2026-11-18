@@ -93,7 +93,7 @@ fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
         })
     }));
 
-    let manager = crate::TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let issues = manager.smart_doctor()?;
 
     assert_eq!(issues.len(), 1);
@@ -141,7 +141,7 @@ fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
         Ok(crate::llm::ChatResponse { content: "[]".to_string(), input_tokens: Some(30), output_tokens: Some(5), stop_reason: Some("stop".to_string()) })
     }));
 
-    let manager = crate::TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let issues = manager.smart_doctor()?;
 
     assert!(issues.is_empty() == true, "clean file must produce no issues");

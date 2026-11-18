@@ -110,7 +110,7 @@ impl TemplateManager
     /// Returns an error if provider resolution fails, LLM calls fail, or file I/O fails
     pub fn merge(&self, options: &MergeOptions, dry_run: bool, preview: bool, verbose: bool) -> Result<()>
     {
-        let engine = TemplateEngine::new(&self.config_dir);
+        let engine = TemplateEngine::new(&self.config_dir, self.github.clone());
 
         let update_options = UpdateOptions {
             lang:             options.lang,

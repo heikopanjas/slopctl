@@ -8,7 +8,7 @@ use super::TemplateManager;
 use crate::{
     Result,
     download_manager::DownloadManager,
-    github,
+    github::{self, GitHub},
     model_defaults::{self, MODEL_DEFAULTS_FILE}
 };
 
@@ -32,7 +32,7 @@ impl TemplateManager
         if source.starts_with("http://") == true || source.starts_with("https://") == true
         {
             println!("{} Downloading model defaults from URL...", "→".blue());
-            let download_manager = DownloadManager::new(self.config_dir.clone());
+            let download_manager = DownloadManager::new(self.config_dir.clone(), self.github.clone());
             download_manager.download_model_defaults_from_url(source)?;
         }
         else
@@ -161,7 +161,7 @@ impl TemplateManager
             }
         };
 
-        let remote_content = match fetch_model_defaults_yml(source)
+        let remote_content = match fetch_model_defaults_yml(&self.github, source)
         {
             | Ok(content) => content,
             | Err(e) =>
@@ -199,11 +199,11 @@ impl TemplateManager
 /// # Errors
 ///
 /// Returns an error if the source cannot be read or downloaded.
-pub fn fetch_model_defaults_yml(source: &str) -> Result<String>
+pub fn fetch_model_defaults_yml(github: &GitHub, source: &str) -> Result<String>
 {
     if source.starts_with("http://") == true || source.starts_with("https://") == true
     {
-        return fetch_remote_model_defaults_yml(source);
+        return fetch_remote_model_defaults_yml(github, source);
     }
 
     let source_path = Path::new(source);
@@ -218,22 +218,12 @@ pub fn fetch_model_defaults_yml(source: &str) -> Result<String>
     Ok(fs::read_to_string(catalog_path)?)
 }
 
-fn fetch_remote_model_defaults_yml(source: &str) -> Result<String>
+fn fetch_remote_model_defaults_yml(github: &GitHub, source: &str) -> Result<String>
 {
     let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format"))?;
-    let base_url = format!("https://raw.githubusercontent.com/{}/{}/{}", parsed.owner, parsed.repo, parsed.branch);
-    let url_path = if parsed.path.is_empty() == false
-    {
-        format!("/{}", parsed.path)
-    }
-    else
-    {
-        String::new()
-    };
-    let url = format!("{}{}/{}", base_url, url_path, MODEL_DEFAULTS_FILE);
     let temp_dir = tempfile::TempDir::new()?;
     let dest_path = temp_dir.path().join(MODEL_DEFAULTS_FILE);
-    github::download_file(&url, &dest_path)?;
+    github.download_file(&github.raw_file_url(&parsed, MODEL_DEFAULTS_FILE), &dest_path)?;
     Ok(fs::read_to_string(dest_path)?)
 }
 

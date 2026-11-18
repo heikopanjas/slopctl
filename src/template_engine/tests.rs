@@ -191,7 +191,7 @@ fn test_is_file_customized_nonexistent() -> anyhow::Result<()>
 #[test]
 fn test_resolve_placeholder_workspace()
 {
-    let engine = TemplateEngine::new(Path::new("/config"));
+    let engine = TemplateEngine::new(Path::new("/config"), crate::test_support::offline_github());
     let workspace = PathBuf::from("/projects/myapp");
     let userprofile = PathBuf::from("/home/user");
 
@@ -202,7 +202,7 @@ fn test_resolve_placeholder_workspace()
 #[test]
 fn test_resolve_placeholder_userprofile()
 {
-    let engine = TemplateEngine::new(Path::new("/config"));
+    let engine = TemplateEngine::new(Path::new("/config"), crate::test_support::offline_github());
     let workspace = PathBuf::from("/projects/myapp");
     let userprofile = PathBuf::from("/home/user");
 
@@ -213,7 +213,7 @@ fn test_resolve_placeholder_userprofile()
 #[test]
 fn test_resolve_placeholder_no_placeholder()
 {
-    let engine = TemplateEngine::new(Path::new("/config"));
+    let engine = TemplateEngine::new(Path::new("/config"), crate::test_support::offline_github());
     let workspace = PathBuf::from("/projects/myapp");
     let userprofile = PathBuf::from("/home/user");
 
@@ -257,7 +257,7 @@ fn test_merge_fragments_single_category() -> anyhow::Result<()>
     let target = dir.path().join("output/AGENTS.md");
     let frag = write_fragment(dir.path(), "rpp.md", "## Rust++ Conventions\n\nUse the configured build tool.")?;
 
-    let engine = TemplateEngine::new(dir.path());
+    let engine = TemplateEngine::new(dir.path(), crate::test_support::offline_github());
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![(frag, "languages".to_string())], template_version: 5 };
     let options = UpdateOptions {
         lang:             Some("Rust++"),
@@ -288,7 +288,7 @@ fn test_merge_fragments_multiple_categories() -> anyhow::Result<()>
     let principles_frag = write_fragment(dir.path(), "principles.md", "## Principles\n\nKeep it simple.")?;
     let lang_frag = write_fragment(dir.path(), "lang.md", "## Rust++\n\nUse the configured linter.")?;
 
-    let engine = TemplateEngine::new(dir.path());
+    let engine = TemplateEngine::new(dir.path(), crate::test_support::offline_github());
     let ctx = TemplateContext {
         source,
         target: target.clone(),
@@ -321,7 +321,7 @@ fn test_merge_fragments_no_lang() -> anyhow::Result<()>
     let source = write_template(dir.path(), TEMPLATE_BASE)?;
     let target = dir.path().join("output/AGENTS.md");
 
-    let engine = TemplateEngine::new(dir.path());
+    let engine = TemplateEngine::new(dir.path(), crate::test_support::offline_github());
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
     let options = UpdateOptions {
         lang:             None,
@@ -349,7 +349,7 @@ fn test_merge_fragments_custom_mission() -> anyhow::Result<()>
     let source = write_template(dir.path(), TEMPLATE_BASE)?;
     let target = dir.path().join("output/AGENTS.md");
 
-    let engine = TemplateEngine::new(dir.path());
+    let engine = TemplateEngine::new(dir.path(), crate::test_support::offline_github());
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
     let options = UpdateOptions {
         lang:             None,
@@ -377,7 +377,7 @@ fn test_merge_fragments_removes_template_marker() -> anyhow::Result<()>
     let source = write_template(dir.path(), &content_with_marker)?;
     let target = dir.path().join("output/AGENTS.md");
 
-    let engine = TemplateEngine::new(dir.path());
+    let engine = TemplateEngine::new(dir.path(), crate::test_support::offline_github());
     let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
     let options = UpdateOptions {
         lang:             None,
@@ -434,7 +434,7 @@ fn test_validate_same_source_different_targets()
 #[test]
 fn test_resolve_cross_client_skill_dir()
 {
-    let engine = TemplateEngine::new(Path::new("/config"));
+    let engine = TemplateEngine::new(Path::new("/config"), crate::test_support::offline_github());
     let workspace = PathBuf::from("/projects/myapp");
     let userprofile = PathBuf::from("/home/user");
 
@@ -445,7 +445,7 @@ fn test_resolve_cross_client_skill_dir()
 #[test]
 fn test_skill_base_dir_with_agent_uses_agent_specific() -> anyhow::Result<()>
 {
-    let engine = TemplateEngine::new(Path::new("/config"));
+    let engine = TemplateEngine::new(Path::new("/config"), crate::test_support::offline_github());
     let workspace = PathBuf::from("/projects/myapp");
     let userprofile = PathBuf::from("/home/user");
 
@@ -470,7 +470,7 @@ agents:
 #[test]
 fn test_skill_base_dir_without_agent_uses_cross_client()
 {
-    let engine = TemplateEngine::new(Path::new("/config"));
+    let engine = TemplateEngine::new(Path::new("/config"), crate::test_support::offline_github());
     let workspace = PathBuf::from("/projects/myapp");
     let userprofile = PathBuf::from("/home/user");
 
@@ -491,7 +491,7 @@ fn test_install_skills_local_to_cross_client_dir() -> anyhow::Result<()>
     fs::create_dir_all(&skill_source)?;
     fs::write(skill_source.join("SKILL.md"), "---\nname: test-skill\ndescription: A test skill.\n---\n\n# Test Skill\n")?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
     let mut files_to_copy: Vec<ResolvedFile> = Vec::new();
 
@@ -524,7 +524,7 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
     fs::write(skill_source.join("SKILL.md"), "---\nname: my-skill\ndescription: Test.\n---\n")?;
     fs::write(skill_source.join("scripts/setup.sh"), "#!/bin/bash\necho hello")?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
     let mut files_to_copy: Vec<ResolvedFile> = Vec::new();
 
@@ -585,7 +585,7 @@ fn test_update_rejects_unknown_agent() -> anyhow::Result<()>
     let config_dir = tempfile::TempDir::new()?;
     write_minimal_templates_yml(config_dir.path())?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("nonexistent"),
@@ -612,7 +612,7 @@ fn test_update_rejects_unknown_language() -> anyhow::Result<()>
     let config_dir = tempfile::TempDir::new()?;
     write_minimal_templates_yml(config_dir.path())?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             Some("nonexistent"),
         agent:            None,
@@ -646,7 +646,7 @@ fn test_update_accepts_known_agent() -> anyhow::Result<()>
     fs::create_dir_all(config_dir.path().join("bogus"))?;
     fs::write(config_dir.path().join("bogus/instructions.md"), "test")?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("bogus"),
@@ -677,7 +677,7 @@ fn test_resolve_all_files_includes_agent_marker_directory() -> anyhow::Result<()
     fs::write(config_dir.path().join("AGENTS.md"), "<!-- SLOPCTL-TEMPLATE -->\n# Project\n")?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", true, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("bogus"),
@@ -708,7 +708,7 @@ fn test_update_accepts_known_language() -> anyhow::Result<()>
 
     fs::write(config_dir.path().join("rpp-format.toml"), "max_width = 100")?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             Some("Rust++"),
         agent:            None,
@@ -756,7 +756,7 @@ fn test_lang_skills_route_to_native_dir_for_bogus() -> anyhow::Result<()>
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &["bogus"])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             Some("Rust++"),
         agent:            Some("bogus"),
@@ -795,7 +795,7 @@ fn test_lang_skills_route_to_cross_client_for_fake() -> anyhow::Result<()>
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &["fake"])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("fake", true, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             Some("Rust++"),
         agent:            Some("fake"),
@@ -869,7 +869,7 @@ fn test_toplevel_skills_route_to_cross_client_for_fake_from_defaults() -> anyhow
     setup_toplevel_skill_routing_config(config_dir.path(), "git-workflow", &["fake"])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("fake", true, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("fake"),
@@ -908,7 +908,7 @@ fn test_toplevel_skills_route_to_native_dir_for_bogus_from_defaults() -> anyhow:
     setup_toplevel_skill_routing_config(config_dir.path(), "git-workflow", &["bogus"])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("bogus"),
@@ -950,7 +950,7 @@ fn test_toplevel_skills_for_native_agent_ignore_existing_cross_client_dir() -> a
     setup_toplevel_skill_routing_config(config_dir.path(), "git-workflow", &["bogus"])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("bogus"),
@@ -998,7 +998,7 @@ fn preflight_toplevel_cross_client_skill(
         tracker.record_installation(&target, sha, 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
     }
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("fake"),
@@ -1055,7 +1055,7 @@ fn test_execute_refresh_tracker_skips_copy() -> anyhow::Result<()>
         }]
     };
     let mut tracker = FileTracker::new(workspace.path())?;
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
 
     engine.copy_files_with_tracking(&files, &plan, &mut tracker, 5)?;
 
@@ -1154,7 +1154,7 @@ fn test_update_preflight_conflict_writes_nothing() -> anyhow::Result<()>
     fs::create_dir_all(target.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&target, "# Untracked")?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("fake"),
@@ -1185,7 +1185,7 @@ fn test_lang_skills_with_no_agents_route_to_cross_client() -> anyhow::Result<()>
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &[])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None), ("fake", true, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             Some("Rust++"),
         agent:            None,
@@ -1220,7 +1220,7 @@ fn test_lang_skills_with_installed_native_agent_route_to_native_dir() -> anyhow:
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &[])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None), ("fake", true, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             Some("Rust++"),
         agent:            None,
@@ -1257,7 +1257,7 @@ fn test_lang_skills_with_mixed_agents_route_to_both_dirs() -> anyhow::Result<()>
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &[])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None), ("fake", true, None)])?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             Some("Rust++"),
         agent:            None,
@@ -1300,7 +1300,7 @@ fn test_hydrate_language_skills_when_adding_native_agent() -> anyhow::Result<()>
     tracker.record_installation(&cross_skill, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
     tracker.save()?;
 
-    let engine = TemplateEngine::new(config_dir.path());
+    let engine = TemplateEngine::new(config_dir.path(), crate::test_support::offline_github());
     let options = UpdateOptions {
         lang:             None,
         agent:            Some("bogus"),

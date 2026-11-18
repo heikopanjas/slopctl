@@ -1,13 +1,12 @@
-//! GitHub API integration for downloading files and listing directory contents
+//! GitHub access for template and skill downloads
 //!
-//! Provides helpers for resolving full GitHub URLs, listing repository directory
-//! contents via the GitHub Contents API, and downloading individual files. Used
-//! during the `init` flow to fetch remote template sources on-the-fly.
+//! [`GitHub`] holds the API and raw-content endpoints plus the sleep function used for
+//! retries and throttling. Production uses [`GitHub::default`]; tests point it at a local
+//! mock server and skip the waits. URL parsing, tarball extraction, and local skill
+//! discovery are plain functions.
 
 use std::{
-    cell::RefCell,
     fs,
-    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     thread,
@@ -15,31 +14,13 @@ use std::{
 };
 
 use flate2::read::GzDecoder;
-use owo_colors::OwoColorize;
 use reqwest::{
     blocking::Client,
     header::{ACCEPT, USER_AGENT}
 };
-use serde::Deserialize;
 use tar::Archive;
 
 use crate::{Result, utils::copy_dir_all};
-
-/// Test injection hooks for HTTP-bound GitHub calls
-///
-/// When set (typically by tests via [`set_test_hooks`]), the hooks intercept
-/// [`list_directory_contents`] and [`download_file`] before any real network
-/// I/O happens. In production, both hooks remain `None` and the cost is a
-/// single thread-local read per call.
-type ListContentsHook = Box<dyn Fn(&GitHubUrl) -> Result<Vec<GitHubContentEntry>>>;
-type DownloadFileHook = Box<dyn Fn(&str) -> Result<Vec<u8>>>;
-type TarballHook = Box<dyn Fn(&str, &str, &str) -> Result<Vec<u8>>>;
-
-thread_local! {
-    static LIST_CONTENTS_HOOK: RefCell<Option<ListContentsHook>> = const { RefCell::new(None) };
-    static DOWNLOAD_FILE_HOOK: RefCell<Option<DownloadFileHook>> = const { RefCell::new(None) };
-    static TARBALL_HOOK: RefCell<Option<TarballHook>> = const { RefCell::new(None) };
-}
 
 static GITHUB_CLIENT: OnceLock<Client> = OnceLock::new();
 static RAW_DOWNLOAD_THROTTLE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -48,38 +29,11 @@ const MAX_HTTP_RETRIES: u32 = 5;
 const RAW_DOWNLOAD_MIN_GAP: Duration = Duration::from_millis(150);
 const RATE_LIMIT_MESSAGE: &str = "GitHub rate limit exceeded; wait and retry 'slopctl templates --update'";
 
-#[cfg(test)]
-thread_local! {
-    static MOCK_HTTP_STATUSES: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
-}
+/// GitHub REST API base URL
+pub const GITHUB_API_BASE: &str = "https://api.github.com";
 
-#[cfg(test)]
-fn push_mock_http_status(status: u16)
-{
-    MOCK_HTTP_STATUSES.with(|queue| queue.borrow_mut().push(status));
-}
-
-#[cfg(test)]
-fn take_mock_http_status() -> Option<u16>
-{
-    MOCK_HTTP_STATUSES.with(|queue| {
-        let mut statuses = queue.borrow_mut();
-        if statuses.is_empty() == true
-        {
-            None
-        }
-        else
-        {
-            Some(statuses.remove(0))
-        }
-    })
-}
-
-#[cfg(test)]
-fn clear_mock_http_statuses()
-{
-    MOCK_HTTP_STATUSES.with(|queue| queue.borrow_mut().clear());
-}
+/// GitHub raw file content base URL
+pub const GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
 
 fn github_client() -> &'static Client
 {
@@ -99,76 +53,151 @@ fn retry_after_secs(response: &reqwest::blocking::Response) -> u64
     response.headers().get("retry-after").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok()).unwrap_or(2).min(60)
 }
 
-/// Performs a GET with retry on HTTP 429/503
-fn get_bytes_with_retry(url: &str, accept: Option<&str>) -> Result<Vec<u8>>
+/// Endpoints and timing for GitHub downloads
+///
+/// Every network call goes through this value, so the hosts and the waits between
+/// retries are injectable: tests use a local mock server and a no-op `sleep`.
+#[derive(Debug, Clone)]
+pub struct GitHub
 {
-    for attempt in 0..MAX_HTTP_RETRIES
-    {
-        #[cfg(test)]
-        if let Some(status) = take_mock_http_status()
-        {
-            if (status == 429 || status == 503) && attempt + 1 < MAX_HTTP_RETRIES
-            {
-                thread::sleep(Duration::from_millis(1));
-                continue;
-            }
-
-            if (200..300).contains(&status) == true
-            {
-                return Ok(b"mock-http-success".to_vec());
-            }
-
-            if status == 429 || status == 503
-            {
-                return Err(anyhow::anyhow!("{} (HTTP {})", RATE_LIMIT_MESSAGE, status));
-            }
-
-            return Err(anyhow::anyhow!("GitHub request failed: HTTP {} for {}", status, url));
-        }
-
-        let mut request = github_client().get(url).header(USER_AGENT, "slopctl");
-        if let Some(value) = accept
-        {
-            request = request.header(ACCEPT, value);
-        }
-
-        let response = request.send()?;
-        let status = response.status();
-
-        if (status.as_u16() == 429 || status.as_u16() == 503) && attempt + 1 < MAX_HTTP_RETRIES
-        {
-            thread::sleep(Duration::from_secs(retry_after_secs(&response)));
-            continue;
-        }
-
-        if status.is_success() == false
-        {
-            if status.as_u16() == 429 || status.as_u16() == 503
-            {
-                return Err(anyhow::anyhow!("{} (HTTP {})", RATE_LIMIT_MESSAGE, status));
-            }
-            return Err(anyhow::anyhow!("GitHub request failed: HTTP {} for {}", status, url));
-        }
-
-        return Ok(response.bytes()?.to_vec());
-    }
-
-    Err(anyhow::anyhow!("{}", RATE_LIMIT_MESSAGE))
+    /// REST API base URL (tarballs), without a trailing slash
+    pub(crate) api_base: String,
+    /// Raw file content base URL, without a trailing slash
+    pub(crate) raw_base: String,
+    /// Waits between retries and between throttled raw downloads
+    pub(crate) sleep:    fn(Duration)
 }
 
-/// Enforces a minimum gap between raw file downloads to reduce burst 429s
-fn throttle_raw_download()
+impl Default for GitHub
 {
-    let mut guard = RAW_DOWNLOAD_THROTTLE.lock().expect("raw download throttle mutex poisoned");
-    if let Some(last) = *guard
+    fn default() -> Self
     {
-        let elapsed = last.elapsed();
-        if elapsed < RAW_DOWNLOAD_MIN_GAP
+        Self { api_base: GITHUB_API_BASE.to_string(), raw_base: GITHUB_RAW_BASE.to_string(), sleep: thread::sleep }
+    }
+}
+
+impl GitHub
+{
+    /// Builds the raw content URL for a file below a parsed GitHub URL's path
+    pub fn raw_file_url(&self, url: &GitHubUrl, file_path: &str) -> String
+    {
+        if url.path.is_empty() == true
         {
-            thread::sleep(RAW_DOWNLOAD_MIN_GAP - elapsed);
+            format!("{}/{}/{}/{}/{}", self.raw_base, url.owner, url.repo, url.branch, file_path)
+        }
+        else
+        {
+            format!("{}/{}/{}/{}/{}/{}", self.raw_base, url.owner, url.repo, url.branch, url.path, file_path)
         }
     }
-    *guard = Some(Instant::now());
+
+    /// Builds the tarball API URL for a repository ref
+    pub fn repo_tarball_url(&self, owner: &str, repo: &str, branch: &str) -> String
+    {
+        format!("{}/repos/{}/{}/tarball/{}", self.api_base, owner, repo, branch)
+    }
+
+    /// Performs a GET, retrying on HTTP 429/503 after the server's `Retry-After` delay
+    ///
+    /// Gives up with a rate-limit error after `MAX_HTTP_RETRIES` attempts.
+    fn get_bytes_with_retry(&self, url: &str, accept: Option<&str>) -> Result<Vec<u8>>
+    {
+        let mut attempt = 1;
+        loop
+        {
+            let mut request = github_client().get(url).header(USER_AGENT, "slopctl");
+            if let Some(value) = accept
+            {
+                request = request.header(ACCEPT, value);
+            }
+
+            let response = request.send()?;
+            let status = response.status();
+            let rate_limited = status.as_u16() == 429 || status.as_u16() == 503;
+
+            if rate_limited == true && attempt < MAX_HTTP_RETRIES
+            {
+                (self.sleep)(Duration::from_secs(retry_after_secs(&response)));
+                attempt += 1;
+            }
+            else if rate_limited == true
+            {
+                return Err(anyhow::anyhow!("{} (HTTP {})", RATE_LIMIT_MESSAGE, status));
+            }
+            else if status.is_success() == false
+            {
+                return Err(anyhow::anyhow!("GitHub request failed: HTTP {} for {}", status, url));
+            }
+            else
+            {
+                return Ok(response.bytes()?.to_vec());
+            }
+        }
+    }
+
+    /// Enforces a minimum gap between raw file downloads to reduce burst 429s
+    fn throttle_raw_download(&self)
+    {
+        let mut guard = RAW_DOWNLOAD_THROTTLE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = *guard
+        {
+            let elapsed = last.elapsed();
+            if elapsed < RAW_DOWNLOAD_MIN_GAP
+            {
+                (self.sleep)(RAW_DOWNLOAD_MIN_GAP - elapsed);
+            }
+        }
+        *guard = Some(Instant::now());
+    }
+
+    /// Downloads a repository tarball as raw bytes (one REST call per repo)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the download fails or rate limits are exhausted
+    pub fn download_repo_tarball_bytes(&self, owner: &str, repo: &str, branch: &str) -> Result<Vec<u8>>
+    {
+        self.get_bytes_with_retry(&self.repo_tarball_url(owner, repo, branch), Some("application/vnd.github+json"))
+    }
+
+    /// Downloads a repository tarball, extracts it into `staging`, and returns the repo root path
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if download or extraction fails
+    pub fn fetch_repo_extracted_into(&self, owner: &str, repo: &str, branch: &str, staging: &Path) -> Result<PathBuf>
+    {
+        let bytes = self.download_repo_tarball_bytes(owner, repo, branch)?;
+        extract_tarball_gz(&bytes, staging)
+    }
+
+    /// Downloads a single file from a URL to a destination path, creating parent directories
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the download or file write fails
+    pub fn download_file(&self, url: &str, dest_path: &Path) -> Result<()>
+    {
+        self.throttle_raw_download();
+        let content = self.get_bytes_with_retry(url, None)?;
+        if let Some(parent) = dest_path.parent()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(dest_path, content)?;
+        Ok(())
+    }
+
+    /// Downloads the single file a parsed GitHub URL points to
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the download fails
+    pub fn download_github_file(&self, url: &GitHubUrl, dest_path: &Path) -> Result<()>
+    {
+        let raw_url = format!("{}/{}/{}/{}/{}", self.raw_base, url.owner, url.repo, url.branch, url.path);
+        self.download_file(&raw_url, dest_path)
+    }
 }
 
 /// Repository identity for tarball deduplication within a single command run
@@ -208,12 +237,12 @@ impl RepoTarballCache
     /// # Errors
     ///
     /// Returns an error if tarball download or extraction fails
-    pub fn repo_root(&mut self, key: &RepoTarballKey) -> Result<&Path>
+    pub fn repo_root(&mut self, github: &GitHub, key: &RepoTarballKey) -> Result<&Path>
     {
         if self.roots.contains_key(key) == false
         {
             let temp_dir = tempfile::TempDir::new()?;
-            let bytes = download_repo_tarball_bytes(&key.owner, &key.repo, &key.branch)?;
+            let bytes = github.download_repo_tarball_bytes(&key.owner, &key.repo, &key.branch)?;
             let root = extract_tarball_gz(&bytes, temp_dir.path())?;
             self.roots.insert(key.clone(), (temp_dir, root));
         }
@@ -228,28 +257,6 @@ impl Default for RepoTarballCache
     {
         Self::new()
     }
-}
-
-/// Builds the GitHub tarball API URL for a repository ref
-pub fn repo_tarball_url(owner: &str, repo: &str, branch: &str) -> String
-{
-    format!("https://api.github.com/repos/{}/{}/tarball/{}", owner, repo, branch)
-}
-
-/// Downloads a repository tarball as raw bytes (one REST call per repo)
-///
-/// # Errors
-///
-/// Returns an error if the download fails or rate limits are exhausted
-pub fn download_repo_tarball_bytes(owner: &str, repo: &str, branch: &str) -> Result<Vec<u8>>
-{
-    if let Some(result) = TARBALL_HOOK.with(|hook| hook.borrow().as_ref().map(|fetch| fetch(owner, repo, branch)))
-    {
-        return result;
-    }
-
-    let url = repo_tarball_url(owner, repo, branch);
-    get_bytes_with_retry(&url, Some("application/vnd.github+json"))
 }
 
 /// Extracts a `.tar.gz` archive into `dest`, returning the GitHub root directory path
@@ -384,72 +391,6 @@ pub fn copy_skill_tree(source: &Path, dest: &Path) -> Result<()>
     Ok(())
 }
 
-/// Extracts a repository tarball into `staging` and returns the repo root path
-///
-/// # Errors
-///
-/// Returns an error if download or extraction fails
-pub fn fetch_repo_extracted_into(owner: &str, repo: &str, branch: &str, staging: &Path) -> Result<PathBuf>
-{
-    let bytes = download_repo_tarball_bytes(owner, repo, branch)?;
-    extract_tarball_gz(&bytes, staging)
-}
-
-/// RAII guard that clears the test hooks when dropped
-///
-/// Ensures hooks installed by one test do not leak into another even if the
-/// test panics or returns early.
-pub struct TestHookGuard
-{
-    _private: ()
-}
-
-impl Drop for TestHookGuard
-{
-    fn drop(&mut self)
-    {
-        LIST_CONTENTS_HOOK.with(|h| *h.borrow_mut() = None);
-        DOWNLOAD_FILE_HOOK.with(|h| *h.borrow_mut() = None);
-        TARBALL_HOOK.with(|h| *h.borrow_mut() = None);
-    }
-}
-
-/// Install test hooks for `list_directory_contents` and `download_file`
-///
-/// The hooks are thread-local; each test runs on its own thread under
-/// `cargo test`, so installations do not collide between tests. The returned
-/// guard clears the hooks on drop, so callers must keep it alive for the
-/// duration of the test.
-///
-/// # Arguments
-///
-/// * `list` - Replacement for [`list_directory_contents`]
-/// * `download` - Replacement for [`download_file`] (and therefore [`download_github_file`])
-pub fn set_test_hooks(list: ListContentsHook, download: DownloadFileHook) -> TestHookGuard
-{
-    LIST_CONTENTS_HOOK.with(|h| *h.borrow_mut() = Some(list));
-    DOWNLOAD_FILE_HOOK.with(|h| *h.borrow_mut() = Some(download));
-    TestHookGuard { _private: () }
-}
-
-/// Install a test hook for [`download_repo_tarball_bytes`]
-pub fn set_tarball_test_hook(fetch: TarballHook) -> TestHookGuard
-{
-    TARBALL_HOOK.with(|h| *h.borrow_mut() = Some(fetch));
-    TestHookGuard { _private: () }
-}
-
-/// A single entry returned by the GitHub Contents API
-#[derive(Debug, Deserialize)]
-pub struct GitHubContentEntry
-{
-    pub name:         String,
-    #[serde(rename = "type")]
-    pub entry_type:   String,
-    pub download_url: Option<String>,
-    pub path:         String
-}
-
 /// Parsed components of a GitHub tree/blob URL
 #[derive(Debug, Clone)]
 pub struct GitHubUrl
@@ -458,68 +399,6 @@ pub struct GitHubUrl
     pub repo:   String,
     pub branch: String,
     pub path:   String
-}
-
-impl GitHubUrl
-{
-    /// Build the raw.githubusercontent.com URL for a specific file
-    pub fn raw_file_url(&self, file_path: &str) -> String
-    {
-        if self.path.is_empty() == true
-        {
-            format!("https://raw.githubusercontent.com/{}/{}/{}/{}", self.owner, self.repo, self.branch, file_path)
-        }
-        else
-        {
-            format!("https://raw.githubusercontent.com/{}/{}/{}/{}/{}", self.owner, self.repo, self.branch, self.path, file_path)
-        }
-    }
-
-    /// Build the GitHub Contents API URL for this path
-    pub fn contents_api_url(&self) -> String
-    {
-        if self.path.is_empty() == true
-        {
-            format!("https://api.github.com/repos/{}/{}/contents?ref={}", self.owner, self.repo, self.branch)
-        }
-        else
-        {
-            format!("https://api.github.com/repos/{}/{}/contents/{}?ref={}", self.owner, self.repo, self.path, self.branch)
-        }
-    }
-
-    /// Build a child URL by appending a subdirectory name to this path
-    pub fn child(&self, name: &str) -> Self
-    {
-        let child_path = if self.path.is_empty() == true
-        {
-            name.to_string()
-        }
-        else
-        {
-            format!("{}/{}", self.path, name)
-        };
-
-        Self { owner: self.owner.clone(), repo: self.repo.clone(), branch: self.branch.clone(), path: child_path }
-    }
-
-    /// Derive a human-readable skill name from this URL
-    ///
-    /// Uses the last segment of `path` if non-empty, otherwise the repo name.
-    pub fn skill_name(&self) -> String
-    {
-        if self.path.is_empty() == false
-        {
-            let trimmed = self.path.trim_end_matches('/');
-            if let Some(last) = trimmed.rsplit('/').next() &&
-                last.is_empty() == false
-            {
-                return last.to_string();
-            }
-        }
-
-        self.repo.clone()
-    }
 }
 
 /// Check if a string is a GitHub URL (full URL, not shorthand)
@@ -593,239 +472,6 @@ pub fn parse_github_url(url: &str) -> Option<GitHubUrl>
 
     // Unrecognized structure, default to main
     Some(GitHubUrl { owner, repo, branch: "main".to_string(), path: String::new() })
-}
-
-/// List directory contents via the GitHub Contents API
-///
-/// Uses the unauthenticated GitHub API (60 requests/hour for public repos).
-///
-/// # Arguments
-///
-/// * `github_url` - Parsed GitHub URL pointing to a directory
-///
-/// # Errors
-///
-/// Returns an error if the API request fails or returns non-200
-pub fn list_directory_contents(github_url: &GitHubUrl) -> Result<Vec<GitHubContentEntry>>
-{
-    if let Some(result) = LIST_CONTENTS_HOOK.with(|h| h.borrow().as_ref().map(|hook| hook(github_url)))
-    {
-        return result;
-    }
-
-    let api_url = github_url.contents_api_url();
-    let bytes = get_bytes_with_retry(&api_url, Some("application/vnd.github.v3+json"))?;
-    let entries: Vec<GitHubContentEntry> = serde_json::from_slice(&bytes)?;
-    Ok(entries)
-}
-
-/// Download a single file from a URL to a destination path
-///
-/// # Arguments
-///
-/// * `url` - URL to download from
-/// * `dest_path` - Local file path to write to
-///
-/// # Errors
-///
-/// Returns an error if the download or file write fails
-pub fn download_file(url: &str, dest_path: &Path) -> Result<()>
-{
-    let content = if let Some(result) = DOWNLOAD_FILE_HOOK.with(|h| h.borrow().as_ref().map(|hook| hook(url)))
-    {
-        result?
-    }
-    else
-    {
-        throttle_raw_download();
-        get_bytes_with_retry(url, None)?
-    };
-
-    if let Some(parent) = dest_path.parent()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    fs::write(dest_path, content)?;
-
-    Ok(())
-}
-
-/// Download a single file from a GitHub URL
-///
-/// Resolves the GitHub URL to a raw download URL and fetches the file.
-///
-/// # Arguments
-///
-/// * `github_url` - Parsed GitHub URL pointing to a file
-/// * `dest_path` - Local file path to write to
-///
-/// # Errors
-///
-/// Returns an error if the download fails
-pub fn download_github_file(github_url: &GitHubUrl, dest_path: &Path) -> Result<()>
-{
-    let raw_url = format!("https://raw.githubusercontent.com/{}/{}/{}/{}", github_url.owner, github_url.repo, github_url.branch, github_url.path);
-
-    download_file(&raw_url, dest_path)
-}
-
-/// Recursively download all files from a GitHub directory
-///
-/// Lists directory contents via the Contents API, downloads files, and
-/// recurses into subdirectories. Returns `(temp_path, relative_path)` pairs
-/// where `relative_path` preserves the directory structure under the root.
-///
-/// # Arguments
-///
-/// * `github_url` - Parsed GitHub URL pointing to a directory
-/// * `temp_dir` - Local temp directory for downloaded files
-/// * `prefix` - Flat prefix for temp file names (avoids collisions)
-/// * `rel_base` - Relative path prefix for preserving directory structure
-///
-/// # Errors
-///
-/// Returns an error if directory listing fails (individual file errors are logged and skipped)
-pub fn download_directory_recursive(github_url: &GitHubUrl, temp_dir: &Path, prefix: &str, rel_base: &str) -> Result<Vec<(PathBuf, String)>>
-{
-    let entries = list_directory_contents(github_url)?;
-    download_entries(entries, github_url, temp_dir, prefix, rel_base)
-}
-
-/// Download files from pre-fetched GitHub directory entries
-///
-/// Same as [`download_directory_recursive`] but accepts already-fetched entries
-/// for the top-level directory, avoiding a redundant API call when the listing
-/// was obtained during a prior discovery phase.
-///
-/// Subdirectories are still fetched recursively via the Contents API.
-///
-/// # Arguments
-///
-/// * `entries` - Pre-fetched directory entries from a prior `list_directory_contents` call
-/// * `github_url` - Parsed GitHub URL for the directory (used for subdirectory recursion)
-/// * `temp_dir` - Local temp directory for downloaded files
-/// * `prefix` - Flat prefix for temp file names (avoids collisions)
-/// * `rel_base` - Relative path prefix for preserving directory structure
-///
-/// # Errors
-///
-/// Returns an error if a subdirectory listing fails (individual file errors are logged and skipped)
-pub fn download_directory_from_entries(
-    entries: Vec<GitHubContentEntry>, github_url: &GitHubUrl, temp_dir: &Path, prefix: &str, rel_base: &str
-) -> Result<Vec<(PathBuf, String)>>
-{
-    download_entries(entries, github_url, temp_dir, prefix, rel_base)
-}
-
-/// Process directory entries: download files and recurse into subdirectories
-fn download_entries(entries: Vec<GitHubContentEntry>, github_url: &GitHubUrl, temp_dir: &Path, prefix: &str, rel_base: &str) -> Result<Vec<(PathBuf, String)>>
-{
-    let mut downloaded = Vec::new();
-
-    for entry in &entries
-    {
-        let rel_path = if rel_base.is_empty() == true
-        {
-            entry.name.clone()
-        }
-        else
-        {
-            format!("{}/{}", rel_base, entry.name)
-        };
-
-        if entry.entry_type == "file" &&
-            let Some(ref dl_url) = entry.download_url
-        {
-            let safe_name = rel_path.replace('/', "_");
-            let temp_path = temp_dir.join(format!("{}_{}", prefix, safe_name));
-
-            print!("  {} Downloading {}... ", "→".blue(), rel_path.yellow());
-            io::stdout().flush()?;
-
-            match download_file(dl_url, &temp_path)
-            {
-                | Ok(_) =>
-                {
-                    println!("{}", "✓".green());
-                    downloaded.push((temp_path, rel_path));
-                }
-                | Err(e) =>
-                {
-                    println!("{} ({})", "✗".red(), e);
-                }
-            }
-        }
-        else if entry.entry_type == "dir"
-        {
-            let child_url = github_url.child(&entry.name);
-            match download_directory_recursive(&child_url, temp_dir, prefix, &rel_path)
-            {
-                | Ok(sub_files) => downloaded.extend(sub_files),
-                | Err(e) =>
-                {
-                    println!("  {} Skipping subdirectory {}: {}", "!".yellow(), entry.name.yellow(), e);
-                }
-            }
-        }
-    }
-
-    Ok(downloaded)
-}
-
-/// A discovered skill: its name, GitHub URL, and pre-fetched directory entries
-///
-/// Carries the directory listing obtained during discovery so that the
-/// subsequent download phase can reuse it instead of making a redundant
-/// GitHub API call.
-pub struct DiscoveredSkill
-{
-    pub name:    String,
-    pub url:     GitHubUrl,
-    pub entries: Vec<GitHubContentEntry>
-}
-
-/// Discover skills by recursively scanning a GitHub directory for SKILL.md
-///
-/// If the directory itself contains a SKILL.md, it is treated as a single skill.
-/// Otherwise, subdirectories are scanned recursively for SKILL.md files.
-///
-/// # Arguments
-///
-/// * `github_url` - Parsed GitHub URL pointing to a directory
-///
-/// # Errors
-///
-/// Returns an error if the top-level directory listing fails
-pub fn discover_skills(github_url: &GitHubUrl) -> Result<Vec<DiscoveredSkill>>
-{
-    let entries = list_directory_contents(github_url)?;
-
-    let has_skill_md = entries.iter().any(|e| e.entry_type == "file" && e.name == "SKILL.md");
-
-    if has_skill_md == true
-    {
-        return Ok(vec![DiscoveredSkill { name: github_url.skill_name(), url: github_url.clone(), entries }]);
-    }
-
-    let mut found = Vec::new();
-    for entry in &entries
-    {
-        if entry.entry_type == "dir"
-        {
-            let child_url = github_url.child(&entry.name);
-            match discover_skills(&child_url)
-            {
-                | Ok(sub_skills) => found.extend(sub_skills),
-                | Err(e) =>
-                {
-                    println!("  {} Skipping {}: {}", "!".yellow(), entry.name.yellow(), e);
-                }
-            }
-        }
-    }
-
-    Ok(found)
 }
 
 #[cfg(test)] mod tests;

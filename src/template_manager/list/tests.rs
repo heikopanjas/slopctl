@@ -76,7 +76,7 @@ fn test_installed_agent_names_detects_marker_only_agent() -> anyhow::Result<()>
          '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
     )?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let agents = manager.installed_agent_names(workspace.path())?;
 
     assert_eq!(agents, vec!["bogus".to_string()]);
@@ -95,7 +95,7 @@ fn test_installed_agent_names_detects_bogus_from_defaults() -> anyhow::Result<()
          '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
     )?;
 
-    let manager = TemplateManager { config_dir: config_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let agents = manager.installed_agent_names(workspace.path())?;
 
     assert_eq!(agents, vec!["bogus".to_string()]);

@@ -12,7 +12,7 @@ fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
     let _g = cwd_test_guard();
     std::env::set_current_dir(workspace.path())?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let result = manager.verify("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates");
 
     assert!(result.is_err() == true);
@@ -27,7 +27,7 @@ fn test_verify_yaml_structure_valid_config() -> anyhow::Result<()>
     let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let mut issues: Vec<String> = Vec::new();
 
     let config = manager.verify_yaml_structure(&mut issues);
@@ -45,7 +45,7 @@ fn test_verify_yaml_structure_unsupported_version() -> anyhow::Result<()>
     let yaml = "version: 99\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let mut issues: Vec<String> = Vec::new();
 
     manager.verify_yaml_structure(&mut issues);
@@ -62,7 +62,7 @@ fn test_verify_yaml_structure_missing_main_source() -> anyhow::Result<()>
     let yaml = "version: 5\nagents: {}\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let mut issues: Vec<String> = Vec::new();
 
     manager.verify_yaml_structure(&mut issues);
@@ -81,7 +81,7 @@ fn test_verify_local_integrity_present_files() -> anyhow::Result<()>
     let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let config = crate::template_engine::load_template_config(data_dir.path())?;
     let mut issues: Vec<String> = Vec::new();
 
@@ -100,7 +100,7 @@ fn test_verify_local_integrity_missing_file() -> anyhow::Result<()>
     let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let config = crate::template_engine::load_template_config(data_dir.path())?;
     let mut issues: Vec<String> = Vec::new();
 
@@ -120,7 +120,7 @@ fn test_verify_source_freshness_local_match() -> anyhow::Result<()>
     fs::write(data_dir.path().join("templates.yml"), content)?;
     fs::write(source_dir.path().join("templates.yml"), content)?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let mut issues: Vec<String> = Vec::new();
 
     manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), &mut issues);
@@ -138,7 +138,7 @@ fn test_verify_source_freshness_local_mismatch() -> anyhow::Result<()>
     fs::write(data_dir.path().join("templates.yml"), "version: 4\nagents: {}\nlanguages: {}\n")?;
     fs::write(source_dir.path().join("templates.yml"), "version: 5\nagents: {}\nlanguages: {}\n")?;
 
-    let manager = TemplateManager { config_dir: data_dir.path().to_path_buf(), global_dir: None };
+    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let mut issues: Vec<String> = Vec::new();
 
     manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), &mut issues);
@@ -291,5 +291,20 @@ fn test_verify_overlay_target_collides_with_shipped_reports_duplicate() -> anyho
     let (data_dir, _ws, catalogs) = catalogs_with_overlay(CATALOG_TEMPLATES, Some(&overlay))?;
     let issues = agent_catalog_issues(&catalogs, data_dir.path(), &[]);
     assert!(issues.iter().any(|i| i.contains("duplicate target")) == true, "{:?}", issues);
+    Ok(())
+}
+
+#[test]
+fn test_fetch_remote_templates_yml_reads_github_and_plain_urls() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let github_raw = server.mock("GET", "/user/repo/main/templates/templates.yml").with_body("version: 5\n").expect(1).create();
+    let plain = server.mock("GET", "/catalog/templates.yml").with_body("version: 4\n").expect(1).create();
+    let github = crate::test_support::mock_github(&server);
+
+    assert_eq!(fetch_remote_templates_yml(&github, "https://github.com/user/repo/tree/main/templates")?, "version: 5\n");
+    assert_eq!(fetch_remote_templates_yml(&github, &format!("{}/catalog/", server.url()))?, "version: 4\n");
+    github_raw.assert();
+    plain.assert();
     Ok(())
 }

@@ -81,7 +81,7 @@ impl TemplateManager
         // Build the candidate universe by resolving each effective agent scope and
         // unioning the results. The owned `ResolvedFiles` values are retained so their
         // temp directories (GitHub-downloaded sources) survive until the copy phase.
-        let engine = TemplateEngine::new(&self.config_dir);
+        let engine = TemplateEngine::new(&self.config_dir, self.github.clone());
         let mut resolved_sets: Vec<ResolvedFiles> = Vec::with_capacity(effective_agents.len());
         for agent_opt in &effective_agents
         {
@@ -569,7 +569,7 @@ impl TemplateManager
 
         let effective_agents = effective_agent_scope(agent, catalogs, workspace)?;
 
-        let engine = TemplateEngine::new(&self.config_dir);
+        let engine = TemplateEngine::new(&self.config_dir, self.github.clone());
         let mut resolved_sets: Vec<ResolvedFiles> = Vec::with_capacity(effective_langs.len() * effective_agents.len());
         for lang_opt in &effective_langs
         {

@@ -43,7 +43,9 @@ pub struct TemplateManager
 {
     pub(crate) config_dir: PathBuf,
     /// Global config directory (`config.yml`, layers, agent overlays); `None` disables global configuration
-    pub(crate) global_dir: Option<PathBuf>
+    pub(crate) global_dir: Option<PathBuf>,
+    /// GitHub endpoints and retry timing for template and skill downloads
+    pub(crate) github:     crate::github::GitHub
 }
 
 impl TemplateManager
@@ -61,7 +63,7 @@ impl TemplateManager
         let config_dir = crate::utils::global_cache_dir()?;
         let global_dir = Some(crate::config::Config::get_global_dir()?);
 
-        Ok(Self { config_dir, global_dir })
+        Ok(Self { config_dir, global_dir, github: crate::github::GitHub::default() })
     }
 
     /// Checks if global templates exist
@@ -103,7 +105,7 @@ impl TemplateManager
     /// Returns an error if the fetch fails or the source holds no valid `templates.yml`
     pub fn download_or_copy_templates_from(&self, source: &CatalogSource) -> Result<()>
     {
-        fetch_catalog(source, &self.config_dir)
+        fetch_catalog(source, &self.config_dir, &self.github)
     }
 
     /// Fetches the template layers configured for a workspace
@@ -150,7 +152,7 @@ impl TemplateManager
     pub fn fetch_layer(&self, spec: &LayerSpec) -> Result<()>
     {
         println!("{} Fetching template layer '{}'...", "→".blue(), spec.id.green());
-        fetch_catalog(&CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id))
+        fetch_catalog(&CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id), &self.github)
     }
 
     /// Returns the path to the workspace-local `.slopctl/` directory
@@ -266,12 +268,12 @@ impl<'a> CatalogSource<'a>
 ///
 /// Returns an error if the source is invalid, the fetch fails, the catalog declares the wrong id,
 /// or the cache cannot be replaced
-pub(crate) fn fetch_catalog(source: &CatalogSource, dest: &Path) -> Result<()>
+pub(crate) fn fetch_catalog(source: &CatalogSource, dest: &Path, github: &crate::github::GitHub) -> Result<()>
 {
     let parent = dest.parent().ok_or_else(|| anyhow::anyhow!("Cache directory {} has no parent", dest.display()))?;
     fs::create_dir_all(parent)?;
     let staging = tempfile::Builder::new().prefix(".slopctl-staging-").tempdir_in(parent)?;
-    fetch_catalog_into(source, staging.path())?;
+    fetch_catalog_into(source, staging.path(), github)?;
 
     if let Some(expected) = source.expected_id
     {
@@ -322,7 +324,7 @@ pub(crate) fn fetch_catalog(source: &CatalogSource, dest: &Path) -> Result<()>
 ///
 /// Git URLs are cloned with the user's `git`, other `http(s)` URLs are GitHub tree URLs downloaded
 /// over HTTP, and anything else is a local directory. URL-based skills are cached in every case.
-fn fetch_catalog_into(source: &CatalogSource, dest: &Path) -> Result<()>
+fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &crate::github::GitHub) -> Result<()>
 {
     let (commit, url_skills) = if git::is_git_url(source.uri) == true
     {
@@ -333,7 +335,7 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path) -> Result<()>
         let commit = git::head_commit(&clone)?;
         fs::remove_dir_all(clone.join(".git"))?;
         let config = copy_validated_catalog(&catalog_root(&clone, source.path)?, dest, source.uri)?;
-        (Some(commit), DownloadManager::new(dest.to_path_buf()).cache_url_skills(&config)?)
+        (Some(commit), DownloadManager::new(dest.to_path_buf(), github.clone()).cache_url_skills(&config)?)
     }
     else if source.uri.starts_with("http://") == true || source.uri.starts_with("https://") == true
     {
@@ -342,13 +344,13 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path) -> Result<()>
             Err(anyhow::anyhow!("'ref' and 'path' only apply to git sources; a GitHub tree URL already names its branch and directory"))
         );
         println!("{} Downloading templates from URL...", "→".blue());
-        (None, DownloadManager::new(dest.to_path_buf()).download_templates_from_url(source.uri)?)
+        (None, DownloadManager::new(dest.to_path_buf(), github.clone()).download_templates_from_url(source.uri)?)
     }
     else
     {
         require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to the local path '{}'", source.uri)));
         let config = copy_validated_catalog(&catalog_root(Path::new(source.uri), source.path)?, dest, source.uri)?;
-        (None, DownloadManager::new(dest.to_path_buf()).cache_url_skills(&config)?)
+        (None, DownloadManager::new(dest.to_path_buf(), github.clone()).cache_url_skills(&config)?)
     };
 
     SourceManifest {

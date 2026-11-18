@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.3.13)
+**Last updated:** 2026-11-18 (v23.3.14)
 
 <!-- {mission} -->
 
@@ -12,7 +12,7 @@ slopctl is a Rust CLI tool that manages coding agent instruction files (AGENTS.m
 
 - **Language:** Rust (Edition 2024, nightly toolchain)
 - **CLI Framework:** clap v4.5 (derive API) with clap_complete for shell completions
-- **HTTP:** reqwest v0.12 (blocking, json) for GitHub API and template downloads; flate2 + tar for pure-Rust tarball extraction (cross-platform skill caching)
+- **HTTP:** reqwest v0.12 (blocking, json) for GitHub API and template downloads; flate2 + tar for pure-Rust tarball extraction (cross-platform skill caching); mockito (dev-dependency) as the local mock HTTP server in tests
 - **Git:** the user's `git` CLI (via `std::process::Command`) for git template sources; no git library dependency
 - **Serialization:** serde + serde_yaml for templates.yml, agent-defaults.yml, model-defaults.yml, and file tracker, serde_json for legacy migration
 - **Version Control:** Git
@@ -154,6 +154,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - Maintain conventional commit message standards
 - Keep change history transparent through commit messages
 - GitHub API access is unauthenticated (no tokens or credentials); unauthenticated limits apply (~60 REST requests/hour per IP, plus raw.githubusercontent.com throttling)
+- Every GitHub request goes through a `github::GitHub` value (API base URL, raw-content base URL, and the `sleep` used for retries and throttling). `TemplateManager`, `DownloadManager`, and `TemplateEngine` each own one; `GitHub::default()` targets the public hosts. Never hard-code a GitHub host outside `github.rs`, and never add test hooks or `#[cfg(test)]` switches to network code: tests use `test_support::mock_github(&server)` against a `mockito` server or `test_support::offline_github()`, which points at a closed local port so an accidental request fails immediately
 - Git template sources are cloned with the user's installed `git` (`src/git.rs`); authentication for private repositories is delegated to the user's SSH keys and credential helpers. slopctl never reads, stores, or passes credentials
 - Template marker detection prevents accidental overwrites of user-customized files
 

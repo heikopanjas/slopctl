@@ -76,3 +76,48 @@ impl crate::utils::Prompt for ScriptedPrompt
         self.answers.pop_front().ok_or_else(|| anyhow::anyhow!("unexpected confirmation prompt: {}", question))
     }
 }
+
+/// GitHub client that never reaches a real host: a closed local port and no waits
+///
+/// Tests that do not mock the network use this, so an accidental download fails at once
+/// instead of contacting GitHub.
+pub(crate) fn offline_github() -> crate::github::GitHub
+{
+    crate::github::GitHub { api_base: "http://127.0.0.1:1".to_string(), raw_base: "http://127.0.0.1:1".to_string(), sleep: |_| {} }
+}
+
+/// GitHub client whose API and raw-content requests go to a local mock server, without waits
+pub(crate) fn mock_github(server: &mockito::Server) -> crate::github::GitHub
+{
+    crate::github::GitHub { api_base: server.url(), raw_base: server.url(), sleep: |_| {} }
+}
+
+/// Template manager on `config_dir` without global configuration and with offline GitHub access
+pub(crate) fn manager(config_dir: impl Into<std::path::PathBuf>) -> crate::TemplateManager
+{
+    crate::TemplateManager { config_dir: config_dir.into(), global_dir: None, github: offline_github() }
+}
+
+/// Builds a GitHub-style tarball containing a file at `repo_relative_path`
+pub(crate) fn github_tarball_at(repo_relative_path: &str, content: &[u8]) -> Vec<u8>
+{
+    use flate2::{Compression, write::GzEncoder};
+
+    let gz = GzEncoder::new(Vec::new(), Compression::default());
+    let mut builder = tar::Builder::new(gz);
+    let path = format!("owner-repo-deadbeef/{}", repo_relative_path);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(content.len() as u64);
+    header.set_mode(0o644);
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_cksum();
+    builder.append_data(&mut header, &path, content).expect("append file to tarball");
+    builder.finish().expect("finish tarball");
+    builder.into_inner().expect("unwrap gzip encoder").finish().expect("finish gzip")
+}
+
+/// Builds a GitHub-style tarball with a skill directory at the repository root
+pub(crate) fn github_tarball_with_skill(skill_name: &str, skill_content: &[u8]) -> Vec<u8>
+{
+    github_tarball_at(&format!("{}/SKILL.md", skill_name), skill_content)
+}

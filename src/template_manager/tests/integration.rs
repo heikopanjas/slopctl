@@ -188,7 +188,7 @@ providers:
 
     fn manager(&self) -> TemplateManager
     {
-        TemplateManager { config_dir: self.config_dir.path().to_path_buf(), global_dir: None }
+        crate::test_support::manager(self.config_dir.path().to_path_buf())
     }
 
     fn init(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
@@ -2333,7 +2333,7 @@ impl LayeredFixture
 
     fn manager(&self) -> TemplateManager
     {
-        TemplateManager { config_dir: self.root.path().join("templates"), global_dir: None }
+        crate::test_support::manager(self.root.path().join("templates"))
     }
 
     fn spec(&self) -> crate::config::LayerSpec

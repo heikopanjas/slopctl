@@ -14,7 +14,7 @@ use crate::{
     bom::{self, TemplateConfig},
     config::LayerSpec,
     git,
-    github::{download_file, is_github_url, is_url, parse_github_url},
+    github::{GitHub, is_github_url, is_url, parse_github_url},
     template_engine::load_template_config,
     template_layer::{self, SourceManifest}
 };
@@ -307,7 +307,7 @@ impl TemplateManager
     fn verify_source_freshness(&self, source: &CatalogSource, issues: &mut Vec<String>)
     {
         println!("{} Source freshness", "→".blue());
-        check_freshness(source, &self.config_dir, issues);
+        check_freshness(&self.github, source, &self.config_dir, issues);
     }
 
     /// Section L: verify every configured template layer and the merged result
@@ -408,7 +408,7 @@ impl TemplateManager
 
         report_skill_conflicts(&config, issues);
         self.verify_local_integrity(&config, dir, issues);
-        check_freshness(&CatalogSource::layer(spec), dir, issues);
+        check_freshness(&self.github, &CatalogSource::layer(spec), dir, issues);
     }
 }
 
@@ -417,7 +417,7 @@ impl TemplateManager
 /// Git sources compare the cached commit with the remote ref (`git ls-remote`); other sources
 /// compare `templates.yml` byte for byte. An unreachable source is only a warning (the network
 /// may be unavailable).
-fn check_freshness(source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
+fn check_freshness(github: &GitHub, source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
 {
     let fresh = if git::is_git_url(source.uri) == true
     {
@@ -433,7 +433,7 @@ fn check_freshness(source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
         };
         match fs::read_to_string(dir.join("templates.yml"))
         {
-            | Ok(local) => fetch_remote_templates_yml(&remote_root).map(|remote| remote == local),
+            | Ok(local) => fetch_remote_templates_yml(github, &remote_root).map(|remote| remote == local),
             | Err(e) =>
             {
                 let msg = format!("cannot read local templates.yml: {}", e);
@@ -663,22 +663,22 @@ fn check_source_skill(config_dir: &Path, source: &str, checked: &mut u32, issues
 /// Fetch `templates.yml` from a remote URL or local path and return its content
 ///
 /// For GitHub URLs the raw download URL for `templates.yml` is constructed via
-/// `GitHubUrl::raw_file_url`. For local paths the file is read directly.
-fn fetch_remote_templates_yml(source: &str) -> Result<String>
+/// `GitHub::raw_file_url`. For local paths the file is read directly.
+fn fetch_remote_templates_yml(github: &GitHub, source: &str) -> Result<String>
 {
     if is_github_url(source) == true
     {
         let gh = parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Cannot parse GitHub URL: {}", source))?;
-        let raw_url = gh.raw_file_url("templates.yml");
+        let raw_url = github.raw_file_url(&gh, "templates.yml");
         let tmp = tempfile::NamedTempFile::new()?;
-        download_file(&raw_url, tmp.path())?;
+        github.download_file(&raw_url, tmp.path())?;
         Ok(fs::read_to_string(tmp.path())?)
     }
     else if is_url(source) == true
     {
         let url = format!("{}/templates.yml", source.trim_end_matches('/'));
         let tmp = tempfile::NamedTempFile::new()?;
-        download_file(&url, tmp.path())?;
+        github.download_file(&url, tmp.path())?;
         Ok(fs::read_to_string(tmp.path())?)
     }
     else
