@@ -92,10 +92,28 @@ pub(crate) fn mock_github(server: &mockito::Server) -> crate::github::GitHub
     crate::github::GitHub { api_base: server.url(), raw_base: server.url(), sleep: |_| {} }
 }
 
-/// Template manager on `config_dir` without global configuration and with offline GitHub access
+/// Template manager on `config_dir` for `workspace`: no global configuration, offline GitHub access,
+/// and a temporary home directory, so tests never touch the developer's real files
+pub(crate) fn manager_in(config_dir: impl Into<std::path::PathBuf>, workspace: impl Into<std::path::PathBuf>) -> crate::TemplateManager
+{
+    crate::TemplateManager { config_dir: config_dir.into(), global_dir: None, github: offline_github(), workspace: workspace.into(), home: test_home() }
+}
+
+/// Template manager on `config_dir` whose workspace is `<config_dir>/workspace` (see [`manager_in`])
+///
+/// For tests that do not care about the workspace; it never reads the process working directory.
 pub(crate) fn manager(config_dir: impl Into<std::path::PathBuf>) -> crate::TemplateManager
 {
-    crate::TemplateManager { config_dir: config_dir.into(), global_dir: None, github: offline_github() }
+    let config_dir = config_dir.into();
+    let workspace = config_dir.join("workspace");
+    manager_in(config_dir, workspace)
+}
+
+/// Home directory shared by tests: an empty temporary directory, created once per test run
+fn test_home() -> std::path::PathBuf
+{
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::TempDir::new().expect("create a temporary home directory")).path().to_path_buf()
 }
 
 /// Builds a GitHub-style tarball containing a file at `repo_relative_path`

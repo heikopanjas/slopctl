@@ -45,25 +45,35 @@ pub struct TemplateManager
     /// Global config directory (`config.yml`, layers, agent overlays); `None` disables global configuration
     pub(crate) global_dir: Option<PathBuf>,
     /// GitHub endpoints and retry timing for template and skill downloads
-    pub(crate) github:     crate::github::GitHub
+    pub(crate) github:     crate::github::GitHub,
+    /// Workspace the commands operate on (the working directory at startup)
+    pub(crate) workspace:  PathBuf,
+    /// The user's home directory, the target of `$userprofile` placeholders
+    pub(crate) home:       PathBuf
 }
 
 impl TemplateManager
 {
-    /// Creates a new TemplateManager instance
+    /// Creates a TemplateManager from the process environment
     ///
-    /// Initializes path to the global cache directory via
-    /// [`crate::utils::global_cache_dir`].
+    /// This is the one place that reads the working directory and the home directory;
+    /// everything else receives them through the manager. A missing home directory
+    /// resolves to an empty path, as `dirs` gives no further fallback.
     ///
     /// # Errors
     ///
-    /// Returns an error if the cache directory cannot be determined
+    /// Returns an error if the current working directory cannot be read (e.g. it was deleted)
     pub fn new() -> Result<Self>
     {
-        let config_dir = crate::utils::global_cache_dir()?;
-        let global_dir = Some(crate::config::Config::get_global_dir()?);
-
-        Ok(Self { config_dir, global_dir, github: crate::github::GitHub::default() })
+        let home = dirs::home_dir().unwrap_or_default();
+        let workspace = std::env::current_dir()?;
+        Ok(Self {
+            config_dir: crate::utils::global_cache_dir(&home),
+            global_dir: Some(crate::config::Config::get_global_dir(&home)),
+            github: crate::github::GitHub::default(),
+            workspace,
+            home
+        })
     }
 
     /// Checks if global templates exist
@@ -115,16 +125,15 @@ impl TemplateManager
     ///
     /// # Arguments
     ///
-    /// * `workspace` - Workspace whose (global + workspace) config lists the layers
     /// * `only_missing` - Skip layers whose cache matches their configuration
     /// * `dry_run` - Only report what would be fetched
     ///
     /// # Errors
     ///
     /// Returns an error if the layer configuration is invalid or a fetch fails
-    pub fn fetch_layers(&self, workspace: &Path, only_missing: bool, dry_run: bool) -> Result<()>
+    pub fn fetch_layers(&self, only_missing: bool, dry_run: bool) -> Result<()>
     {
-        for (spec, scope) in crate::agent_overlay::configured_layers(self.global_dir.as_deref(), workspace)?
+        for (spec, scope) in crate::agent_overlay::configured_layers(self.global_dir.as_deref(), &self.workspace)?
         {
             let dir = template_layer::layer_cache_dir(&self.config_dir, &spec.id);
             let current = SourceManifest::read(&dir).ok().flatten().is_some_and(|manifest| manifest.matches(&spec) == true);

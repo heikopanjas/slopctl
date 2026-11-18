@@ -8,33 +8,19 @@ use std::{
 
 use crate::Result;
 
-/// Returns the global template cache directory.
+/// Returns the global template cache directory
 ///
 /// `$XDG_CACHE_HOME/slopctl/templates` when `XDG_CACHE_HOME` is set, otherwise
-/// `$HOME/.cache/slopctl/templates`. Same on all platforms — this intentionally
+/// `<home>/.cache/slopctl/templates`. Same on all platforms — this intentionally
 /// does not use `dirs::cache_dir()`, which would give `~/Library/Caches` on
 /// macOS and `%LOCALAPPDATA%` on Windows.
 ///
-/// # Errors
+/// # Arguments
 ///
-/// Returns an error if the home directory cannot be determined and
-/// `XDG_CACHE_HOME` is not set.
-pub fn global_cache_dir() -> Result<PathBuf>
+/// * `home` - The user's home directory, resolved once in `TemplateManager::new`
+pub fn global_cache_dir(home: &Path) -> PathBuf
 {
-    let cache_root = if let Ok(xdg_cache) = env::var("XDG_CACHE_HOME")
-    {
-        PathBuf::from(xdg_cache)
-    }
-    else if let Some(home) = dirs::home_dir()
-    {
-        home.join(".cache")
-    }
-    else
-    {
-        return Err(anyhow::anyhow!("Could not determine cache directory"));
-    };
-
-    Ok(cache_root.join("slopctl").join("templates"))
+    env::var("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|_| home.join(".cache")).join("slopctl").join("templates")
 }
 
 /// Recursively copies all files and directories from source to destination

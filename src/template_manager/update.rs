@@ -29,15 +29,15 @@ impl TemplateManager
             Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
         );
 
-        let workspace = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&workspace, options.dry_run == false);
+        let workspace = &self.workspace;
+        let _ = self.try_migrate_tracker(workspace, options.dry_run == false);
 
         // No-op re-init guard: when everything requested is already installed (per the
         // tracker, not agent-created marker dirs), init has nothing new to do; the
         // explicit refresh path is 'slopctl update'. --force bypasses for reinstalls.
         if options.force == false && (options.lang.is_some() || options.agent.is_some())
         {
-            let tracker = FileTracker::new(&workspace)?;
+            let tracker = FileTracker::new(workspace)?;
             let lang_new = options.lang.is_some_and(|lang| tracker.get_installed_languages().iter().any(|installed| installed == lang) == false);
             let agent_new = options.agent.is_some_and(|agent| tracker.get_installed_agents().iter().any(|installed| installed == agent) == false);
             if lang_new == false && agent_new == false
@@ -75,8 +75,8 @@ impl TemplateManager
                     println!("{} Installing agent-specific files", "→".blue());
                 }
 
-                let catalogs = crate::agent_overlay::load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
-                let engine = crate::template_engine::TemplateEngine::new(&self.config_dir, self.github.clone());
+                let catalogs = crate::agent_overlay::load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
+                let engine = crate::template_engine::TemplateEngine::new(self);
                 engine.update(options, &catalogs)
             }
             | _ => Err(anyhow::anyhow!("Unsupported template version: {}. Please update slopctl to the latest version.", version))

@@ -4,7 +4,6 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Write},
-    path::Path,
     process::ExitCode
 };
 
@@ -68,10 +67,9 @@ impl TemplateSource
 ///
 /// Priority: CLI `from` argument > effective config `templates.uri` (with `templates.ref` and
 /// `templates.path` from the same scope) > default URL. The fallback is `templates.fallbackUri`.
-fn resolve_source(global_dir: Option<&Path>, from: Option<String>) -> TemplateSource
+fn resolve_source(manager: &TemplateManager, from: Option<String>) -> TemplateSource
 {
-    let cwd = std::env::current_dir().ok();
-    let effective = cwd.as_deref().and_then(|w| EffectiveConfig::load(global_dir, w).ok());
+    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
     let fallback = effective.as_ref().and_then(|c| c.get("templates.fallbackUri"));
 
     if let Some(uri) = from
@@ -88,10 +86,9 @@ fn resolve_source(global_dir: Option<&Path>, from: Option<String>) -> TemplateSo
 /// Resolves agent defaults source URL from CLI argument, config, or default
 ///
 /// Returns (source_url, is_configured, fallback_url).
-fn resolve_agents_source(global_dir: Option<&Path>, from: Option<String>) -> (String, bool, Option<String>)
+fn resolve_agents_source(manager: &TemplateManager, from: Option<String>) -> (String, bool, Option<String>)
 {
-    let cwd = std::env::current_dir().ok();
-    let effective = cwd.as_deref().and_then(|w| EffectiveConfig::load(global_dir, w).ok());
+    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
     let configured_source = effective.as_ref().and_then(|c| c.get("agents.uri"));
     let fallback_source = effective.as_ref().and_then(|c| c.get("agents.fallbackUri"));
 
@@ -183,8 +180,7 @@ fn bootstrap_agent_defaults_if_missing(manager: &TemplateManager, dry_run: bool)
         return Ok(());
     }
 
-    let cwd = std::env::current_dir().ok();
-    let effective = cwd.as_deref().and_then(|w| EffectiveConfig::load(manager.global_dir.as_deref(), w).ok());
+    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
     let configured_agent_source = effective.as_ref().and_then(|c| c.get("agents.uri"));
     let configured_agent_fallback = effective.as_ref().and_then(|c| c.get("agents.fallbackUri"));
 
@@ -218,10 +214,9 @@ fn bootstrap_agent_defaults_if_missing(manager: &TemplateManager, dry_run: bool)
 /// Resolves model defaults source URL from CLI argument, config, or default
 ///
 /// Returns (source_url, is_configured, fallback_url).
-fn resolve_models_source(global_dir: Option<&Path>, from: Option<String>) -> (String, bool, Option<String>)
+fn resolve_models_source(manager: &TemplateManager, from: Option<String>) -> (String, bool, Option<String>)
 {
-    let cwd = std::env::current_dir().ok();
-    let effective = cwd.as_deref().and_then(|w| EffectiveConfig::load(global_dir, w).ok());
+    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
     let configured_source = effective.as_ref().and_then(|c| c.get("models.uri"));
     let fallback_source = effective.as_ref().and_then(|c| c.get("models.fallbackUri"));
 
@@ -279,8 +274,7 @@ fn bootstrap_model_defaults_if_missing(manager: &TemplateManager, dry_run: bool)
         return Ok(());
     }
 
-    let cwd = std::env::current_dir().ok();
-    let effective = cwd.as_deref().and_then(|w| EffectiveConfig::load(manager.global_dir.as_deref(), w).ok());
+    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
     let configured_model_source = effective.as_ref().and_then(|c| c.get("models.uri"));
     let configured_model_fallback = effective.as_ref().and_then(|c| c.get("models.fallbackUri"));
 
@@ -342,9 +336,10 @@ fn resolve_mission_content(value: &str) -> Result<String>
 /// Without `--global`, writes target the workspace config (`.slopctl/config.yml`)
 /// and reads show the merged effective view (workspace wins over global).
 /// With `--global`, all operations target the global config only.
-fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String>, list: bool, delete: Option<String>, global: bool) -> Result<()>
+fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String>, list: bool, delete: Option<String>, global: bool) -> Result<()>
 {
-    let cwd = std::env::current_dir()?;
+    let cwd = &manager.workspace;
+    let global_dir = manager.global_dir.as_deref();
     let global_dir_required = || global_dir.ok_or_else(|| anyhow::anyhow!("Could not determine the global config directory"));
 
     if list == true
@@ -371,7 +366,7 @@ fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String
         }
         else
         {
-            let effective = EffectiveConfig::load(global_dir, &cwd)?;
+            let effective = EffectiveConfig::load(global_dir, cwd)?;
             let values = effective.list_with_origin();
 
             if values.is_empty() == true
@@ -404,9 +399,9 @@ fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String
         }
         else
         {
-            let mut config = Config::load_workspace(&cwd)?;
+            let mut config = Config::load_workspace(cwd)?;
             config.set(&set[0], &set[1])?;
-            config.save_workspace(&cwd)?;
+            config.save_workspace(cwd)?;
             println!("{} Set {} = {} {}", "✓".green(), set[0].yellow(), set[1].green(), "[workspace]".dimmed());
         }
         return Ok(());
@@ -419,7 +414,7 @@ fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String
             let mut config = Config::load_global(global_dir_required()?)?;
             if config.get(&delete_key).is_none() == true
             {
-                let ws = Config::load_workspace(&cwd)?;
+                let ws = Config::load_workspace(cwd)?;
                 if ws.get(&delete_key).is_some() == true
                 {
                     println!("{} Key '{}' is not set in global config; it exists in workspace config — try without --global", "→".blue(), delete_key.yellow());
@@ -438,7 +433,7 @@ fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String
         }
         else
         {
-            let mut config = Config::load_workspace(&cwd)?;
+            let mut config = Config::load_workspace(cwd)?;
             if config.get(&delete_key).is_none() == true
             {
                 let gl = Config::load_global(global_dir_required()?)?;
@@ -454,7 +449,7 @@ fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String
             else
             {
                 config.unset(&delete_key)?;
-                config.save_workspace(&cwd)?;
+                config.save_workspace(cwd)?;
                 println!("{} Deleted {} {}", "✓".green(), delete_key.yellow(), "[workspace]".dimmed());
             }
         }
@@ -477,7 +472,7 @@ fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String
         }
         else
         {
-            let effective = EffectiveConfig::load(global_dir, &cwd)?;
+            let effective = EffectiveConfig::load(global_dir, cwd)?;
             if let Some(v) = effective.get(&k)
             {
                 println!("{}", v);
@@ -502,7 +497,7 @@ fn handle_config(global_dir: Option<&Path>, key: Option<String>, set: Vec<String
     println!("  slopctl config --delete <key>         Delete from workspace configuration");
     println!("  slopctl config --global --delete <k>  Delete from global configuration");
     println!();
-    println!("Workspace config: {}", Config::get_workspace_path(&cwd).display().to_string().yellow());
+    println!("Workspace config: {}", Config::get_workspace_path(cwd).display().to_string().yellow());
     if let Some(dir) = global_dir
     {
         println!("Global config:    {}", Config::global_path_in(dir).display().to_string().yellow());
@@ -649,7 +644,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                         return Ok(());
                     }
 
-                    let source = resolve_source(manager.global_dir.as_deref(), None);
+                    let source = resolve_source(manager, None);
 
                     if source.is_configured == true
                     {
@@ -678,7 +673,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                     | (None, None) => unreachable!("validated at least one init target")
                 }
 
-                std::env::current_dir().map_err(anyhow::Error::from).and_then(|cwd| manager.fetch_layers(&cwd, true, dry_run)).and_then(|()| manager.update(&options))
+                manager.fetch_layers(true, dry_run).and_then(|()| manager.update(&options))
             }
         }
         | Commands::Templates { update, list, verify, from, dry_run } =>
@@ -699,7 +694,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                 return Err(Reported.into());
             }
 
-            let source = resolve_source(manager.global_dir.as_deref(), from);
+            let source = resolve_source(manager, from);
 
             let update_result = if update == true
             {
@@ -723,7 +718,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                     {
                         Err(e)
                     }
-                    else if let Err(e) = std::env::current_dir().map_err(anyhow::Error::from).and_then(|cwd| manager.fetch_layers(&cwd, false, true))
+                    else if let Err(e) = manager.fetch_layers(false, true)
                     {
                         Err(e)
                     }
@@ -743,8 +738,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                     download_with_fallback(manager, &source)
                         .and_then(|()| bootstrap_agent_defaults_if_missing(manager, false))
                         .and_then(|()| bootstrap_model_defaults_if_missing(manager, false))
-                        .and_then(|()| std::env::current_dir().map_err(anyhow::Error::from))
-                        .and_then(|cwd| manager.fetch_layers(&cwd, false, false))
+                        .and_then(|()| manager.fetch_layers(false, false))
                 }
             }
             else
@@ -792,7 +786,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                 return Err(Reported.into());
             }
 
-            let (source, is_configured, fallback) = resolve_agents_source(manager.global_dir.as_deref(), from);
+            let (source, is_configured, fallback) = resolve_agents_source(manager, from);
 
             let update_result = if update == true
             {
@@ -931,7 +925,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                 return Err(Reported.into());
             }
 
-            let (source, is_configured, fallback) = resolve_models_source(manager.global_dir.as_deref(), from);
+            let (source, is_configured, fallback) = resolve_models_source(manager, from);
 
             let update_result = if update == true
             {
@@ -999,7 +993,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
         }
         | Commands::Doctor { fix, dry_run, verbose, smart } => manager.doctor(fix, dry_run, verbose, smart),
         | Commands::Status { verbose } => manager.status(verbose),
-        | Commands::Config { key, set, list, delete, global } => handle_config(manager.global_dir.as_deref(), key, set, list, delete, global)
+        | Commands::Config { key, set, list, delete, global } => handle_config(manager, key, set, list, delete, global)
     }
 }
 

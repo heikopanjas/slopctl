@@ -49,15 +49,15 @@ impl TemplateManager
             Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
         );
 
-        let workspace = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&workspace, dry_run == false);
+        let workspace = &self.workspace;
+        let _ = self.try_migrate_tracker(workspace, dry_run == false);
 
-        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
         let config = &catalogs.templates;
 
         // Resolve language scope: explicit override must exist; an auto-detected stale
         // language is quietly dropped so resolution still covers agent/top-level targets.
-        let tracker = FileTracker::new(&workspace)?;
+        let tracker = FileTracker::new(workspace)?;
         let effective_lang = match lang
         {
             | Some(l) =>
@@ -71,7 +71,7 @@ impl TemplateManager
             | None => tracker.get_installed_language().filter(|l| config.languages.contains_key(l))
         };
 
-        let effective_agents = effective_agent_scope(agent, &catalogs, &workspace)?;
+        let effective_agents = effective_agent_scope(agent, &catalogs, workspace)?;
 
         // Build partial selectors and resolve only matching targets from the local cache.
         let file_selectors: HashSet<String> = files.iter().cloned().collect();
@@ -81,7 +81,7 @@ impl TemplateManager
         // Build the candidate universe by resolving each effective agent scope and
         // unioning the results. The owned `ResolvedFiles` values are retained so their
         // temp directories (GitHub-downloaded sources) survive until the copy phase.
-        let engine = TemplateEngine::new(&self.config_dir, self.github.clone());
+        let engine = TemplateEngine::new(self);
         let mut resolved_sets: Vec<ResolvedFiles> = Vec::with_capacity(effective_agents.len());
         for agent_opt in &effective_agents
         {
@@ -178,13 +178,13 @@ impl TemplateManager
             return Err(anyhow::anyhow!(
                 "No template match for: {}.\n\nAvailable files:\n{}\n\nAvailable skills:\n{}",
                 unmatched.join(", "),
-                available_list(available_files(&candidates, &workspace)),
+                available_list(available_files(&candidates, workspace)),
                 available_list(available_skills(&candidates))
             ));
         }
 
-        let desired = self.desired_targets(&catalogs, &tracker, &workspace, force, dry_run)?;
-        let stale = collect_stale_skill_files(&tracker, &workspace, skills, &selected, &desired, agent.is_some() == true || lang.is_some() == true);
+        let desired = self.desired_targets(&catalogs, &tracker, workspace, force, dry_run)?;
+        let stale = collect_stale_skill_files(&tracker, workspace, skills, &selected, &desired, agent.is_some() == true || lang.is_some() == true);
 
         // Guard customized or untracked targets unless forced.
         let mut blocked: Vec<String> = Vec::new();
@@ -194,7 +194,7 @@ impl TemplateManager
             {
                 match tracker.check_modification(target)?
                 {
-                    | FileStatus::Modified | FileStatus::Merged | FileStatus::NotTracked => blocked.push(display_path(target, &workspace)),
+                    | FileStatus::Modified | FileStatus::Merged | FileStatus::NotTracked => blocked.push(display_path(target, workspace)),
                     | FileStatus::Unmodified | FileStatus::Deleted =>
                     {}
                 }
@@ -212,7 +212,7 @@ impl TemplateManager
             println!("{} Files that would be refreshed:", "→".blue());
             for target in selected.keys()
             {
-                let display = display_path(target, &workspace);
+                let display = display_path(target, workspace);
                 if target.exists() == true
                 {
                     println!("  {} {} (would be overwritten)", "●".yellow(), display.yellow());
@@ -227,14 +227,14 @@ impl TemplateManager
                 println!("\n{} Files that would be removed (stale):", "→".blue());
                 for target in &stale
                 {
-                    println!("  {} {} (would be removed)", "●".red(), display_path(target, &workspace).red());
+                    println!("  {} {} (would be removed)", "●".red(), display_path(target, workspace).red());
                 }
             }
             println!("\n{} Dry run complete. No files were modified.", "✓".green());
             return Ok(());
         }
 
-        let mut file_tracker = FileTracker::new(&workspace)?;
+        let mut file_tracker = FileTracker::new(workspace)?;
         println!("{} Refreshing selected templates", "→".blue());
         for (target, entry) in &selected
         {
@@ -242,7 +242,7 @@ impl TemplateManager
             let sha = FileTracker::calculate_sha256(target)?;
             file_tracker.record_installation_with_owners(target, sha, config.version, &entry.lang, &entry.agent, entry.category.clone());
             file_tracker.set_origin(target, entry.origin.as_deref());
-            println!("  {} {}", "✓".green(), display_path(target, &workspace).yellow());
+            println!("  {} {}", "✓".green(), display_path(target, workspace).yellow());
         }
         for target in &stale
         {
@@ -251,7 +251,7 @@ impl TemplateManager
                 crate::utils::remove_file_and_cleanup_parents(target)?;
             }
             file_tracker.remove_entry(target);
-            println!("  {} {} (removed stale)", "✓".green(), display_path(target, &workspace).red());
+            println!("  {} {} (removed stale)", "✓".green(), display_path(target, workspace).red());
         }
         file_tracker.save()?;
 
@@ -287,12 +287,12 @@ impl TemplateManager
             Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
         );
 
-        let workspace = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&workspace, dry_run == false);
+        let workspace = &self.workspace;
+        let _ = self.try_migrate_tracker(workspace, dry_run == false);
 
-        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
         let config = &catalogs.templates;
-        let tracker = FileTracker::new(&workspace)?;
+        let tracker = FileTracker::new(workspace)?;
 
         // An explicitly requested agent must already be tracker-installed: --agent narrows
         // scope, it never authorizes creating that agent's files (see the candidate-loop
@@ -303,7 +303,7 @@ impl TemplateManager
             return Err(anyhow::anyhow!("Agent '{}' is not installed in this workspace.\nUse 'slopctl init --agent {}' to install it.", name, name));
         }
 
-        let resolved_sets = self.resolve_workspace_sets(&catalogs, &tracker, &workspace, lang, agent, force, dry_run)?;
+        let resolved_sets = self.resolve_workspace_sets(&catalogs, &tracker, workspace, lang, agent, force, dry_run)?;
 
         let mut candidates: BTreeMap<PathBuf, &ResolvedFile> = BTreeMap::new();
         for set in &resolved_sets
@@ -320,14 +320,14 @@ impl TemplateManager
         let narrowed = lang.is_some() == true || agent.is_some() == true;
         let desired = if narrowed == true
         {
-            self.desired_targets(&catalogs, &tracker, &workspace, force, dry_run)?
+            self.desired_targets(&catalogs, &tracker, workspace, force, dry_run)?
         }
         else
         {
             candidates.keys().cloned().collect()
         };
         let resolved_skill_names: Vec<String> = candidates.keys().filter_map(|target| skill_name_of(target)).collect::<BTreeSet<String>>().into_iter().collect();
-        let stale = collect_stale_skill_files(&tracker, &workspace, &resolved_skill_names, &candidates, &desired, narrowed);
+        let stale = collect_stale_skill_files(&tracker, workspace, &resolved_skill_names, &candidates, &desired, narrowed);
 
         // Per-agent installed-ness, probed once: an agent counts as installed when it owns
         // at least one tracker entry. Never derived from marker dirs (agents create their
@@ -364,7 +364,7 @@ impl TemplateManager
                 // misses the common case where 'merge' already re-recorded the tracker SHA,
                 // so key on the marker itself instead; 'merge' is the only refresh path,
                 // and unlike ordinary modified files, --force does not override this.
-                changelog_skipped.push(display_path(target, &workspace));
+                changelog_skipped.push(display_path(target, workspace));
             }
             else
             {
@@ -378,7 +378,7 @@ impl TemplateManager
                         }
                         else
                         {
-                            origin_switches.extend(describe_origin_switch(&tracker, target, entry, &workspace));
+                            origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
                             to_refresh.push((target, entry));
                         }
                     }
@@ -393,24 +393,24 @@ impl TemplateManager
                         }
                         else if force == true
                         {
-                            origin_switches.extend(describe_origin_switch(&tracker, target, entry, &workspace));
+                            origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
                             to_refresh.push((target, entry));
                         }
                         else
                         {
-                            merged_skipped.push(display_path(target, &workspace));
+                            merged_skipped.push(display_path(target, workspace));
                         }
                     }
                     | FileStatus::Modified | FileStatus::NotTracked =>
                     {
-                        origin_switches.extend(describe_origin_switch(&tracker, target, entry, &workspace));
+                        origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
                         if force == true
                         {
                             to_refresh.push((target, entry));
                         }
                         else
                         {
-                            skipped.push(display_path(target, &workspace));
+                            skipped.push(display_path(target, workspace));
                         }
                     }
                 }
@@ -423,7 +423,7 @@ impl TemplateManager
         {
             if force == false && matches!(tracker.check_modification(target)?, FileStatus::Modified | FileStatus::Merged) == true
             {
-                skipped.push(display_path(target, &workspace));
+                skipped.push(display_path(target, workspace));
             }
             else
             {
@@ -457,7 +457,7 @@ impl TemplateManager
             println!("{} Files that would be refreshed:", "→".blue());
             for (target, _) in &to_refresh
             {
-                let display = display_path(target, &workspace);
+                let display = display_path(target, workspace);
                 if target.exists() == true
                 {
                     println!("  {} {} (would be overwritten)", "●".yellow(), display.yellow());
@@ -488,14 +488,14 @@ impl TemplateManager
                 println!("\n{} Files that would be removed (stale):", "→".blue());
                 for target in &stale_to_remove
                 {
-                    println!("  {} {} (would be removed)", "●".red(), display_path(target, &workspace).red());
+                    println!("  {} {} (would be removed)", "●".red(), display_path(target, workspace).red());
                 }
             }
             println!("\n{} Dry run complete. No files were modified.", "✓".green());
             return Ok(());
         }
 
-        let mut file_tracker = FileTracker::new(&workspace)?;
+        let mut file_tracker = FileTracker::new(workspace)?;
         println!("{} Refreshing workspace templates", "→".blue());
         for (target, entry) in &to_refresh
         {
@@ -503,7 +503,7 @@ impl TemplateManager
             let sha = FileTracker::calculate_sha256(target)?;
             file_tracker.record_installation_with_owners(target, sha, config.version, &entry.lang, &entry.agent, entry.category.clone());
             file_tracker.set_origin(target, entry.origin.as_deref());
-            println!("  {} {}", "✓".green(), display_path(target, &workspace).yellow());
+            println!("  {} {}", "✓".green(), display_path(target, workspace).yellow());
         }
         for target in &stale_to_remove
         {
@@ -512,7 +512,7 @@ impl TemplateManager
                 crate::utils::remove_file_and_cleanup_parents(target)?;
             }
             file_tracker.remove_entry(target);
-            println!("  {} {} (removed stale)", "✓".green(), display_path(target, &workspace).red());
+            println!("  {} {} (removed stale)", "✓".green(), display_path(target, workspace).red());
         }
         file_tracker.save()?;
 
@@ -569,7 +569,7 @@ impl TemplateManager
 
         let effective_agents = effective_agent_scope(agent, catalogs, workspace)?;
 
-        let engine = TemplateEngine::new(&self.config_dir, self.github.clone());
+        let engine = TemplateEngine::new(self);
         let mut resolved_sets: Vec<ResolvedFiles> = Vec::with_capacity(effective_langs.len() * effective_agents.len());
         for lang_opt in &effective_langs
         {

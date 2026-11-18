@@ -157,24 +157,11 @@ impl Config
 
     /// Returns the **global** slopctl config directory
     ///
-    /// Uses `$XDG_CONFIG_HOME/slopctl` if XDG_CONFIG_HOME is set,
-    /// otherwise falls back to `$HOME/.config/slopctl`
-    pub fn get_global_dir() -> Result<PathBuf>
+    /// Uses `$XDG_CONFIG_HOME/slopctl` if `XDG_CONFIG_HOME` is set, otherwise
+    /// `<home>/.config/slopctl`. Called once, in `TemplateManager::new`.
+    pub fn get_global_dir(home: &Path) -> PathBuf
     {
-        let config_dir = if let Ok(xdg_config) = env::var("XDG_CONFIG_HOME")
-        {
-            PathBuf::from(xdg_config)
-        }
-        else if let Some(home) = dirs::home_dir()
-        {
-            home.join(".config")
-        }
-        else
-        {
-            return Err(anyhow::anyhow!("Could not determine config directory"));
-        };
-
-        Ok(config_dir.join("slopctl"))
+        env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home.join(".config")).join("slopctl")
     }
 
     /// Returns the path of the **global** config file inside a global config directory

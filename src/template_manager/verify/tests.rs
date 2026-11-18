@@ -1,7 +1,6 @@
 use std::fs;
 
 use super::*;
-use crate::test_support::cwd_test_guard;
 
 #[test]
 fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
@@ -9,10 +8,7 @@ fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
     let data_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
 
-    let _g = cwd_test_guard();
-    std::env::set_current_dir(workspace.path())?;
-
-    let manager = crate::test_support::manager(data_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
     let result = manager.verify("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates");
 
     assert!(result.is_err() == true);

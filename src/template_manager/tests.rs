@@ -144,6 +144,8 @@ fn test_skill_root_from_non_skill_path()
 fn test_new_resolves_cache_and_global_config_dirs_from_environment() -> anyhow::Result<()>
 {
     let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // new() reads the working directory, so hold the cwd lock to keep it stable
+    let _cwd = crate::test_support::cwd_test_guard();
     let cache = tempfile::TempDir::new()?;
     let config = tempfile::TempDir::new()?;
     unsafe { std::env::set_var("XDG_CACHE_HOME", cache.path()) };
@@ -156,5 +158,23 @@ fn test_new_resolves_cache_and_global_config_dirs_from_environment() -> anyhow::
     let manager = manager?;
     assert_eq!(manager.config_dir, cache.path().join("slopctl").join("templates"));
     assert_eq!(manager.global_dir, Some(config.path().join("slopctl")));
+    assert_eq!(manager.workspace, std::env::current_dir()?);
+    assert_eq!(manager.home, dirs::home_dir().unwrap_or_default());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_new_fails_when_the_working_directory_is_gone() -> anyhow::Result<()>
+{
+    let _guard = crate::test_support::cwd_test_guard();
+    let doomed = tempfile::TempDir::new()?;
+    std::env::set_current_dir(doomed.path())?;
+    let path = doomed.path().to_path_buf();
+    drop(doomed);
+
+    let result = TemplateManager::new();
+    assert!(path.exists() == false);
+    assert!(result.is_err() == true, "a deleted working directory cannot be the workspace");
     Ok(())
 }

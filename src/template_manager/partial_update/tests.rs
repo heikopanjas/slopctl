@@ -1,7 +1,6 @@
 use std::fs;
 
 use super::*;
-use crate::test_support::cwd_test_guard;
 
 /// Writes a minimal global template catalog with one language file, one language
 /// skill, and one top-level skill, plus synthetic agent defaults for `bogus`.
@@ -46,15 +45,12 @@ fn install_git_workflow_skill(manager: &TemplateManager) -> anyhow::Result<()>
 #[test]
 fn test_update_partial_refreshes_language_file() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     let target = workspace.path().join(".rpp.toml");
@@ -69,15 +65,12 @@ fn test_update_partial_refreshes_language_file() -> anyhow::Result<()>
 #[test]
 fn test_update_partial_refreshes_skill() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     let skill_md = workspace.path().join(".agents/skills/git-workflow/SKILL.md");
@@ -90,16 +83,14 @@ fn test_update_partial_refreshes_skill() -> anyhow::Result<()>
 #[test]
 fn test_update_partial_customized_without_force_errors() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
     let target = workspace.path().join(".rpp.toml");
     fs::write(&target, "custom = true\n")?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let blocked = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false);
     let forced = if blocked.is_err() == true
     {
@@ -109,7 +100,6 @@ fn test_update_partial_customized_without_force_errors() -> anyhow::Result<()>
     {
         Ok(())
     };
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(blocked.is_err() == true);
     let message = blocked.unwrap_err().to_string();
@@ -122,15 +112,12 @@ fn test_update_partial_customized_without_force_errors() -> anyhow::Result<()>
 #[test]
 fn test_update_partial_unknown_selector_errors() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_partial(&["nope.toml".to_string()], &["ghost".to_string()], Some("Rust++"), None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(result.is_err() == true);
     let message = result.unwrap_err().to_string();
@@ -143,15 +130,12 @@ fn test_update_partial_unknown_selector_errors() -> anyhow::Result<()>
 #[test]
 fn test_update_partial_dry_run_writes_nothing() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, true);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     assert!(workspace.path().join(".rpp.toml").exists() == false);
@@ -161,15 +145,12 @@ fn test_update_partial_dry_run_writes_nothing() -> anyhow::Result<()>
 #[test]
 fn test_update_partial_rejects_agents_md() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_partial(&["AGENTS.md".to_string()], &[], None, None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(result.is_err() == true);
     let message = result.unwrap_err().to_string();
@@ -181,15 +162,12 @@ fn test_update_partial_rejects_agents_md() -> anyhow::Result<()>
 #[test]
 fn test_update_partial_file_inside_skill_suggests_skill_flag() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_partial(&[".agents/skills/git-workflow/SKILL.md".to_string()], &[], None, None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(result.is_err() == true);
     let message = result.unwrap_err().to_string();
@@ -201,13 +179,11 @@ fn test_update_partial_file_inside_skill_suggests_skill_flag() -> anyhow::Result
 #[test]
 fn test_update_partial_prunes_upstream_removed_skill_file() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     install_git_workflow_skill(&manager)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
@@ -215,7 +191,6 @@ fn test_update_partial_prunes_upstream_removed_skill_file() -> anyhow::Result<()
 
     fs::remove_file(config_dir.path().join("skills/git-workflow/scripts/hook.sh"))?;
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(hook.exists() == false);
     let tracker = FileTracker::new(workspace.path())?;
@@ -227,13 +202,11 @@ fn test_update_partial_prunes_upstream_removed_skill_file() -> anyhow::Result<()
 #[test]
 fn test_update_partial_preserves_untracked_user_skill_file() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     install_git_workflow_skill(&manager)?;
 
     let notes = workspace.path().join(".agents/skills/git-workflow/notes.md");
@@ -241,7 +214,6 @@ fn test_update_partial_preserves_untracked_user_skill_file() -> anyhow::Result<(
 
     fs::remove_file(config_dir.path().join("skills/git-workflow/scripts/hook.sh"))?;
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(notes.exists() == true);
     assert_eq!(fs::read_to_string(&notes)?, "# My notes\n");
@@ -251,13 +223,11 @@ fn test_update_partial_preserves_untracked_user_skill_file() -> anyhow::Result<(
 #[test]
 fn test_update_partial_modified_stale_skill_file_requires_force() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     install_git_workflow_skill(&manager)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
@@ -270,7 +240,6 @@ fn test_update_partial_modified_stale_skill_file_requires_force() -> anyhow::Res
     assert!(hook.exists() == true);
 
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, true, false)?;
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(hook.exists() == false);
     Ok(())
@@ -279,19 +248,16 @@ fn test_update_partial_modified_stale_skill_file_requires_force() -> anyhow::Res
 #[test]
 fn test_update_partial_dry_run_reports_stale_without_deleting() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     install_git_workflow_skill(&manager)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
     fs::remove_file(config_dir.path().join("skills/git-workflow/scripts/hook.sh"))?;
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, true)?;
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(hook.exists() == true);
     let tracker = FileTracker::new(workspace.path())?;
@@ -302,18 +268,15 @@ fn test_update_partial_dry_run_reports_stale_without_deleting() -> anyhow::Resul
 #[test]
 fn test_update_partial_skill_only_leaves_language_file_untouched() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
     let lang_file = workspace.path().join(".rpp.toml");
     fs::write(&lang_file, "custom = true\n")?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert_eq!(fs::read_to_string(&lang_file)?, "custom = true\n");
     Ok(())
@@ -322,15 +285,12 @@ fn test_update_partial_skill_only_leaves_language_file_untouched() -> anyhow::Re
 #[test]
 fn test_update_partial_skill_only_does_not_install_other_skills() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(workspace.path().join(".agents/skills/git-workflow/SKILL.md").exists() == true);
     assert!(workspace.path().join(".agents/skills/rpp-conventions/SKILL.md").exists() == false);
@@ -340,16 +300,13 @@ fn test_update_partial_skill_only_does_not_install_other_skills() -> anyhow::Res
 #[test]
 fn test_update_partial_missing_cached_skill_errors() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
     fs::remove_dir_all(config_dir.path().join("skills/git-workflow"))?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     assert!(result.is_err() == true);
     let message = result.unwrap_err().to_string();
@@ -360,18 +317,15 @@ fn test_update_partial_missing_cached_skill_errors() -> anyhow::Result<()>
 #[test]
 fn test_update_partial_makes_no_network_requests() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
     let mut server = mockito::Server::new();
     let no_network = server.mock("GET", mockito::Matcher::Any).expect(0).create();
-    let mut manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let mut manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.github = crate::test_support::mock_github(&server);
     manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, false)?;
-    let _ = std::env::set_current_dir(std::env::temp_dir());
     no_network.assert();
     Ok(())
 }
@@ -381,13 +335,11 @@ fn test_update_partial_makes_no_network_requests() -> anyhow::Result<()>
 #[test]
 fn test_update_full_refreshes_unmodified_files() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.update_full(Some("Rust++"), None, false, false)?;
     let target = workspace.path().join(".rpp.toml");
     assert_eq!(fs::read_to_string(&target)?, "max_width = 120\n");
@@ -395,7 +347,6 @@ fn test_update_full_refreshes_unmodified_files() -> anyhow::Result<()>
     // Upstream template change: an unmodified installed file is refreshed.
     fs::write(config_dir.path().join("rpp-format.toml"), "max_width = 140\n")?;
     let result = manager.update_full(Some("Rust++"), None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     assert_eq!(fs::read_to_string(&target)?, "max_width = 140\n");
@@ -405,13 +356,11 @@ fn test_update_full_refreshes_unmodified_files() -> anyhow::Result<()>
 #[test]
 fn test_update_full_skips_modified_file_without_error() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
@@ -419,7 +368,6 @@ fn test_update_full_skips_modified_file_without_error() -> anyhow::Result<()>
     fs::write(config_dir.path().join("rpp-format.toml"), "max_width = 140\n")?;
 
     let result = manager.update_full(Some("Rust++"), None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     assert_eq!(fs::read_to_string(&target)?, "max_width = 99\n", "modified file must be kept without an error");
@@ -429,20 +377,17 @@ fn test_update_full_skips_modified_file_without_error() -> anyhow::Result<()>
 #[test]
 fn test_update_full_force_overwrites_modified_file() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
     fs::write(&target, "max_width = 99\n")?;
 
     let result = manager.update_full(Some("Rust++"), None, true, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     assert_eq!(fs::read_to_string(&target)?, "max_width = 120\n", "with --force the template must overwrite the modified file");
@@ -452,20 +397,17 @@ fn test_update_full_force_overwrites_modified_file() -> anyhow::Result<()>
 #[test]
 fn test_update_full_restores_deleted_file() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
     fs::remove_file(&target)?;
 
     let result = manager.update_full(Some("Rust++"), None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     assert!(target.exists() == true, "deleted tracked file must be restored");
@@ -476,13 +418,11 @@ fn test_update_full_restores_deleted_file() -> anyhow::Result<()>
 #[test]
 fn test_update_full_prunes_stale_skill_file() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.update_full(None, None, false, false)?;
 
     let hook = workspace.path().join(".agents/skills/git-workflow/scripts/hook.sh");
@@ -491,7 +431,6 @@ fn test_update_full_prunes_stale_skill_file() -> anyhow::Result<()>
     // Upstream removed the hook from the skill; full update prunes the tracked copy.
     fs::remove_file(config_dir.path().join("skills/git-workflow/scripts/hook.sh"))?;
     let result = manager.update_full(None, None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     assert!(hook.exists() == false, "upstream-removed tracked skill file must be pruned");
@@ -501,15 +440,12 @@ fn test_update_full_prunes_stale_skill_file() -> anyhow::Result<()>
 #[test]
 fn test_update_full_dry_run_writes_nothing() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let result = manager.update_full(Some("Rust++"), None, false, true);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
 
     result?;
     assert!(workspace.path().join(".rpp.toml").exists() == false, "dry run must not create files");
@@ -520,18 +456,15 @@ fn test_update_full_dry_run_writes_nothing() -> anyhow::Result<()>
 #[test]
 fn test_update_full_makes_no_network_requests() -> anyhow::Result<()>
 {
-    let _guard = cwd_test_guard();
     let config_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
-    std::env::set_current_dir(workspace.path())?;
 
     let mut server = mockito::Server::new();
     let no_network = server.mock("GET", mockito::Matcher::Any).expect(0).create();
-    let mut manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let mut manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     manager.github = crate::test_support::mock_github(&server);
     let result = manager.update_full(Some("Rust++"), None, false, false);
-    let _ = std::env::set_current_dir(std::env::temp_dir());
     result?;
     no_network.assert();
     Ok(())

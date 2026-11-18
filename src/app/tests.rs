@@ -27,89 +27,85 @@ fn test_resolve_mission_content_missing_file()
 }
 
 #[test]
-fn test_resolve_source_returns_default_when_no_args()
+fn test_resolve_source_returns_default_when_no_args() -> Result<()>
 {
-    let source = resolve_source(None, None);
+    let dir = tempfile::TempDir::new()?;
+    let source = resolve_source(&temp_manager(&dir), None);
     assert!(source.uri.is_empty() == false);
+    Ok(())
 }
 
 #[test]
-fn test_resolve_source_returns_from_arg()
+fn test_resolve_source_returns_from_arg() -> Result<()>
 {
-    let source = resolve_source(None, Some("/tmp/my-templates".to_string()));
+    let dir = tempfile::TempDir::new()?;
+    let source = resolve_source(&temp_manager(&dir), Some("/tmp/my-templates".to_string()));
     assert_eq!(source.uri, "/tmp/my-templates");
     assert!(source.git_ref.is_none() == true && source.path.is_none() == true && source.is_configured == false);
+    Ok(())
 }
 
 #[test]
-fn test_resolve_agents_source_returns_default()
+fn test_resolve_agents_source_returns_default() -> Result<()>
 {
-    let (source, is_configured, _) = resolve_agents_source(None, None);
+    let dir = tempfile::TempDir::new()?;
+    let (source, is_configured, _) = resolve_agents_source(&temp_manager(&dir), None);
     assert!(source.is_empty() == false);
     assert!(is_configured == false);
+    Ok(())
 }
 
 #[test]
-fn test_resolve_models_source_returns_default()
+fn test_resolve_models_source_returns_default() -> Result<()>
 {
-    let (source, is_configured, _) = resolve_models_source(None, None);
+    let dir = tempfile::TempDir::new()?;
+    let (source, is_configured, _) = resolve_models_source(&temp_manager(&dir), None);
     assert!(source.is_empty() == false);
     assert!(is_configured == false);
+    Ok(())
 }
 
 #[test]
 fn test_handle_config_list_empty_workspace() -> Result<()>
 {
-    let _guard = crate::test_support::cwd_test_guard();
-    let workspace = tempfile::TempDir::new()?;
-    let original = std::env::current_dir()?;
-    std::env::set_current_dir(workspace.path())?;
-
-    let result = handle_config(None, None, vec![], true, None, false);
-    let _ = std::env::set_current_dir(&original);
-    result
+    let dir = tempfile::TempDir::new()?;
+    handle_config(&temp_manager(&dir), None, vec![], true, None, false)
 }
 
 #[test]
 fn test_handle_config_set_and_get() -> Result<()>
 {
-    let _guard = crate::test_support::cwd_test_guard();
-    let workspace = tempfile::TempDir::new()?;
-    let original = std::env::current_dir()?;
-    std::env::set_current_dir(workspace.path())?;
-
-    handle_config(None, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
-    let result = handle_config(None, Some("merge.provider".into()), vec![], false, None, false);
-    let _ = std::env::set_current_dir(&original);
-    result
+    let dir = tempfile::TempDir::new()?;
+    let manager = temp_manager(&dir);
+    handle_config(&manager, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
+    assert!(crate::config::Config::get_workspace_path(&manager.workspace).exists() == true, "--set writes the workspace config");
+    handle_config(&manager, Some("merge.provider".into()), vec![], false, None, false)
 }
 
 #[test]
 fn test_handle_config_delete() -> Result<()>
 {
-    let _guard = crate::test_support::cwd_test_guard();
-    let workspace = tempfile::TempDir::new()?;
-    let original = std::env::current_dir()?;
-    std::env::set_current_dir(workspace.path())?;
-
-    handle_config(None, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
-    let result = handle_config(None, None, vec![], false, Some("merge.provider".into()), false);
-    let _ = std::env::set_current_dir(&original);
-    result
+    let dir = tempfile::TempDir::new()?;
+    let manager = temp_manager(&dir);
+    handle_config(&manager, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
+    handle_config(&manager, None, vec![], false, Some("merge.provider".into()), false)?;
+    assert!(crate::config::Config::load_workspace(&manager.workspace)?.get("merge.provider").is_none() == true);
+    Ok(())
 }
 
 #[test]
 fn test_handle_config_global_list() -> Result<()>
 {
+    let dir = tempfile::TempDir::new()?;
     let global = tempfile::TempDir::new()?;
-    handle_config(Some(global.path()), None, vec![], true, None, true)?;
-    Ok(())
+    let manager = TemplateManager { global_dir: Some(global.path().to_path_buf()), ..temp_manager(&dir) };
+    handle_config(&manager, None, vec![], true, None, true)
 }
 
-/// Template manager on an empty temp cache directory
+/// Template manager on an empty temp cache directory, with the temp directory itself as workspace
 fn temp_manager(dir: &tempfile::TempDir) -> TemplateManager
 {
-    crate::test_support::manager(dir.path().join("cache"))
+    crate::test_support::manager_in(dir.path().join("cache"), dir.path())
 }
 
 #[test]
@@ -136,9 +132,7 @@ fn test_run_with_manager_reports_manager_failure()
 #[test]
 fn test_run_with_manager_runs_command() -> Result<()>
 {
-    let _guard = crate::test_support::cwd_test_guard();
     let dir = tempfile::TempDir::new()?;
-    std::env::set_current_dir(dir.path())?;
 
     let code = run_with_manager(["slopctl", "remove", "--purge", "--dry-run"], || Ok(temp_manager(&dir)));
     assert_eq!(code, ExitCode::SUCCESS);

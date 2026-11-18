@@ -4,6 +4,33 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-18 23:33 (v23.4.1, injected workspace and home directory)
+
+- the working directory and the home directory are now read once, in
+  `TemplateManager::new`, and stored as `TemplateManager.workspace` and
+  `.home`; the 29 `std::env::current_dir()` calls and the
+  `dirs::home_dir()` calls in commands, `app.rs` and the engine are gone,
+  together with their untestable error paths
+- `utils::global_cache_dir` and `Config::get_global_dir` take the home
+  directory and no longer fail; `fetch_layers` and `agent_workspace_dirs`
+  use the manager's workspace instead of a parameter or a lookup
+- `TemplateEngine` owns its paths and is built with
+  `TemplateEngine::new(&manager)`; the source resolvers and
+  `handle_config` in `app.rs` take the manager
+- decision (with user): inject the workspace instead of adding one test
+  per call site that deletes its working directory
+- tests no longer change the process working directory: they pass the
+  workspace to `test_support::manager_in`, the integration and layer
+  fixtures own a temp workspace, and the test home directory is an empty
+  temp directory; only the two tests of `TemplateManager::new` still
+  touch the real cwd, one of them covering the deleted-cwd error
+- fixed an engine test helper that loaded catalogs with the repository
+  root as workspace, where the project's own `.slopctl/config.yml` could
+  leak in
+- 567 tests pass in repeated runs; checked `init` and `status` with the
+  real binary in a temp project
+- version bump: 23.4.0 to 23.4.1 (PATCH - internal refactor)
+
 ### 2026-11-18 23:20 (v23.4.0, ship man pages; remove dead code)
 
 - release archives for Linux and macOS now contain man pages for

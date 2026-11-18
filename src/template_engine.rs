@@ -250,28 +250,31 @@ pub fn is_changelog_protected(target: &Path) -> bool
 ///
 /// Handles template generation, fragment merging, placeholder resolution,
 /// and skill installation. Supports V2-V4 template formats.
-pub struct TemplateEngine<'a>
+pub struct TemplateEngine
 {
-    config_dir: &'a Path,
-    github:     github::GitHub
+    config_dir: PathBuf,
+    github:     github::GitHub,
+    workspace:  PathBuf,
+    home:       PathBuf
 }
 
-impl<'a> TemplateEngine<'a>
+impl TemplateEngine
 {
-    /// Creates a new TemplateEngine instance
-    ///
-    /// # Arguments
-    ///
-    /// * `config_dir` - Path to the global template storage directory
-    pub fn new(config_dir: &'a Path, github: github::GitHub) -> Self
+    /// Creates an engine for a manager's template cache, GitHub access, workspace, and home directory
+    pub fn new(manager: &crate::TemplateManager) -> Self
     {
-        Self { config_dir, github }
+        Self {
+            config_dir: manager.config_dir.clone(),
+            github:     manager.github.clone(),
+            workspace:  manager.workspace.clone(),
+            home:       manager.home.clone()
+        }
     }
 
     /// Returns the path to the global template storage directory
     pub fn config_dir(&self) -> &Path
     {
-        self.config_dir
+        &self.config_dir
     }
 
     /// Maps a templates.yml section name to its FileTracker category.
@@ -739,13 +742,13 @@ impl<'a> TemplateEngine<'a>
             ));
         }
 
-        let workspace = std::env::current_dir()?;
-        let userprofile = dirs::home_dir().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Could not determine home directory"))?;
+        let workspace = &self.workspace;
+        let userprofile = &self.home;
 
         let temp_dir = tempfile::TempDir::new()?;
 
         let main_config = config.main.as_ref().ok_or_else(|| anyhow::anyhow!("Missing 'main' section in templates.yml"))?;
-        let main_target = self.resolve_placeholder(&main_config.target, &workspace, &userprofile);
+        let main_target = self.resolve_placeholder(&main_config.target, workspace, userprofile);
         let skill_only_partial = options.partial.is_some_and(|partial| partial.files.is_empty() == true && partial.skills.is_empty() == false);
         let main_source = if skill_only_partial == true || options.local_cache_only == true
         {
@@ -771,8 +774,8 @@ impl<'a> TemplateEngine<'a>
         {
             let mut process_errors: Vec<String> = Vec::new();
             let mut process_entry = |source: &str, target: &str, category: &str, lang: &str, agent: &str| {
-                let target_path = self.resolve_placeholder(target, &workspace, &userprofile);
-                if self.target_matches_partial_files(&target_path, partial.files, &workspace) == false
+                let target_path = self.resolve_placeholder(target, workspace, userprofile);
+                if self.target_matches_partial_files(&target_path, partial.files, workspace) == false
                 {
                     return;
                 }
@@ -849,8 +852,8 @@ impl<'a> TemplateEngine<'a>
                 {
                     for entry in agent_config.instructions.iter().chain(&agent_config.prompts)
                     {
-                        let target_path = self.resolve_placeholder(&entry.target, &workspace, &userprofile);
-                        if self.target_matches_partial_files(&target_path, partial.files, &workspace) == false
+                        let target_path = self.resolve_placeholder(&entry.target, workspace, userprofile);
+                        if self.target_matches_partial_files(&target_path, partial.files, workspace) == false
                         {
                             continue;
                         }
@@ -903,8 +906,8 @@ impl<'a> TemplateEngine<'a>
                 let agent_skill_dir = options
                     .agent
                     .and_then(|agent| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent))
-                    .map(|dir| self.resolve_placeholder(dir, &workspace, &userprofile));
-                let non_agent_skill_dirs = self.non_agent_skill_target_dirs(options.agent, agent_catalog, &workspace, &userprofile);
+                    .map(|dir| self.resolve_placeholder(dir, workspace, userprofile));
+                let non_agent_skill_dirs = self.non_agent_skill_target_dirs(options.agent, agent_catalog, workspace, userprofile);
 
                 if let Some(agent_name) = options.agent &&
                     let Some(agent_config) = config.agents.get(agent_name) &&
@@ -913,7 +916,7 @@ impl<'a> TemplateEngine<'a>
                 {
                     let filtered: Vec<bom::SkillDefinition> =
                         agent_config.skills.iter().filter(|skill| self.skill_definition_matches_partial(skill, partial.skills)).cloned().collect();
-                    for (dir, group) in self.group_skills_by_target(&filtered, default_dir, options.agent, agent_catalog, &workspace, &userprofile)
+                    for (dir, group) in self.group_skills_by_target(&filtered, default_dir, options.agent, agent_catalog, workspace, userprofile)
                     {
                         let pairs: Vec<(String, String)> = group.iter().flat_map(|skill| self.skill_install_pairs_for_partial(skill, partial.skills)).collect();
                         self.install_skills(
@@ -936,7 +939,7 @@ impl<'a> TemplateEngine<'a>
                     if filtered.is_empty() == false
                     {
                         self.install_partial_non_agent_skills(
-                            &filtered, partial.skills, &non_agent_skill_dirs, options.agent, agent_catalog, &workspace, &userprofile, temp_path, lang, AGENT_ALL,
+                            &filtered, partial.skills, &non_agent_skill_dirs, options.agent, agent_catalog, workspace, userprofile, temp_path, lang, AGENT_ALL,
                             local_cache_only, &mut files_to_copy
                         )?;
                     }
@@ -949,7 +952,7 @@ impl<'a> TemplateEngine<'a>
                     if filtered.is_empty() == false
                     {
                         self.install_partial_non_agent_skills(
-                            &filtered, partial.skills, &non_agent_skill_dirs, options.agent, agent_catalog, &workspace, &userprofile, temp_path, LANG_NONE, AGENT_ALL,
+                            &filtered, partial.skills, &non_agent_skill_dirs, options.agent, agent_catalog, workspace, userprofile, temp_path, LANG_NONE, AGENT_ALL,
                             local_cache_only, &mut files_to_copy
                         )?;
                     }
@@ -993,7 +996,7 @@ impl<'a> TemplateEngine<'a>
                 }
                 else
                 {
-                    let target_path = self.resolve_placeholder(target, &workspace, &userprofile);
+                    let target_path = self.resolve_placeholder(target, workspace, userprofile);
                     files_to_copy.push(ResolvedFile {
                         source:   source_path,
                         target:   target_path,
@@ -1042,7 +1045,7 @@ impl<'a> TemplateEngine<'a>
 
             if let Some(agent_name) = options.agent
             {
-                for marker_dir in agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, &workspace)
+                for marker_dir in agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, workspace)
                 {
                     if directories_to_create.contains(&marker_dir) == false
                     {
@@ -1068,7 +1071,7 @@ impl<'a> TemplateEngine<'a>
 
                     if source_path.exists()
                     {
-                        let target_path = self.resolve_placeholder(&entry.target, &workspace, &userprofile);
+                        let target_path = self.resolve_placeholder(&entry.target, workspace, userprofile);
                         files_to_copy.push(ResolvedFile {
                             source:   source_path,
                             target:   target_path,
@@ -1082,7 +1085,7 @@ impl<'a> TemplateEngine<'a>
 
                 for dir_entry in &agent_config.directories
                 {
-                    let dir_path = self.resolve_placeholder(&dir_entry.target, &workspace, &userprofile);
+                    let dir_path = self.resolve_placeholder(&dir_entry.target, workspace, userprofile);
                     if directories_to_create.contains(&dir_path) == false
                     {
                         directories_to_create.push(dir_path);
@@ -1098,9 +1101,9 @@ impl<'a> TemplateEngine<'a>
             let agent_skill_dir = options
                 .agent
                 .and_then(|agent| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent))
-                .map(|dir| self.resolve_placeholder(dir, &workspace, &userprofile));
-            let non_agent_skill_dirs = self.non_agent_skill_target_dirs(options.agent, agent_catalog, &workspace, &userprofile);
-            let existing_tracker = FileTracker::new(&workspace).ok();
+                .map(|dir| self.resolve_placeholder(dir, workspace, userprofile));
+            let non_agent_skill_dirs = self.non_agent_skill_target_dirs(options.agent, agent_catalog, workspace, userprofile);
+            let existing_tracker = FileTracker::new(workspace).ok();
             let native_only_agent = options.agent.is_some_and(|a| agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, a) == false);
 
             if let Some(agent_name) = options.agent &&
@@ -1108,7 +1111,7 @@ impl<'a> TemplateEngine<'a>
                 agent_config.skills.is_empty() == false &&
                 let Some(ref default_dir) = agent_skill_dir
             {
-                for (dir, group) in self.group_skills_by_target(&agent_config.skills, default_dir, options.agent, agent_catalog, &workspace, &userprofile)
+                for (dir, group) in self.group_skills_by_target(&agent_config.skills, default_dir, options.agent, agent_catalog, workspace, userprofile)
                 {
                     self.install_skills(
                         group.iter().map(|s| (s.derive_name(), s.source.as_str())),
@@ -1128,7 +1131,7 @@ impl<'a> TemplateEngine<'a>
                 if lang_skills.is_empty() == false
                 {
                     self.install_non_agent_skills(
-                        &lang_skills, &non_agent_skill_dirs, options.agent, agent_catalog, &workspace, &userprofile, temp_path, lang, AGENT_ALL, local_cache_only,
+                        &lang_skills, &non_agent_skill_dirs, options.agent, agent_catalog, workspace, userprofile, temp_path, lang, AGENT_ALL, local_cache_only,
                         &mut files_to_copy
                     )?;
                 }
@@ -1141,8 +1144,8 @@ impl<'a> TemplateEngine<'a>
                     &non_agent_skill_dirs,
                     options.agent,
                     agent_catalog,
-                    &workspace,
-                    &userprofile,
+                    workspace,
+                    userprofile,
                     temp_path,
                     options.lang.unwrap_or(LANG_NONE),
                     options.agent.unwrap_or(AGENT_ALL),
@@ -1161,7 +1164,7 @@ impl<'a> TemplateEngine<'a>
                 tracker.get_installed_languages().is_empty() == false
             {
                 self.hydrate_language_skills_for_native_agent(
-                    agent_name, native_dir, config, agent_catalog, &workspace, &userprofile, tracker, temp_path, &mut files_to_copy
+                    agent_name, native_dir, config, agent_catalog, workspace, userprofile, tracker, temp_path, &mut files_to_copy
                 )?;
             }
         }
@@ -1460,8 +1463,8 @@ impl<'a> TemplateEngine<'a>
         let resolved = self.resolve_all_files_with(options, catalogs)?;
         let ctx = &resolved.context;
 
-        let workspace = std::env::current_dir()?;
-        let mut file_tracker = FileTracker::new(&workspace)?;
+        let workspace = &self.workspace;
+        let mut file_tracker = FileTracker::new(workspace)?;
 
         let skip_agents_md = ctx.target.exists() && is_file_customized(&ctx.target)?;
         let preflight = self.preflight_installation(ctx, skip_agents_md, options, &resolved.files, &resolved.directories, &file_tracker)?;

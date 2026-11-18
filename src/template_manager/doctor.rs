@@ -60,12 +60,12 @@ impl TemplateManager
     /// Returns an error if the current directory or FileTracker cannot be read
     pub fn doctor(&self, fix: bool, dry_run: bool, verbose: bool, smart: bool) -> Result<()>
     {
-        let workspace = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&workspace, fix == true && dry_run == false);
-        let mut tracker = FileTracker::new(&workspace)?;
+        let workspace = &self.workspace;
+        let _ = self.try_migrate_tracker(workspace, fix == true && dry_run == false);
+        let mut tracker = FileTracker::new(workspace)?;
 
-        let mut issues = Self::collect_issues(&tracker, &workspace, verbose)?;
-        issues.extend(self.collect_orphans(&tracker, &workspace).into_iter().map(|(path, origin)| DoctorIssue { kind: IssueKind::OrphanedFile(origin), path }));
+        let mut issues = Self::collect_issues(&tracker, workspace, verbose)?;
+        issues.extend(self.collect_orphans(&tracker, workspace).into_iter().map(|(path, origin)| DoctorIssue { kind: IssueKind::OrphanedFile(origin), path }));
 
         if issues.is_empty() == true
         {
@@ -79,7 +79,7 @@ impl TemplateManager
 
             for issue in &issues
             {
-                let rel = issue.path.strip_prefix(&workspace).unwrap_or(&issue.path);
+                let rel = issue.path.strip_prefix(workspace).unwrap_or(&issue.path);
                 match &issue.kind
                 {
                     | IssueKind::MissingFile =>
@@ -206,7 +206,7 @@ impl TemplateManager
                         continue;
                     }
 
-                    let rel = issue.path.strip_prefix(&workspace).unwrap_or(&issue.path);
+                    let rel = issue.path.strip_prefix(workspace).unwrap_or(&issue.path);
                     if dry_run == true
                     {
                         println!("  {} Would prune stale tracker entry: {}", "→".blue(), rel.display().to_string().yellow());
@@ -232,7 +232,7 @@ impl TemplateManager
                         continue;
                     }
 
-                    let rel = issue.path.strip_prefix(&workspace).unwrap_or(&issue.path);
+                    let rel = issue.path.strip_prefix(workspace).unwrap_or(&issue.path);
                     if dry_run == true
                     {
                         println!("  {} Would strip template marker from: {}", "→".blue(), rel.display().to_string().yellow());

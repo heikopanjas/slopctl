@@ -69,7 +69,7 @@ impl TemplateManager
     /// Returns an error if the effective catalog cannot be loaded.
     pub fn list_agents(&self) -> Result<()>
     {
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &std::env::current_dir()?)?;
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &self.workspace)?;
         let catalog = &catalogs.agents;
         let source = self.config_dir.join(AGENT_DEFAULTS_FILE).display().to_string();
 

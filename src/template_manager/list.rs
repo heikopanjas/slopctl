@@ -112,8 +112,8 @@ impl TemplateManager
     /// Show workspace state (default mode)
     fn list_workspace(&self, verbose: bool) -> Result<()>
     {
-        let current_dir = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&current_dir, false);
+        let current_dir = &self.workspace;
+        let _ = self.try_migrate_tracker(current_dir, false);
 
         println!("{}", "slopctl status".bold());
         println!();
@@ -124,7 +124,7 @@ impl TemplateManager
         {
             println!("  {} Installed at: {}", "✓".green(), self.config_dir.display().to_string().yellow());
 
-            if let Ok(catalogs) = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &current_dir)
+            if let Ok(catalogs) = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), current_dir)
             {
                 let config = &catalogs.templates;
                 println!("  {} Template version: {}", "→".blue(), config.version.to_string().green());
@@ -172,11 +172,11 @@ impl TemplateManager
             println!("  {} AGENTS.md: {}", "○".yellow(), "not found".yellow());
         }
 
-        let file_tracker = FileTracker::new(&current_dir)?;
+        let file_tracker = FileTracker::new(current_dir)?;
 
         // Detect installed agents via AgentDefaults markers. Some agents install
         // only marker directories and skills, so BoM file checks are insufficient.
-        let installed_agents = self.installed_agent_names(&current_dir)?;
+        let installed_agents = self.installed_agent_names(current_dir)?;
 
         if installed_agents.is_empty() == false
         {
@@ -198,7 +198,7 @@ impl TemplateManager
             println!("  {} No languages installed", "○".yellow());
         }
 
-        let skill_names = Self::tracked_skill_names(&file_tracker, &current_dir);
+        let skill_names = Self::tracked_skill_names(&file_tracker, current_dir);
 
         if skill_names.is_empty() == false
         {
@@ -215,12 +215,12 @@ impl TemplateManager
 
         if verbose == true
         {
-            let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &current_dir).ok();
-            let managed_files = Self::collect_managed_files(&current_dir, catalogs.as_ref().map(|c| &c.templates), &file_tracker, &agents_md_path);
+            let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), current_dir).ok();
+            let managed_files = Self::collect_managed_files(current_dir, catalogs.as_ref().map(|c| &c.templates), &file_tracker, &agents_md_path);
 
             println!();
 
-            let canonical_dir = fs::canonicalize(&current_dir).unwrap_or_else(|_| current_dir.clone());
+            let canonical_dir = fs::canonicalize(current_dir).unwrap_or_else(|_| current_dir.clone());
 
             if managed_files.is_empty() == false
             {
@@ -265,7 +265,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &std::env::current_dir()?)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace)?;
         let config = &catalogs.templates;
         let layered = catalogs.systems.systems.len() > 1;
 
@@ -284,7 +284,7 @@ impl TemplateManager
         {
             let mut agents: Vec<&String> = config.agents.keys().collect();
             agents.sort();
-            let installed_agents: BTreeSet<String> = self.installed_agent_names(&std::env::current_dir()?)?.into_iter().collect();
+            let installed_agents: BTreeSet<String> = self.installed_agent_names(&self.workspace)?.into_iter().collect();
 
             for agent_name in agents
             {
@@ -376,10 +376,8 @@ impl TemplateManager
         }
 
         // Show installed skills not in the current template config.
-        let current_dir = std::env::current_dir().ok();
-        if let Some(ref cwd) = current_dir
         {
-            let file_tracker = FileTracker::new(cwd)?;
+            let file_tracker = FileTracker::new(&self.workspace)?;
             let skill_entries = file_tracker.get_entries_by_category("skill");
 
             let mut external_names: BTreeSet<String> = BTreeSet::new();

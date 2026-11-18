@@ -52,10 +52,8 @@ fn test_parse_smart_issues_unknown_kind_skipped() -> anyhow::Result<()>
 #[test]
 fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
 {
-    let _cwd = crate::test_support::cwd_test_guard();
     let workspace = tempfile::TempDir::new()?;
     let config_dir = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     std::fs::write(workspace.path().join("AGENTS.md"), "# Project\n## Rules\nDo X.\nNever do X.\n")?;
     std::fs::write(
@@ -89,7 +87,7 @@ fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
     crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
     let _reply = crate::test_support::mock_ollama_reply(&mut server, r#"[{"kind":"contradiction","description":"Do X conflicts with Never do X"}]"#, "stop");
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let issues = manager.smart_doctor()?;
 
     assert_eq!(issues.len(), 1);
@@ -101,10 +99,8 @@ fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
 #[test]
 fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
 {
-    let _cwd = crate::test_support::cwd_test_guard();
     let workspace = tempfile::TempDir::new()?;
     let config_dir = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     std::fs::write(workspace.path().join("AGENTS.md"), "# Clean file\n")?;
     std::fs::write(
@@ -137,7 +133,7 @@ fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
     crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
     let _reply = crate::test_support::mock_ollama_reply(&mut server, "[]", "stop");
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
     let issues = manager.smart_doctor()?;
 
     assert!(issues.is_empty() == true, "clean file must produce no issues");

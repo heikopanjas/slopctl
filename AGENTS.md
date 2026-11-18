@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-18 (v23.4.0)
+**Last updated:** 2026-11-18 (v23.4.1)
 
 <!-- {mission} -->
 
@@ -167,7 +167,8 @@ Tests never live in a production source file. Each module's tests are a child mo
 - Integration tests: cross-command scenarios live in `src/template_manager/tests/integration.rs`; the only top-level `tests/` file allowed is a small end-to-end smoke test that runs the compiled binary, because `main()` only executes there
 - Test-only conveniences never live in production code: if only tests call a function, it moves to `src/test_support.rs` (e.g. the `RecordInstallation` extension trait for `FileTracker`) or is deleted with its tests
 - Shared helpers for process-global state live in `src/test_support.rs` (`#[cfg(test)] mod test_support;` in `lib.rs`); never put test-only items (`#[cfg(test)]` functions, statics, or `#[cfg(test)]`/`#[cfg(not(test))]` switches) into production files
-- Test serialization: Tests that call `std::env::set_current_dir` start with `crate::test_support::cwd_test_guard()`, which holds `CWD_LOCK` and restores the cwd
+- The process working directory and home directory are read in exactly one place, `TemplateManager::new`, and stored as `TemplateManager.workspace` and `.home`; every command, `TemplateEngine` (built with `TemplateEngine::new(&manager)`), and `app.rs` use those fields. Never call `std::env::current_dir` or `dirs::home_dir` anywhere else
+- Tests never change the process working directory: they build the manager with `test_support::manager_in(config_dir, workspace)` (or `manager(config_dir)`, whose workspace is `<config_dir>/workspace`), and the fixtures (`IntegrationFixture`, `LayeredFixture`) own a temp workspace exposed by `workspace()`. The test home directory is a shared empty temp directory. Only the tests of `TemplateManager::new` itself touch the real cwd, under `crate::test_support::cwd_test_guard()`
 - Env var serialization: every test that sets, removes, or reads an environment variable another test changes (e.g. `XDG_CONFIG_HOME`, `*_API_KEY`) must hold `crate::test_support::ENV_LOCK`, taken with `.lock().unwrap_or_else(|e| e.into_inner())`; never declare a module-local env lock, since two locks do not exclude each other. This includes read-only tests: reading the same variable twice without the lock races with any concurrent writer
 - CI runs `cargo test --verbose` on Linux, macOS, and Windows (nightly toolchain)
 - Coverage target: strict 100% of production code on all four metrics (functions, lines, regions, branches). Coverage suppressions (`#[coverage(off)]`, excluded lines or files other than test files) are never used; make code testable instead (inject dependencies; use mocks, stubs, and spies; test network code against a local mock HTTP server). Measure with `cargo llvm-cov --branch --summary-only --ignore-filename-regex '(/tests\.rs|/tests/|/test_support\.rs)$'` (the filter excludes test files only). A CI gate is a roadmap item; for now this is a local check. Branchy code must not be generic over closures: every closure type creates its own monomorphized copy whose branches are counted separately, so take callbacks as `&mut dyn FnMut(..)` (as `LlmClient::chat_stream` does)

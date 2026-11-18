@@ -60,11 +60,7 @@ fn test_build_merge_messages()
 #[test]
 fn test_resolve_provider_no_env_no_config_returns_error()
 {
-    let _cwd = crate::test_support::cwd_test_guard();
     let _env = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-    let temp = tempfile::tempdir().unwrap();
-    std::env::set_current_dir(&temp).unwrap();
 
     let saved_a = std::env::var("ANTHROPIC_API_KEY").ok();
     let saved_o = std::env::var("OPENAI_API_KEY").ok();
@@ -76,9 +72,8 @@ fn test_resolve_provider_no_env_no_config_returns_error()
     let config_temp = tempfile::tempdir().unwrap();
 
     let result = TemplateManager {
-        config_dir: config_temp.path().join("cache"),
         global_dir: Some(config_temp.path().to_path_buf()),
-        github:     crate::test_support::offline_github()
+        ..crate::test_support::manager_in(config_temp.path().join("cache"), config_temp.path())
     }
     .resolve_provider_and_model(&test_model_catalog());
     assert!(result.is_err() == true);
@@ -101,11 +96,7 @@ fn test_resolve_provider_no_env_no_config_returns_error()
 #[test]
 fn test_resolve_provider_detects_openai_from_env()
 {
-    let _cwd = crate::test_support::cwd_test_guard();
     let _env = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-    let temp = tempfile::tempdir().unwrap();
-    std::env::set_current_dir(&temp).unwrap();
 
     let saved_a = std::env::var("ANTHROPIC_API_KEY").ok();
     let saved_o = std::env::var("OPENAI_API_KEY").ok();
@@ -117,9 +108,8 @@ fn test_resolve_provider_detects_openai_from_env()
     let config_temp = tempfile::tempdir().unwrap();
 
     let result = TemplateManager {
-        config_dir: config_temp.path().join("cache"),
         global_dir: Some(config_temp.path().to_path_buf()),
-        github:     crate::test_support::offline_github()
+        ..crate::test_support::manager_in(config_temp.path().join("cache"), config_temp.path())
     }
     .resolve_provider_and_model(&test_model_catalog());
     assert!(result.is_ok() == true);

@@ -231,10 +231,13 @@ fn test_config_load_global_missing_file() -> anyhow::Result<()>
 fn test_config_global_path_follows_xdg() -> anyhow::Result<()>
 {
     let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = PathBuf::from("/home/user");
     unsafe { env::set_var("XDG_CONFIG_HOME", "/tmp/test-xdg") };
-    let path = Config::global_path_in(&Config::get_global_dir()?);
+    let with_xdg = Config::global_path_in(&Config::get_global_dir(&home));
     unsafe { env::remove_var("XDG_CONFIG_HOME") };
-    assert_eq!(path, PathBuf::from("/tmp/test-xdg/slopctl/config.yml"));
+    let without_xdg = Config::get_global_dir(&home);
+    assert_eq!(with_xdg, PathBuf::from("/tmp/test-xdg/slopctl/config.yml"));
+    assert_eq!(without_xdg, PathBuf::from("/home/user/.config/slopctl"), "without XDG_CONFIG_HOME the home directory is used");
     Ok(())
 }
 
@@ -424,7 +427,7 @@ fn test_config_unset_merge_model() -> anyhow::Result<()>
 fn test_get_global_dir_is_parent_of_global_path() -> Result<()>
 {
     let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let global_dir = Config::get_global_dir()?;
+    let global_dir = Config::get_global_dir(&PathBuf::from("/home/user"));
     assert_eq!(Config::global_path_in(&global_dir).parent(), Some(global_dir.as_path()));
     Ok(())
 }

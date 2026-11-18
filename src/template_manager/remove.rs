@@ -127,9 +127,9 @@ impl TemplateManager
     /// Returns an error if file deletion fails or the current directory cannot be determined
     pub fn remove(&self, agent: Option<&str>, lang: Option<&str>, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
-        let current_dir = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&current_dir, dry_run == false);
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &current_dir)?;
+        let current_dir = &self.workspace;
+        let _ = self.try_migrate_tracker(current_dir, dry_run == false);
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
         // A catalog mismatch must not block removal: tracker records still identify the agent's files.
         if let Some(agent_name) = agent &&
             let Err(mismatch) = catalogs.require_agent_consistent(agent_name)
@@ -150,13 +150,13 @@ impl TemplateManager
         // agent/template entry was removed after installation.
         if has_agent_target == true || remove_all == true
         {
-            let file_tracker = FileTracker::new(&current_dir)?;
+            let file_tracker = FileTracker::new(current_dir)?;
             let agent_catalog = &catalogs.agents;
             let bom = Some(BillOfMaterials::from_template_config(&catalogs.templates));
 
             if let Some(agent_name) = agent
             {
-                agent_dirs = Self::agent_workspace_dirs(agent_catalog, agent_name, &current_dir);
+                agent_dirs = self.agent_workspace_dirs(agent_catalog, agent_name);
 
                 let found_in_bom = if let Some(ref bom) = bom &&
                     bom.has_agent(agent_name) == true
@@ -201,11 +201,11 @@ impl TemplateManager
                 // (catches untracked/manually placed skills that FileTracker misses).
                 // Skip userprofile-based dirs because those are user-global and may
                 // contain agent-internal files or other workspaces' skills.
-                let userprofile = dirs::home_dir().unwrap_or_default();
+                let userprofile = &self.home;
                 if let Some(raw_skill_dir) = agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent_name) &&
                     raw_skill_dir.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true
                 {
-                    let skill_dir = resolve_placeholder_path(raw_skill_dir, &current_dir, &userprofile);
+                    let skill_dir = resolve_placeholder_path(raw_skill_dir, current_dir, userprofile);
                     if skill_dir.exists() == true &&
                         let Ok(entries) = fs::read_dir(&skill_dir)
                     {
@@ -251,12 +251,12 @@ impl TemplateManager
                 // and print an informational note so the user knows why it was skipped.
                 if agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true
                 {
-                    let other_cross_client: Vec<String> = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, &current_dir)
+                    let other_cross_client: Vec<String> = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, current_dir)
                         .into_iter()
                         .filter(|other| *other != agent_name && agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, other) == true)
                         .collect();
 
-                    let cross_client_dir = resolve_placeholder_path(agent_defaults::CROSS_CLIENT_SKILL_DIR, &current_dir, &userprofile);
+                    let cross_client_dir = resolve_placeholder_path(agent_defaults::CROSS_CLIENT_SKILL_DIR, current_dir, userprofile);
 
                     if other_cross_client.is_empty() == true
                     {
@@ -296,7 +296,7 @@ impl TemplateManager
                 }
 
                 description_parts.push(format!("agent '{}'", agent_name.yellow()));
-                dirs_to_cleanup.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, &current_dir));
+                dirs_to_cleanup.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, current_dir));
             }
             else
             {
@@ -328,8 +328,8 @@ impl TemplateManager
                 // Scan workspace-scoped agent skill directories on filesystem to catch
                 // untracked/manually placed skills. Userprofile-based dirs are excluded;
                 // those are covered by the FileTracker sweep below.
-                let userprofile = dirs::home_dir().unwrap_or_default();
-                let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(agent_catalog, &current_dir, &userprofile);
+                let userprofile = &self.home;
+                let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(agent_catalog, current_dir, userprofile);
                 for dir in &skill_search_dirs
                 {
                     if dir.exists() == true &&
@@ -372,7 +372,7 @@ impl TemplateManager
                 description_parts.push("all agents and skills".to_string());
                 for name in agent_defaults::list_agent_names_from_catalog(agent_catalog)
                 {
-                    dirs_to_cleanup.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, name, &current_dir));
+                    dirs_to_cleanup.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, name, current_dir));
                 }
             }
         }
@@ -403,8 +403,8 @@ impl TemplateManager
                 }
                 if let Ok(lang_skills) = bom::resolve_language_skills(lang_name, config)
                 {
-                    let userprofile = dirs::home_dir().unwrap_or_default();
-                    let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, &current_dir, &userprofile);
+                    let userprofile = &self.home;
+                    let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, userprofile);
                     for skill in lang_skills
                     {
                         for search_dir in &skill_search_dirs
@@ -438,7 +438,7 @@ impl TemplateManager
                 println!("{} Language '{}' not in templates.yml, using installation records", "→".blue(), lang_name.yellow());
             }
 
-            let file_tracker = FileTracker::new(&current_dir)?;
+            let file_tracker = FileTracker::new(current_dir)?;
             let all_entries = file_tracker.get_entries();
             for (rel_path, meta) in all_entries
             {
@@ -463,7 +463,7 @@ impl TemplateManager
         // Preserve user-owned changelog files regardless of how they were collected:
         // their log history is not stale template state.
         let (changelog_kept, deletable) = split_changelog_preserved(files_to_remove);
-        let mut file_tracker = FileTracker::new(&current_dir)?;
+        let mut file_tracker = FileTracker::new(current_dir)?;
         let (deletable, kept) = split_user_owned(deletable, &file_tracker, force)?;
         files_to_remove = deletable;
 
@@ -621,8 +621,8 @@ impl TemplateManager
     /// Returns an error if the tracker cannot be read or written
     pub fn remove_source(&self, source: &str, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
-        let current_dir = std::env::current_dir()?;
-        let mut file_tracker = FileTracker::new(&current_dir)?;
+        let current_dir = &self.workspace;
+        let mut file_tracker = FileTracker::new(current_dir)?;
         let tracked: Vec<PathBuf> = file_tracker
             .get_entries()
             .into_iter()
@@ -726,10 +726,10 @@ impl TemplateManager
     /// Returns an error if file deletion fails or the current directory cannot be determined
     pub fn remove_purge(&self, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
-        let current_dir = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&current_dir, dry_run == false);
+        let current_dir = &self.workspace;
+        let _ = self.try_migrate_tracker(current_dir, dry_run == false);
 
-        let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } = self.collect_purge_targets(&current_dir, force)?;
+        let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } = self.collect_purge_targets(current_dir, force)?;
 
         if files_to_purge.is_empty() == true && agents_md_skipped == false && changelog_skipped.is_empty() == true && kept.is_empty() == true
         {
@@ -767,7 +767,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        let mut file_tracker = FileTracker::new(&current_dir)?;
+        let mut file_tracker = FileTracker::new(current_dir)?;
 
         let mut purged_count = 0;
         for file in &files_to_purge
@@ -786,10 +786,10 @@ impl TemplateManager
 
         file_tracker.save()?;
 
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &current_dir)?;
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
         for name in agent_defaults::list_agent_names_from_catalog(&catalogs.agents)
         {
-            for dir in agent_defaults::get_workspace_marker_dirs_from_catalog(&catalogs.agents, name, &current_dir)
+            for dir in agent_defaults::get_workspace_marker_dirs_from_catalog(&catalogs.agents, name, current_dir)
             {
                 if dir.exists() == true && fs::remove_dir(&dir).is_ok() == true
                 {
@@ -875,8 +875,8 @@ impl TemplateManager
 
         // Scan workspace-scoped agent skill directories on disk to catch untracked/manually
         // placed skills. Userprofile-based dirs are excluded.
-        let userprofile = dirs::home_dir().unwrap_or_default();
-        let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, &userprofile);
+        let userprofile = &self.home;
+        let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, userprofile);
         for dir in &skill_search_dirs
         {
             if dir.exists() == true &&
@@ -941,16 +941,15 @@ impl TemplateManager
     /// Returns the agent's marker directories plus its workspace-scoped skill and
     /// prompt directories from the catalog. Agents absent from the catalog yield an
     /// empty list; their files are removed via owner-based selection instead.
-    fn agent_workspace_dirs(catalog: &agent_defaults::AgentCatalog, agent_name: &str, workspace: &Path) -> Vec<PathBuf>
+    fn agent_workspace_dirs(&self, catalog: &agent_defaults::AgentCatalog, agent_name: &str) -> Vec<PathBuf>
     {
-        let userprofile = dirs::home_dir().unwrap_or_default();
-        let mut dirs_list = agent_defaults::get_workspace_marker_dirs_from_catalog(catalog, agent_name, workspace);
+        let mut dirs_list = agent_defaults::get_workspace_marker_dirs_from_catalog(catalog, agent_name, &self.workspace);
         for raw in
             [agent_defaults::get_skill_dir_from_catalog(catalog, agent_name), agent_defaults::get_prompt_dir_from_catalog(catalog, agent_name)].into_iter().flatten()
         {
             if raw.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true
             {
-                let resolved = resolve_placeholder_path(raw, workspace, &userprofile);
+                let resolved = resolve_placeholder_path(raw, &self.workspace, &self.home);
                 if dirs_list.contains(&resolved) == false
                 {
                     dirs_list.push(resolved);

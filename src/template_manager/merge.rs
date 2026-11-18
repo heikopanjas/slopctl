@@ -110,7 +110,7 @@ impl TemplateManager
     /// Returns an error if provider resolution fails, LLM calls fail, or file I/O fails
     pub fn merge(&self, options: &MergeOptions, dry_run: bool, preview: bool, verbose: bool) -> Result<()>
     {
-        let engine = TemplateEngine::new(&self.config_dir, self.github.clone());
+        let engine = TemplateEngine::new(self);
 
         let update_options = UpdateOptions {
             lang:             options.lang,
@@ -122,19 +122,19 @@ impl TemplateManager
             local_cache_only: false
         };
 
-        let workspace = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&workspace, dry_run == false);
+        let workspace = &self.workspace;
+        let _ = self.try_migrate_tracker(workspace, dry_run == false);
 
         // Without --agent, union the resolved content across all detected agents so
         // every agent's instruction and prompt files participate in the merge.
-        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &workspace)?;
+        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
         let content_map = if options.agent.is_some() == true
         {
             engine.build_target_content_map(&update_options, &catalogs)?
         }
         else
         {
-            let effective_agents = super::partial_update::effective_agent_scope(None, &catalogs, &workspace)?;
+            let effective_agents = super::partial_update::effective_agent_scope(None, &catalogs, workspace)?;
             let mut map = HashMap::new();
             for agent_opt in &effective_agents
             {
@@ -146,8 +146,8 @@ impl TemplateManager
             }
             map
         };
-        let mut file_tracker = FileTracker::new(&workspace)?;
-        let classified = settle_current_merges(classify_files(&content_map, &workspace), &file_tracker)?;
+        let mut file_tracker = FileTracker::new(workspace)?;
+        let classified = settle_current_merges(classify_files(&content_map, workspace), &file_tracker)?;
         let skills = collect_skills(&content_map);
 
         let new_count = classified.iter().filter(|c| matches!(c, FileClass::New { .. })).count();
@@ -241,7 +241,7 @@ impl TemplateManager
 
                         if sidecar.exists() == true
                         {
-                            let rel_sidecar = sidecar.strip_prefix(&workspace).unwrap_or(&sidecar);
+                            let rel_sidecar = sidecar.strip_prefix(workspace).unwrap_or(&sidecar);
                             println!(
                                 "  {} {} {} {}",
                                 "!".yellow(),
@@ -263,7 +263,7 @@ impl TemplateManager
 
                     if partial.exists() == true
                     {
-                        let rel_partial = partial.strip_prefix(&workspace).unwrap_or(&partial);
+                        let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial);
                         println!(
                             "  {} {} {} {}",
                             "!".yellow(),
@@ -335,7 +335,7 @@ impl TemplateManager
 
                             if is_truncated == true
                             {
-                                let rel_partial = partial.strip_prefix(&workspace).unwrap_or(&partial);
+                                let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial);
                                 print!("\r\x1b[2K");
                                 println!(
                                     "  {} {} {} (truncated, partial saved: {})",
@@ -351,7 +351,7 @@ impl TemplateManager
                                 fs::write(&output_path, &final_content)?;
                                 let _ = fs::remove_file(&partial);
 
-                                let rel = output_path.strip_prefix(&workspace).unwrap_or(&output_path);
+                                let rel = output_path.strip_prefix(workspace).unwrap_or(&output_path);
                                 print!("\r\x1b[2K");
                                 if preview == true
                                 {
@@ -368,7 +368,7 @@ impl TemplateManager
                         }
                         | Err(e) =>
                         {
-                            let rel_partial = partial.strip_prefix(&workspace).unwrap_or(&partial);
+                            let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial);
                             print!("\r\x1b[2K");
                             println!("  {} {} failed: {} (partial saved: {})", "!".red(), display.yellow(), e, rel_partial.display().to_string().dimmed());
                         }
@@ -432,7 +432,7 @@ impl TemplateManager
     /// Model: config `merge.model` > None (provider default used later).
     pub(super) fn resolve_provider_and_model(&self, catalog: &ModelCatalog) -> Result<(String, Option<String>)>
     {
-        let config = std::env::current_dir().ok().and_then(|cwd| EffectiveConfig::load(self.global_dir.as_deref(), &cwd).ok());
+        let config = EffectiveConfig::load(self.global_dir.as_deref(), &self.workspace).ok();
 
         let provider = if let Some(ref c) = config &&
             let Some(p) = c.get("merge.provider")
