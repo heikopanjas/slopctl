@@ -709,7 +709,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                     {
                         println!("{} Fallback source configured: {}", "→".blue(), fallback_url.yellow());
                     }
-                    println!("{} Templates would be downloaded to: {}", "→".blue(), manager.get_config_dir().display().to_string().yellow());
+                    println!("{} Templates would be downloaded to: {}", "→".blue(), manager.config_dir.display().to_string().yellow());
                     if let Err(e) = bootstrap_agent_defaults_if_missing(manager, true)
                     {
                         Err(e)
@@ -801,11 +801,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                     {
                         println!("{} Fallback source configured: {}", "→".blue(), fallback_url.yellow());
                     }
-                    println!(
-                        "{} Agent defaults would be downloaded to: {}",
-                        "→".blue(),
-                        manager.get_config_dir().join(AGENT_DEFAULTS_FILE).display().to_string().yellow()
-                    );
+                    println!("{} Agent defaults would be downloaded to: {}", "→".blue(), manager.config_dir.join(AGENT_DEFAULTS_FILE).display().to_string().yellow());
                     println!("\n{} Dry run complete. No files were modified.", "✓".green());
                     Ok(())
                 }
@@ -940,11 +936,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                     {
                         println!("{} Fallback source configured: {}", "→".blue(), fallback_url.yellow());
                     }
-                    println!(
-                        "{} Model defaults would be downloaded to: {}",
-                        "→".blue(),
-                        manager.get_config_dir().join(MODEL_DEFAULTS_FILE).display().to_string().yellow()
-                    );
+                    println!("{} Model defaults would be downloaded to: {}", "→".blue(), manager.config_dir.join(MODEL_DEFAULTS_FILE).display().to_string().yellow());
                     println!("\n{} Dry run complete. No files were modified.", "✓".green());
                     Ok(())
                 }

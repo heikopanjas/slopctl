@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-19 (v23.4.3)
+**Last updated:** 2026-11-19 (v23.4.4)
 
 <!-- {mission} -->
 
@@ -134,7 +134,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - Ids (`[a-z0-9_-]+`) are declared by the system author in `templates.yml` (`id:`), required for layers and checked against the configured id at fetch time; a baseline without one is `baseline`. Ids are for provenance, not namespacing: skill install slots are fixed by the agentskills.io name, so clashes are settled by precedence
 - `template_layer::apply_layers`, called from `load_effective_catalogs` between the baseline load and overlays, is the only merge path. Rules, later wins: `main` replaced; `$instructions` fragments keyed by source path relative to their system; other files by target; keyed sections merged field by field; shared-list skills (top-level, languages, shared) settled globally by name so a name has one source; agent skill lists per agent; layer `agent-defaults.yml` entries by name. Every replacement is recorded in `TemplateSystems.overrides`
 - Layer sources are rebased to absolute paths inside `layers/<id>/` (sibling of the baseline cache, `template_layer::layer_cache_dir`) with `utils::rebase_source`, shared with overlays. Layer file sources must be relative; URL skills are rebased to their cached copies via the manifest's `url_skills` (one definition per discovered skill)
-- `fetch_catalog(&CatalogSource, dest)` fetches every system: git URLs (`git::is_git_url`) via the user's `git`, other `http(s)` URLs as GitHub tree URLs, everything else as a local folder. URL skills are cached for every source kind, and each fetch writes `.slopctl-source.yml` (`SourceManifest`: uri, ref, path, commit, fetched, url_skills). The strict loader refuses an unfetched layer or one whose manifest no longer matches its config; the lenient loader warns and skips
+- `fetch_catalog(&CatalogSource, dest)` fetches every system: git URLs (`git::is_git_url`) via the user's `git`, other `http(s)` URLs as GitHub tree URLs (one repository tarball, whose catalog directory is then copied like a local folder), everything else as a local folder. URL skills are cached for every source kind, and each fetch writes `.slopctl-source.yml` (`SourceManifest`: uri, ref, path, commit, fetched, url_skills). The strict loader refuses an unfetched layer or one whose manifest no longer matches its config; the lenient loader warns and skips
 - Provenance: `ResolvedFile.origin` comes from `EffectiveCatalogs::origin_of` (cache-path prefix; overlay files have none) and is stored as `FileMetadata.origin` via `FileTracker::set_origin` at every install site. AGENTS.md has no origin. `update` reports origin switches, `doctor` names orphans from systems not configured here, `remove --source <id>` removes a system's files
 - Private layers belong in the global config; workspace config is committed, so workspace layers must be reachable by the whole team
 - Layer test fixtures use the ids `fake-layer` and `bogus-layer`; integration tests keep the baseline at `<root>/templates` so layer caches stay per test

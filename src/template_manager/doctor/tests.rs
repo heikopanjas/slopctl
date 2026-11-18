@@ -122,3 +122,163 @@ fn test_modified_changelog_marker_file_not_flagged()
     let issues = TemplateManager::collect_issues(&tracker2, &workspace, false).unwrap();
     assert!(issues.is_empty() == true, "modified changelog-marker file must not be flagged as an issue");
 }
+
+/// Tracks `relative` in `workspace` with the given content (`None` leaves it missing) and category
+fn track(tracker: &mut FileTracker, workspace: &Path, relative: &str, content: Option<&str>, category: &str) -> PathBuf
+{
+    let path = workspace.join(relative);
+    if let Some(content) = content
+    {
+        fs::create_dir_all(path.with_file_name("")).unwrap();
+        fs::write(&path, content).unwrap();
+    }
+    let sha = content.map(|content| FileTracker::calculate_sha256_bytes(content.as_bytes())).unwrap_or_default();
+    tracker.record_installation(&path, sha, 5, LANG_NONE.into(), AGENT_ALL.into(), category.into());
+    path
+}
+
+/// A workspace with one file in every state doctor distinguishes
+fn workspace_with_every_state(manager: &TemplateManager) -> anyhow::Result<()>
+{
+    let workspace = &manager.workspace;
+    let mut tracker = FileTracker::new(workspace)?;
+    track(&mut tracker, workspace, "MISSING.md", None, "language");
+    track(&mut tracker, workspace, "GONE.md", None, "language");
+    track(&mut tracker, workspace, "AGENTS.md", Some(&format!("# Project\n{}\n", template_engine::TEMPLATE_MARKER)), "main");
+    track(&mut tracker, workspace, "CLAUDE.md", Some("# Claude\n"), "main");
+    fs::write(workspace.join("CLAUDE.md"), "# Claude, edited\n")?;
+    track(&mut tracker, workspace, ".rpp.toml", Some("max_width = 120\n"), "language");
+    fs::write(workspace.join(".rpp.toml"), "max_width = 99\n")?;
+    track(&mut tracker, workspace, "clean.md", Some("# Clean\n"), "language");
+    let merged = workspace.join("merged.md");
+    fs::write(&merged, "# Merged\n")?;
+    tracker.record_installation_with_template(&merged, FileTracker::calculate_sha256_bytes(b"# Merged\n"), "template-sha".into(), 5, &[], &[], "language".into());
+    tracker.save()?;
+    Ok(())
+}
+
+#[test]
+fn test_doctor_reports_previews_and_fixes_every_issue_kind() -> anyhow::Result<()>
+{
+    let dir = make_temp_dir();
+    let manager = crate::test_support::manager(dir.path().to_path_buf());
+    workspace_with_every_state(&manager)?;
+    let workspace = &manager.workspace;
+    let missing = workspace.join("MISSING.md");
+
+    let issues = TemplateManager::collect_issues(&FileTracker::new(workspace)?, workspace, true)?;
+    let mut kinds: Vec<String> = issues.iter().map(|issue| format!("{:?}", issue.kind)).collect();
+    kinds.sort();
+    assert_eq!(kinds, ["MissingFile", "MissingFile", "ModifiedFile", "UnmergedTemplate"]);
+
+    manager.doctor(false, false, true, false)?;
+    manager.doctor(true, true, false, false)?;
+    assert!(FileTracker::new(workspace)?.get_metadata(&missing).is_some() == true, "a dry run prunes nothing");
+    assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains(template_engine::TEMPLATE_MARKER) == true);
+
+    manager.doctor(true, false, false, false)?;
+    assert!(FileTracker::new(workspace)?.get_metadata(&missing).is_none() == true);
+    assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains(template_engine::TEMPLATE_MARKER) == false);
+
+    manager.doctor(true, false, false, false)?;
+    assert_eq!(fs::read_to_string(workspace.join(".rpp.toml"))?, "max_width = 99\n", "modified files are never fixed");
+    Ok(())
+}
+
+#[test]
+fn test_doctor_reports_unreadable_trackers_and_files() -> anyhow::Result<()>
+{
+    let dir = make_temp_dir();
+    let manager = crate::test_support::manager(dir.path().to_path_buf());
+    let workspace = &manager.workspace;
+    let mut tracker = FileTracker::new(workspace)?;
+    let directory = track(&mut tracker, workspace, "dir.md", None, "language");
+    tracker.save()?;
+    fs::create_dir_all(&directory)?;
+    assert!(manager.doctor(false, false, false, false).is_err() == true, "a directory cannot be hashed");
+
+    fs::remove_dir(&directory)?;
+    let mut tracker = FileTracker::new(workspace)?;
+    tracker.remove_entry(&directory);
+    let binary = workspace.join("AGENTS.md");
+    fs::write(&binary, [0xff, 0xfe])?;
+    tracker.record_installation(&binary, FileTracker::calculate_sha256(&binary)?, 5, LANG_NONE.into(), AGENT_ALL.into(), "main".into());
+    tracker.save()?;
+    assert!(manager.doctor(false, false, false, false).is_err() == true, "a main file that is not text cannot be checked for the marker");
+
+    fs::remove_file(workspace.join(".slopctl/tracker.yml"))?;
+    crate::test_support::break_tracker(workspace);
+    assert!(manager.doctor(false, false, false, false).is_err() == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_doctor_fix_reports_files_it_cannot_rewrite() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = make_temp_dir();
+    let manager = crate::test_support::manager(dir.path().to_path_buf());
+    let mut tracker = FileTracker::new(&manager.workspace)?;
+    let agents = track(&mut tracker, &manager.workspace, "AGENTS.md", Some(&format!("# Project\n{}\n", template_engine::TEMPLATE_MARKER)), "main");
+    tracker.save()?;
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o444))?;
+
+    let result = manager.doctor(true, false, false, false);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o644))?;
+    assert!(result.is_err() == true, "a read-only AGENTS.md cannot be fixed");
+    Ok(())
+}
+
+#[test]
+fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow::Result<()>
+{
+    let config_dir = make_temp_dir();
+    crate::test_support::write_minimal_catalog(config_dir.path());
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let mut tracker = FileTracker::new(&manager.workspace)?;
+    let private = track(&mut tracker, &manager.workspace, "private.md", Some("# Private\n"), "language");
+    tracker.set_origin(&private, Some("private-layer"));
+    track(&mut tracker, &manager.workspace, "dropped.md", Some("# Dropped\n"), "language");
+    tracker.save()?;
+
+    let orphans = manager.collect_orphans(&FileTracker::new(&manager.workspace)?, &manager.workspace);
+    let origins: Vec<Option<&str>> = orphans.iter().map(|(_, origin)| origin.as_deref()).collect();
+    assert_eq!(origins, [None, Some("private-layer")]);
+    manager.doctor(false, false, false, false)?;
+
+    fs::write(config_dir.path().join("templates.yml"), "version: [broken")?;
+    assert!(manager.collect_orphans(&FileTracker::new(&manager.workspace)?, &manager.workspace).is_empty() == true, "a broken catalog skips the check");
+    Ok(())
+}
+
+#[test]
+fn test_doctor_smart_analysis_lists_issues_and_reports_failures() -> anyhow::Result<()>
+{
+    let config_dir = make_temp_dir();
+    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    fs::create_dir_all(&manager.workspace)?;
+    fs::write(manager.workspace.join("AGENTS.md"), "# Project\n")?;
+    fs::create_dir_all(manager.workspace.join(".slopctl"))?;
+    fs::write(manager.workspace.join(".slopctl/config.yml"), "merge:\n  provider: ollama\n")?;
+
+    manager.doctor(false, false, false, true)?;
+
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
+    let issues = r#"[{"kind":"contradiction","description":"A"},{"kind":"stale_reference","description":"B"},{"kind":"unclear_instruction","description":"C"}]"#;
+    let reply = crate::test_support::mock_ollama_reply(&mut server, issues, "stop");
+    manager.doctor(false, false, false, true)?;
+    reply.remove();
+    let _empty = crate::test_support::mock_ollama_reply(&mut server, "[]", "stop");
+    manager.doctor(false, false, false, true)?;
+    Ok(())
+}
+
+#[test]
+fn test_plural_picks_the_ending_by_count()
+{
+    assert_eq!(plural(1, "y", "ies"), "y");
+    assert_eq!(plural(2, "y", "ies"), "ies");
+}

@@ -73,7 +73,11 @@ impl SourceManifest
     {
         let path = dir.join(SOURCE_MANIFEST_FILE);
         require!(path.is_file() == true, Ok(None));
-        let manifest = serde_yaml::from_str(&fs::read_to_string(&path)?).map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
+        // A manifest that is a file but cannot be read is reported like an invalid one.
+        let manifest = fs::read_to_string(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|content| serde_yaml::from_str(&content).map_err(anyhow::Error::from))
+            .map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
         Ok(Some(manifest))
     }
 
@@ -84,7 +88,7 @@ impl SourceManifest
     /// Returns an error if the file cannot be written
     pub fn write(&self, dir: &Path) -> Result<()>
     {
-        fs::write(dir.join(SOURCE_MANIFEST_FILE), serde_yaml::to_string(self)?)?;
+        serde_yaml::to_string(self).map_err(std::io::Error::other).and_then(|yaml| fs::write(dir.join(SOURCE_MANIFEST_FILE), yaml))?;
         Ok(())
     }
 
@@ -329,13 +333,10 @@ fn record_contributors(contributors: &mut BTreeMap<String, Vec<String>>, config:
         .chain(config.shared.keys().map(|name| format!("shared.{}", name)))
         .chain(config.integration.keys().map(|name| format!("integration.{}", name)))
         .chain(config.agents.keys().map(|name| format!("agents.{}", name)));
+    // Each system records its keys once, and system ids are unique.
     for key in keys
     {
-        let ids = contributors.entry(key).or_default();
-        if ids.iter().any(|existing| existing == id) == false
-        {
-            ids.push(id.to_string());
-        }
+        contributors.entry(key).or_default().push(id.to_string());
     }
 }
 
@@ -386,14 +387,10 @@ impl Merger<'_>
 
     fn merge(&mut self, base: &mut TemplateConfig, layer: TemplateConfig)
     {
-        if let Some(main) = layer.main
+        // Layer sources point into the layer's own cache, so a replaced definition always differs.
+        if let Some(previous) = layer.main.and_then(|main| base.main.replace(main))
         {
-            if let Some(previous) = &base.main &&
-                previous.source != main.source
-            {
-                self.record("main template".to_string(), &previous.source.clone());
-            }
-            base.main = Some(main);
+            self.record("main template".to_string(), &previous.source);
         }
         self.merge_files(&mut base.preamble, layer.preamble, "preamble");
         self.merge_files(&mut base.principles, layer.principles, "principles");
@@ -415,8 +412,7 @@ impl Merger<'_>
         {
             for skill in list.iter_mut()
             {
-                if let Some(winner) = winners.get(skill.derive_name()) &&
-                    winner.source != skill.source
+                if let Some(winner) = winners.get(skill.derive_name())
                 {
                     let item = format!("skill '{}'", skill.derive_name());
                     let previous = std::mem::replace(skill, winner.clone());
@@ -588,14 +584,11 @@ impl Merger<'_>
             {
                 | Some(position) =>
                 {
-                    let item = format!("agent defaults '{}'", entry.name);
-                    if self.overrides.iter().any(|existing| existing.item == item && existing.winner == winner) == false
-                    {
-                        // Agent defaults carry no source path; the replaced entry is attributed to the
-                        // system that introduced it last, which is the closest earlier contributor.
-                        let shadowed = self.systems.iter().rev().nth(1).map(|system| system.id.clone()).unwrap_or_default();
-                        self.overrides.push(Override { item, winner: winner.clone(), shadowed });
-                    }
+                    // Agent defaults carry no source path; the replaced entry is attributed to the system
+                    // merged just before this layer. A layer names each agent once (validation rejects
+                    // duplicates), so the override is new.
+                    let shadowed = self.systems.iter().rev().nth(1).map(|system| system.id.clone()).unwrap_or_default();
+                    self.overrides.push(Override { item: format!("agent defaults '{}'", entry.name), winner: winner.clone(), shadowed });
                     base.agents[position] = entry;
                 }
                 | None => base.agents.push(entry)

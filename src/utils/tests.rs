@@ -30,10 +30,13 @@ fn test_copy_dir_all_skips_ds_store() -> anyhow::Result<()>
     fs::write(src.path().join(".DS_Store"), "junk")?;
     fs::write(src.path().join("sub/.DS_Store"), "junk")?;
     fs::write(src.path().join("sub/b.txt"), "b")?;
+    fs::create_dir_all(src.path().join(".git"))?;
+    fs::write(src.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
 
     let copied = copy_dir_all(src.path(), &dst.path().join("out"))?;
 
     assert_eq!(copied, 2, "junk files must not be counted");
+    assert!(dst.path().join("out/.git").exists() == false, "git metadata must not be copied");
     assert!(dst.path().join("out/.DS_Store").exists() == false, "top-level junk must not be copied");
     assert!(dst.path().join("out/sub/.DS_Store").exists() == false, "nested junk must not be copied");
     assert!(dst.path().join("out/sub/b.txt").exists() == true);

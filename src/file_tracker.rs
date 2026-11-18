@@ -177,7 +177,7 @@ const TRACKER_FILE: &str = "tracker.yml";
 const TRACKER_BACKUP_EXTENSION: &str = "bak";
 
 /// Legacy tracker filename used in the global template directory
-const LEGACY_TRACKER_FILE: &str = "installed_files.json";
+pub(crate) const LEGACY_TRACKER_FILE: &str = "installed_files.json";
 
 /// Tracks installed template files using SHA checksums
 ///

@@ -4,6 +4,32 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-19 00:18 (v23.4.4, coverage of download, cache and doctor code)
+
+- `download_manager`, `template_manager/mod`, `template_layer` and
+  `doctor` reach 100% on functions, lines, regions and branches
+- behavior change: a GitHub tree URL template source is fetched as one
+  repository tarball whose catalog directory is copied like a git or
+  local source, instead of one raw download per referenced file plus a
+  tarball for bundled skills; URL skills from the same repository reuse
+  that tarball, and its `templates.yml` is validated before the cache is
+  replaced
+- `copy_dir_all` skips `.git`, so a local source that is a git checkout
+  no longer copies its git metadata into the cache; `git::clone_shallow`
+  returns the checked-out commit
+- `fetch_catalog` copies the catalog once for all source kinds, creates
+  the cache directory right before the swap, and swaps through
+  `swap_dirs`, whose rename is passed in so the rollback can be tested;
+  the layer id check uses the catalog the fetch already parsed
+- template layer merging dropped checks that could never fail: a layer's
+  sources always point into its own cache, and agent defaults reject
+  duplicate names
+- doctor prints one line per checked file from a single status table,
+  shares plural endings, and separates previewing from applying fixes;
+  `TemplateManager::get_config_dir` was removed in favor of the field
+- version bump: 23.4.3 to 23.4.4 (PATCH - tests, internal cleanup and a
+  leaner tree URL fetch)
+
 ### 2026-11-19 00:02 (v23.4.3, coverage of the medium files)
 
 - `config`, `github`, `template_manager/agents`, `template_manager/models`

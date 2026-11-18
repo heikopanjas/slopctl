@@ -213,3 +213,196 @@ fn test_apply_layers_merges_agent_defaults_by_name()
     assert!(templates.agents.contains_key("fake") == true);
     assert_eq!(agents.agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["fake"]);
 }
+
+/// Baseline with groups of every kind for the merge tests
+const RICH_BASELINE: &str = r#"version: 5
+languages:
+  Rust++:
+    includes: [rpp-shared]
+    files:
+      - source: rpp.toml
+        target: '$workspace/.rpp.toml'
+shared:
+  rpp-shared:
+    files:
+      - source: shared.md
+        target: '$workspace/SHARED.md'
+integration:
+  bogus-ci:
+    files:
+      - source: ci.yml
+        target: '$workspace/.ci.yml'
+agents:
+  bogus:
+    instructions:
+      - source: bogus.md
+        target: '$workspace/BOGUS.md'
+    skills:
+      - source: skills/init
+    directories:
+      - target: '$workspace/.bogus'
+"#;
+
+const RICH_LAYER: &str = r#"version: 5
+id: fake-layer
+main:
+  source: AGENTS.md
+  target: '$workspace/AGENTS.md'
+languages:
+  Rust++:
+    includes: [rpp-shared, fake-shared]
+shared:
+  rpp-shared:
+    files:
+      - source: shared.md
+        target: '$workspace/SHARED.md'
+    skills:
+      - source: skills/shared-review
+  fake-shared:
+    files:
+      - source: fake.md
+        target: '$workspace/FAKE.md'
+integration:
+  bogus-ci:
+    files:
+      - source: ci.yml
+        target: '$workspace/.ci.yml'
+      - source: ci.yml
+        target: '$workspace/.ci.yml'
+  fake-ci:
+    files:
+      - source: fake-ci.yml
+        target: '$workspace/.fake-ci.yml'
+agents:
+  bogus:
+    prompts:
+      - source: prompt.md
+        target: '$workspace/.bogus/prompts/prompt.md'
+    skills:
+      - source: skills/init
+      - source: skills/init
+      - source: skills/bogus-extra
+    directories:
+      - target: '$workspace/.bogus'
+      - target: '$workspace/.bogus/cache'
+"#;
+
+impl Fixture
+{
+    /// A fixture whose baseline `templates.yml` is `baseline`
+    fn with_baseline(baseline: &str) -> Self
+    {
+        let fixture = Self::new();
+        fs::write(fixture.config_dir.join("templates.yml"), baseline).unwrap();
+        fixture
+    }
+}
+
+#[test]
+fn test_apply_layers_merges_every_group_kind_and_records_overrides() -> anyhow::Result<()>
+{
+    let fixture = Fixture::with_baseline(RICH_BASELINE);
+    let spec = fixture.layer("fake-layer", RICH_LAYER);
+    let (templates, _, systems) = fixture.apply(&[spec], false)?;
+
+    assert!(templates.main.as_ref().is_some_and(|main| main.source.contains("fake-layer")) == true, "the layer adds a main template");
+    assert_eq!(templates.languages["Rust++"].includes, vec!["rpp-shared", "fake-shared"]);
+    assert_eq!(templates.shared["rpp-shared"].skills.len(), 1);
+    assert!(templates.shared.contains_key("fake-shared") == true);
+    assert_eq!(templates.integration["bogus-ci"].files.len(), 1, "one target keeps one mapping");
+    assert!(templates.integration.contains_key("fake-ci") == true);
+    let bogus = &templates.agents["bogus"];
+    assert_eq!(bogus.instructions.len(), 1);
+    assert_eq!(bogus.prompts.len(), 1);
+    assert_eq!(bogus.skills.iter().map(SkillDefinition::derive_name).collect::<Vec<_>>(), vec!["init", "bogus-extra"]);
+    assert_eq!(bogus.directories.len(), 2);
+
+    let items: Vec<&str> = systems.overrides.iter().map(|o| o.item.as_str()).collect();
+    assert!(items.contains(&"file '$workspace/SHARED.md' (shared.rpp-shared)") == true, "{:?}", items);
+    assert!(items.contains(&"file '$workspace/.ci.yml' (integration.bogus-ci)") == true, "{:?}", items);
+    assert!(items.contains(&"skill 'init' (agents.bogus)") == true, "{:?}", items);
+    assert_eq!(items.iter().filter(|item| item.contains(".ci.yml") == true).count(), 1, "a repeated mapping is no new override");
+    Ok(())
+}
+
+#[test]
+fn test_apply_layers_records_a_replaced_main_template_and_agent_defaults() -> anyhow::Result<()>
+{
+    let fixture = Fixture::new();
+    let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n");
+    let defaults = "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+                    $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
+    fs::write(layer_cache_dir(&fixture.config_dir, "fake-layer").join(AGENT_DEFAULTS_FILE), defaults)?;
+
+    let mut templates = load_template_config(&fixture.config_dir)?;
+    let mut agents = agent_defaults::parse_agent_catalog(&defaults.replace("true", "false"))?;
+    let systems = apply_layers(&mut templates, &mut agents, &fixture.config_dir, &[(spec, ConfigScope::Workspace)], false)?;
+
+    assert!(agents.agents[0].reads_cross_client_skills == true, "the layer's agent defaults win");
+    let overrides: Vec<(&str, &str)> = systems.overrides.iter().map(|o| (o.item.as_str(), o.shadowed.as_str())).collect();
+    assert!(overrides.contains(&("main template", BASELINE_ID)) == true, "{:?}", overrides);
+    assert!(overrides.contains(&("agent defaults 'bogus'", BASELINE_ID)) == true, "{:?}", overrides);
+    Ok(())
+}
+
+#[test]
+fn test_apply_layers_rejects_broken_layers() -> anyhow::Result<()>
+{
+    let fixture = Fixture::new();
+    let error = |spec: LayerSpec| fixture.apply(&[spec], false).err().map(|e| e.to_string()).unwrap_or_default();
+    let dir = layer_cache_dir(&fixture.config_dir, "fake-layer");
+
+    assert!(error(fixture.layer("fake-layer", "version: 5\nid: bogus-layer\n")).contains("declares id 'bogus-layer'") == true);
+    assert!(error(fixture.layer("fake-layer", "version: [broken")).contains("template layer 'fake-layer'") == true);
+    let conflicting = "version: 5\nid: fake-layer\nskills:\n  - source: skills/review\nlanguages:\n  Rust++:\n    skills:\n      - source: other/review\n";
+    assert!(error(fixture.layer("fake-layer", conflicting)).contains("conflicting skills") == true);
+    assert!(error(fixture.layer("fake-layer", "version: 5\nid: fake-layer\nskills:\n  - source: ../escape\n")).contains("inside its base") == true);
+    let url_main = "version: 5\nid: fake-layer\nmain:\n  source: 'https://github.com/bogus/x/tree/main/AGENTS.md'\n  target: '$workspace/AGENTS.md'\n";
+    assert!(error(fixture.layer("fake-layer", url_main)).contains("only supported for skills") == true);
+
+    let url = "https://github.com/bogus/skills";
+    let url_skill = fixture.layer("fake-layer", &format!("version: 5\nid: fake-layer\nskills:\n  - source: '{}'\n", url));
+    assert!(error(url_skill.clone()).contains("is not cached") == true);
+    let mut manifest = SourceManifest::read(&dir)?.ok_or_else(|| anyhow::anyhow!("no manifest"))?;
+    manifest.url_skills.insert(url.to_string(), vec!["../escape".to_string()]);
+    manifest.write(&dir)?;
+    assert!(error(url_skill).contains("inside its base") == true);
+
+    let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\n");
+    fs::write(dir.join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
+    assert!(error(spec.clone()).contains("template layer 'fake-layer'") == true);
+    fs::remove_file(dir.join(AGENT_DEFAULTS_FILE))?;
+    fs::write(dir.join(SOURCE_MANIFEST_FILE), "uri: [broken")?;
+    assert!(error(spec).contains("Invalid") == true);
+    Ok(())
+}
+
+#[test]
+fn test_apply_layers_rejects_duplicate_ids_and_an_invalid_baseline_id() -> anyhow::Result<()>
+{
+    let fixture = Fixture::new();
+    let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\n");
+    let duplicate = fixture.apply(&[spec.clone(), spec], false);
+    assert!(duplicate.is_err_and(|e| e.to_string().contains("used by more than one system")) == true);
+
+    let invalid = Fixture::with_baseline("version: 5\nid: Not Valid\n");
+    assert!(invalid.apply(&[], false).is_err_and(|e| e.to_string().contains("Invalid template system id")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_source_manifest_matches_only_the_same_source() -> anyhow::Result<()>
+{
+    let spec = LayerSpec { id: "fake-layer".into(), uri: "/src/fake".into(), git_ref: Some("main".into()), path: Some("catalog".into()) };
+    let manifest = SourceManifest { uri: spec.uri.clone(), git_ref: spec.git_ref.clone(), path: spec.path.clone(), ..Default::default() };
+    assert!(manifest.matches(&spec) == true);
+    assert!(SourceManifest { uri: "/src/other".into(), ..manifest.clone() }.matches(&spec) == false);
+    assert!(SourceManifest { path: None, ..manifest }.matches(&spec) == false);
+    Ok(())
+}
+
+#[test]
+fn test_origin_of_needs_a_baseline()
+{
+    assert!(TemplateSystems::default().origin_of(Path::new("rpp.toml")).is_none() == true);
+}

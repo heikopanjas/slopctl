@@ -1,6 +1,6 @@
 # slopctl specification
 
-**Spec version:** 1 (describes slopctl v23.4.3)
+**Spec version:** 1 (describes slopctl v23.4.4)
 **Last reviewed:** 2026-11-18
 
 This document defines what slopctl does, command by command and concept by concept. It describes the current behavior of the code and marks every place where that behavior is wrong, inconsistent, or undefined. Each such place has an issue box with a proposed solution. Section 11 collects all issues in one register.
@@ -221,7 +221,7 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 ### 4.6 Fetching and the cache
 
 - `fetch_catalog(&CatalogSource, dest)` is the only way a catalog enters a cache directory. It stages into a sibling directory and swaps it in after success, so files dropped upstream disappear and a failed fetch keeps the old cache.
-- Source kinds: git URLs (`git::is_git_url`) are cloned with the user's `git`; other `http(s)` URLs are treated as GitHub tree URLs; anything else is a local folder.
+- Source kinds: git URLs (`git::is_git_url`) are cloned with the user's `git`; other `http(s)` URLs are treated as GitHub tree URLs and fetched as one repository tarball; anything else is a local folder. All three copy the catalog directory the same way, without `.git` and `.DS_Store`.
 - URL skills are downloaded at fetch time and cached under `skills/<discovered name>`.
 - Each fetch writes `.slopctl-source.yml` (uri, ref, path, commit, fetch time, URL skills).
 - `agent-defaults.yml`, `model-defaults.yml` and the legacy tracker survive a fetch.

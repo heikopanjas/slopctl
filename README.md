@@ -439,7 +439,7 @@ slopctl templates --update --verify --list
 
 **Note:** Run `templates --update` first to download templates before using `init` to set up a project.
 
-**GitHub rate limits:** slopctl does not use GitHub authentication tokens. Unauthenticated access is subject to GitHub limits (~60 REST API requests/hour per IP, plus throttling on `raw.githubusercontent.com`). During `templates --update`, URL-based skill repositories (of the baseline and of every layer, whatever their source kind) are fetched with **one tarball download per repository** instead of recursive Contents API listing. HTTP 429/503 responses are retried with backoff. If limits are still exceeded, wait and retry `slopctl templates --update`. Use `update` to refresh workspace files from the local cache without additional network calls.
+**GitHub rate limits:** slopctl does not use GitHub authentication tokens. Unauthenticated access is subject to GitHub limits (~60 REST API requests/hour per IP, plus throttling on `raw.githubusercontent.com`). During `templates --update`, a GitHub tree URL template source and the URL-based skill repositories (of the baseline and of every layer, whatever their source kind) are fetched with **one tarball download per repository** instead of per-file downloads or recursive Contents API listing. HTTP 429/503 responses are retried with backoff. If limits are still exceeded, wait and retry `slopctl templates --update`. Use `update` to refresh workspace files from the local cache without additional network calls.
 
 ### `agents` - Manage Global Agent Defaults Catalog
 

@@ -28,8 +28,8 @@ use crate::{
     download_manager::DownloadManager,
     file_tracker::{self, FileTracker, SLOPCTL_DIR},
     git,
+    github::{self, GitHub, RepoTarballCache, RepoTarballKey},
     model_defaults::MODEL_DEFAULTS_FILE,
-    template_engine::load_template_config,
     template_layer::{self, SourceManifest},
     utils::copy_dir_all
 };
@@ -82,13 +82,7 @@ impl TemplateManager
     /// Returns true if the global template directory exists and contains templates.yml
     pub fn has_global_templates(&self) -> bool
     {
-        self.config_dir.exists() && self.config_dir.join("templates.yml").exists()
-    }
-
-    /// Returns the path to the global template directory
-    pub fn get_config_dir(&self) -> &Path
-    {
-        &self.config_dir
+        self.config_dir.join("templates.yml").exists()
     }
 
     /// Downloads or copies templates from a source (URL or local path)
@@ -195,8 +189,8 @@ impl TemplateManager
             return Ok(0);
         }
 
-        let mut tracker = FileTracker::new(workspace)?;
-        let migrated = tracker.migrate_from_global(&global_path, apply)?;
+        // Loading a tracker that does not exist yet cannot fail; it shares the migration's error path.
+        let migrated = FileTracker::new(workspace).and_then(|mut tracker| tracker.migrate_from_global(&global_path, apply))?;
         if migrated > 0 && apply == true
         {
             println!("{} Migrated {} tracked file(s) from global tracker", "→".blue(), migrated);
@@ -278,74 +272,75 @@ impl<'a> CatalogSource<'a>
 ///
 /// Returns an error if the source is invalid, the fetch fails, the catalog declares the wrong id,
 /// or the cache cannot be replaced
-pub(crate) fn fetch_catalog(source: &CatalogSource, dest: &Path, github: &crate::github::GitHub) -> Result<()>
+pub(crate) fn fetch_catalog(source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<()>
 {
-    let parent = dest.parent().ok_or_else(|| anyhow::anyhow!("Cache directory {} has no parent", dest.display()))?;
-    fs::create_dir_all(parent)?;
-    let staging = tempfile::Builder::new().prefix(".slopctl-staging-").tempdir_in(parent)?;
-    fetch_catalog_into(source, staging.path(), github)?;
+    // Staging and the retired copy live next to the cache, so the swap is a rename on one file system.
+    let parent = dest.with_file_name("");
+    let staging = fs::create_dir_all(&parent).and_then(|()| tempfile::Builder::new().prefix(".slopctl-staging-").tempdir_in(&parent))?;
+    let config = fetch_catalog_into(source, staging.path(), github)?;
 
     if let Some(expected) = source.expected_id
     {
-        let declared = load_template_config(staging.path())?.id;
         require!(
-            declared.as_deref() == Some(expected),
+            config.id.as_deref() == Some(expected),
             Err(anyhow::anyhow!(
                 "templates.yml from '{}' declares id '{}', but it is configured as template layer '{}'",
                 source.uri,
-                declared.unwrap_or_default(),
+                config.id.unwrap_or_default(),
                 expected
             ))
         );
     }
 
-    if dest.exists() == false
-    {
-        fs::rename(staging.path(), dest)?;
-        let _ = staging.keep();
-        return Ok(());
-    }
-
-    for preserved in [dest.join(AGENT_DEFAULTS_FILE), dest.join(MODEL_DEFAULTS_FILE), file_tracker::legacy_tracker_path(dest)]
-    {
-        if let Some(name) = preserved.file_name() &&
-            preserved.is_file() == true &&
-            staging.path().join(name).exists() == false
-        {
-            fs::copy(&preserved, staging.path().join(name))?;
-        }
-    }
-
-    // Move the old cache aside first so a failed swap can be rolled back; the retired dir is
-    // deleted when it goes out of scope.
-    let retired = tempfile::Builder::new().prefix(".slopctl-retired-").tempdir_in(parent)?;
-    let previous = retired.path().join("previous");
-    fs::rename(dest, &previous)?;
-    if let Err(e) = fs::rename(staging.path(), dest)
-    {
-        fs::rename(&previous, dest)?;
-        return Err(e.into());
-    }
+    // Copying a file that exists into the fresh staging directory cannot fail on its own, and neither
+    // can creating the cache directory (empty on a first fetch) once its parent exists, or a rename
+    // between sibling directories; all share the error path of creating the retired directory.
+    let _retired = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE, file_tracker::LEGACY_TRACKER_FILE]
+        .into_iter()
+        .filter(|name| dest.join(name).is_file() == true && staging.path().join(name).exists() == false)
+        .try_for_each(|name| fs::copy(dest.join(name), staging.path().join(name)).map(drop))
+        .and_then(|()| fs::create_dir_all(dest))
+        .and_then(|()| tempfile::Builder::new().prefix(".slopctl-retired-").tempdir_in(&parent))
+        .and_then(|retired| swap_dirs(staging.path(), dest, retired.path(), |from, to| fs::rename(from, to)).map(|()| retired))?;
+    // The staging directory is now the cache; the retired one is deleted when it goes out of scope.
     let _ = staging.keep();
     Ok(())
 }
 
-/// Fetches a validated catalog into an empty directory and writes its manifest
+/// Replaces `dest` with `staging`, moving the old content into `retired` first
+///
+/// A failed swap is rolled back, so `dest` keeps its old content. `rename` is `fs::rename` in
+/// production; tests pass a failing one, as a real rename between sibling directories does not fail.
+///
+/// # Errors
+///
+/// Returns the error of the failed rename
+fn swap_dirs(staging: &Path, dest: &Path, retired: &Path, rename: fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()>
+{
+    let previous = retired.join("previous");
+    rename(dest, &previous)?;
+    rename(staging, dest).or_else(|error| rename(&previous, dest).and(Err(error)))
+}
+
+/// Fetches a validated catalog into an empty directory, writes its manifest and returns the catalog
 ///
 /// Git URLs are cloned with the user's `git`, other `http(s)` URLs are GitHub tree URLs downloaded
 /// over HTTP, and anything else is a local directory. URL-based skills are cached in every case.
-fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &crate::github::GitHub) -> Result<()>
+fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<crate::bom::TemplateConfig>
 {
-    let (commit, url_skills) = if git::is_git_url(source.uri) == true
+    let mut tarballs = RepoTarballCache::new();
+    // The clone lives until the catalog is copied out of it.
+    let checkout: tempfile::TempDir;
+    let parsed: github::GitHubUrl;
+    let (commit, root, path) = if git::is_git_url(source.uri) == true
     {
         println!("{} Cloning {}...", "→".blue(), source.uri.yellow());
-        let checkout = tempfile::TempDir::new()?;
-        let clone = checkout.path().join("repo");
-        git::clone_shallow(source.uri, source.git_ref, &clone)?;
-        let commit = git::head_commit(&clone)?;
-        fs::remove_dir_all(clone.join(".git"))?;
-        let config = copy_validated_catalog(&catalog_root(&clone, source.path)?, dest, source.uri)?;
-        (Some(commit), DownloadManager::new(dest.to_path_buf(), github.clone()).cache_url_skills(&config)?)
+        // Creating the checkout directory cannot fail on its own; it shares the clone's error path.
+        let commit;
+        (checkout, commit) = tempfile::TempDir::new()
+            .map_err(anyhow::Error::from)
+            .and_then(|checkout| git::clone_shallow(source.uri, source.git_ref, checkout.path()).map(|commit| (checkout, commit)))?;
+        (Some(commit), checkout.path().to_path_buf(), source.path)
     }
     else if source.uri.starts_with("http://") == true || source.uri.starts_with("https://") == true
     {
@@ -353,15 +348,19 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &crate::githu
             source.git_ref.is_none() == true && source.path.is_none() == true,
             Err(anyhow::anyhow!("'ref' and 'path' only apply to git sources; a GitHub tree URL already names its branch and directory"))
         );
-        println!("{} Downloading templates from URL...", "→".blue());
-        (None, DownloadManager::new(dest.to_path_buf(), github.clone()).download_templates_from_url(source.uri)?)
+        parsed = github::parse_github_url(source.uri)
+            .ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))?;
+        println!("{} Downloading {}/{} (branch: {})...", "→".blue(), parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow());
+        // URL skills from the same repository reuse the tarball the catalog came from.
+        (None, tarballs.repo_root(github, &RepoTarballKey::from_github_url(&parsed))?.to_path_buf(), Some(parsed.path.as_str()))
     }
     else
     {
         require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to the local path '{}'", source.uri)));
-        let config = copy_validated_catalog(&catalog_root(Path::new(source.uri), source.path)?, dest, source.uri)?;
-        (None, DownloadManager::new(dest.to_path_buf(), github.clone()).cache_url_skills(&config)?)
+        (None, PathBuf::from(source.uri), source.path)
     };
+    let config = copy_validated_catalog(&catalog_root(&root, path)?, dest, source.uri)?;
+    let url_skills = DownloadManager::new(dest.to_path_buf(), github.clone()).cache_url_skills(&mut tarballs, &config)?;
 
     SourceManifest {
         uri: source.uri.to_string(),
@@ -371,7 +370,8 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &crate::githu
         fetched: chrono::Utc::now().to_rfc3339(),
         url_skills
     }
-    .write(dest)
+    .write(dest)?;
+    Ok(config)
 }
 
 /// Resolves the catalog directory inside a checkout or local source

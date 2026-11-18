@@ -51,10 +51,10 @@ fn test_clone_shallow_and_commits_match()
     let checkout = TempDir::new().unwrap();
     let dest = checkout.path().join("clone");
 
-    clone_shallow(&url, Some("main"), &dest).unwrap();
+    let commit = clone_shallow(&url, Some("main"), &dest).unwrap();
 
     assert!(dest.join("templates/templates.yml").is_file() == true);
-    assert_eq!(head_commit(&dest).unwrap(), remote_commit(&url, Some("main")).unwrap());
+    assert_eq!(commit, remote_commit(&url, Some("main")).unwrap());
 }
 
 #[test]
@@ -82,8 +82,7 @@ fn test_clone_shallow_without_ref_uses_the_default_branch() -> anyhow::Result<()
     let checkout = TempDir::new()?;
     let dest = checkout.path().join("clone");
 
-    clone_shallow(&url, None, &dest)?;
-    assert_eq!(head_commit(&dest)?, remote_commit(&url, None)?, "without a ref the remote HEAD is cloned");
+    assert_eq!(clone_shallow(&url, None, &dest)?, remote_commit(&url, None)?, "without a ref the remote HEAD is cloned");
     Ok(())
 }
 

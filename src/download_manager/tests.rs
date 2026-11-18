@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 use crate::bom::SkillDefinition;
 
@@ -9,62 +11,6 @@ fn make_skill(_name: &str, source: &str) -> SkillDefinition
 fn empty_config() -> TemplateConfig
 {
     serde_yaml::from_str("version: 5\nlanguages: {}").unwrap()
-}
-
-#[test]
-fn test_collect_local_skill_sources_empty()
-{
-    let config = empty_config();
-    let sources = DownloadManager::collect_local_skill_sources(&config);
-    assert!(sources.is_empty() == true);
-}
-
-#[test]
-fn test_collect_local_skill_sources_top_level()
-{
-    let mut config = empty_config();
-    config.skills = vec![make_skill("git-workflow", "skills/git-workflow"), make_skill("semver", "skills/semantic-versioning")];
-
-    let sources = DownloadManager::collect_local_skill_sources(&config);
-    assert_eq!(sources, vec!["skills/git-workflow", "skills/semantic-versioning"]);
-}
-
-#[test]
-fn test_collect_local_skill_sources_skips_urls()
-{
-    let mut config = empty_config();
-    config.skills = vec![make_skill("local", "skills/local-skill"), make_skill("remote", "https://github.com/user/repo")];
-
-    let sources = DownloadManager::collect_local_skill_sources(&config);
-    assert_eq!(sources, vec!["skills/local-skill"]);
-}
-
-#[test]
-fn test_collect_local_skill_sources_deduplicates()
-{
-    let mut config = empty_config();
-    config.skills = vec![make_skill("git-workflow", "skills/git-workflow")];
-    config.agents.insert("bogus".to_string(), crate::bom::AgentConfig { skills: vec![make_skill("git-workflow-agent", "skills/git-workflow")], ..Default::default() });
-
-    let sources = DownloadManager::collect_local_skill_sources(&config);
-    assert_eq!(sources, vec!["skills/git-workflow"]);
-}
-
-#[test]
-fn test_collect_local_skill_sources_all_sections()
-{
-    let mut config = empty_config();
-    config.skills = vec![make_skill("top", "skills/top-skill")];
-    config.agents.insert("bogus".to_string(), crate::bom::AgentConfig { skills: vec![make_skill("agent", "skills/agent-skill")], ..Default::default() });
-    config.languages.insert("Rust++".to_string(), crate::bom::LanguageConfig { skills: vec![make_skill("lang", "skills/lang-skill")], ..Default::default() });
-    config.shared.insert("CppScript".to_string(), crate::bom::SharedConfig { skills: vec![make_skill("shared", "skills/shared-skill")], ..Default::default() });
-
-    let sources = DownloadManager::collect_local_skill_sources(&config);
-    assert_eq!(sources.len(), 4);
-    assert!(sources.contains(&"skills/top-skill".to_string()) == true);
-    assert!(sources.contains(&"skills/agent-skill".to_string()) == true);
-    assert!(sources.contains(&"skills/lang-skill".to_string()) == true);
-    assert!(sources.contains(&"skills/shared-skill".to_string()) == true);
 }
 
 #[test]
@@ -95,22 +41,62 @@ fn test_download_url_skill_to_cache_uses_no_list_hook() -> anyhow::Result<()>
     Ok(())
 }
 
+/// Catalog whose top-level skills come from `urls`
+fn config_with_url_skills(urls: &[&str]) -> TemplateConfig
+{
+    let mut config = empty_config();
+    config.skills = urls.iter().map(|url| make_skill("remote", url)).collect();
+    config
+}
+
 #[test]
-fn test_copy_template_skill_from_tarball_via_mock_server() -> anyhow::Result<()>
+fn test_cache_url_skills_downloads_each_url_once_and_records_its_skills() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
-    let tarball = crate::test_support::github_tarball_at("templates/v5/skills/fake-skill/SKILL.md", b"# Fake skill\n");
+    let mut server = mockito::Server::new();
+    let tarball = server
+        .mock("GET", "/repos/user/repo/tarball/main")
+        .with_body(crate::test_support::github_tarball_at("skills/fake-skill/SKILL.md", b"# Fake skill\n"))
+        .expect(1)
+        .create();
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
+    let url = "https://github.com/user/repo/tree/main/skills";
+
+    let names = dm.cache_url_skills(&mut github::RepoTarballCache::new(), &config_with_url_skills(&[url, url]))?;
+    tarball.assert();
+    assert_eq!(names.get(url), Some(&vec!["fake-skill".to_string()]));
+    assert!(config_dir.path().join("skills/fake-skill/SKILL.md").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_cache_url_skills_records_urls_without_skills() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let mut server = mockito::Server::new();
+    let _tarball = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("README.md", b"# Repo\n")).create();
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
+
+    let names = dm.cache_url_skills(&mut github::RepoTarballCache::new(), &config_with_url_skills(&["https://github.com/user/repo"]))?;
+    assert_eq!(names.get("https://github.com/user/repo"), Some(&Vec::new()));
+    Ok(())
+}
+
+#[test]
+fn test_cache_url_skills_reports_invalid_urls_and_failed_downloads_and_copies() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let offline = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::offline_github());
+    let cache = |dm: &DownloadManager, url: &str| dm.cache_url_skills(&mut github::RepoTarballCache::new(), &config_with_url_skills(&[url]));
+
+    assert!(cache(&offline, "https://example.com/skills").is_err_and(|e| e.to_string().contains("Invalid GitHub URL")) == true);
+    assert!(cache(&offline, "https://github.com/user/repo").is_err() == true, "the tarball cannot be downloaded");
 
     let mut server = mockito::Server::new();
-    let api = server.mock("GET", "/repos/user/repo/tarball/main").with_body(tarball).expect(1).create();
-
-    let parsed = github::GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: "templates/v5".into() };
-
-    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
-    let mut cache = github::RepoTarballCache::new();
-    dm.copy_template_skill_from_tarball(&mut cache, &parsed, "skills/fake-skill")?;
-    api.assert();
-
-    assert!(config_dir.path().join("skills/fake-skill/SKILL.md").exists() == true);
+    let _tarball =
+        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
+    fs::write(config_dir.path().join("skills"), "a file where the skills directory belongs")?;
+    let online = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
+    assert!(cache(&online, "https://github.com/user/repo").is_err() == true, "the skill cannot be copied");
     Ok(())
 }

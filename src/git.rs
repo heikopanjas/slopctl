@@ -25,7 +25,7 @@ pub fn is_git_url(uri: &str) -> bool
         (is_http == true && uri.trim_end_matches('/').ends_with(".git") == true)
 }
 
-/// Shallow-clones `uri` into `dest` (which must not exist or be empty)
+/// Shallow-clones `uri` into `dest` (which must not exist or be empty) and returns the checked-out commit id
 ///
 /// # Arguments
 ///
@@ -36,7 +36,7 @@ pub fn is_git_url(uri: &str) -> bool
 /// # Errors
 ///
 /// Returns an error if `git` is not installed or the clone fails (including authentication)
-pub fn clone_shallow(uri: &str, git_ref: Option<&str>, dest: &Path) -> Result<()>
+pub fn clone_shallow(uri: &str, git_ref: Option<&str>, dest: &Path) -> Result<String>
 {
     let mut command = Command::new("git");
     command.args(["clone", "--quiet", "--depth", "1"]);
@@ -45,7 +45,7 @@ pub fn clone_shallow(uri: &str, git_ref: Option<&str>, dest: &Path) -> Result<()
         command.args(["--branch", git_ref]);
     }
     command.arg("--").arg(uri).arg(dest);
-    run(command, &format!("clone {}", uri)).map(|_| ())
+    run(command, &format!("clone {}", uri)).and_then(|_| head_commit(dest))
 }
 
 /// Returns the commit id checked out in `repo`
@@ -53,7 +53,7 @@ pub fn clone_shallow(uri: &str, git_ref: Option<&str>, dest: &Path) -> Result<()
 /// # Errors
 ///
 /// Returns an error if `git` is not installed or `repo` is not a git repository
-pub fn head_commit(repo: &Path) -> Result<String>
+fn head_commit(repo: &Path) -> Result<String>
 {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(["rev-parse", "HEAD"]);

@@ -36,7 +36,7 @@ pub fn global_cache_dir(home: &Path) -> PathBuf
 ///
 /// # Returns
 ///
-/// The number of files copied. macOS Finder junk (`.DS_Store`) is skipped.
+/// The number of files copied. macOS Finder junk (`.DS_Store`) and git metadata (`.git`) are skipped.
 ///
 /// # Errors
 ///
@@ -67,8 +67,8 @@ pub fn copy_dir_all(src: &Path, dst: &Path) -> Result<usize>
         let path = entry.path();
         let file_name = entry.file_name();
 
-        // Finder junk must not end up in template caches or workspaces.
-        if file_name.to_string_lossy() != ".DS_Store"
+        // Finder junk and git metadata must not end up in template caches or workspaces.
+        if file_name != ".DS_Store" && file_name != ".git"
         {
             let dst_path = dst.join(file_name);
             if path.is_dir()
