@@ -13,7 +13,8 @@ use crate::{
     Result,
     agent_overlay::load_effective_catalogs,
     file_tracker::{FileStatus, FileTracker},
-    template_engine::{self, normalize_path}
+    template_engine::{self, normalize_path},
+    utils::plural
 };
 
 /// Classification of a detected workspace issue
@@ -354,19 +355,6 @@ impl TemplateManager
             fs::write(path, fixed + "\n")
         })?;
         Ok(())
-    }
-}
-
-/// Picks the singular or plural ending for `count` items
-fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str
-{
-    if count == 1
-    {
-        one
-    }
-    else
-    {
-        many
     }
 }
 

@@ -5,12 +5,7 @@ use std::fs;
 use owo_colors::OwoColorize;
 
 use super::TemplateManager;
-use crate::{
-    Result,
-    file_tracker::FileTracker,
-    llm::{ChatMessage, LlmClient, Provider},
-    model_defaults
-};
+use crate::{Result, file_tracker::FileTracker, llm::ChatMessage};
 
 /// Kind of issue detected by the smart doctor analysis
 #[derive(Debug)]
@@ -84,10 +79,7 @@ impl TemplateManager
     /// Returns an error if provider resolution, file reading, or the LLM call fails
     pub fn smart_doctor(&self) -> Result<Vec<SmartIssue>>
     {
-        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
-        let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
-        let provider = Provider::from_name(&provider_name)?;
-        let client = LlmClient::new(provider, model_name.as_deref(), &catalog)?;
+        let client = self.llm_client()?;
 
         let workspace = &self.workspace;
         let _ = self.try_migrate_tracker(workspace, false);

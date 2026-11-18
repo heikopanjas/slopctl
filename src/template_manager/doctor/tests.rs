@@ -275,10 +275,3 @@ fn test_doctor_smart_analysis_lists_issues_and_reports_failures() -> anyhow::Res
     manager.doctor(false, false, false, true)?;
     Ok(())
 }
-
-#[test]
-fn test_plural_picks_the_ending_by_count()
-{
-    assert_eq!(plural(1, "y", "ies"), "y");
-    assert_eq!(plural(2, "y", "ies"), "ies");
-}

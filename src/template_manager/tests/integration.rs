@@ -2303,3 +2303,590 @@ fn test_fetch_layer_with_wrong_id_keeps_cache_untouched() -> anyhow::Result<()>
 
     Ok(())
 }
+
+// ── Merge edge cases ─────────────────────────────────────────────────────────
+
+/// Initializes `fake` with `Rust++`, makes AGENTS.md and the `fake` prompt diverge, and points merge at an Ollama mock
+fn diverged_merge_fixture() -> anyhow::Result<(IntegrationFixture, mockito::ServerGuard)>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::write(workspace.join("AGENTS.md"), "# My project\n")?;
+    fs::write(workspace.join(".fake/commands/init-session.md"), "# My session start\n")?;
+    fs::write(workspace.join(".slopctl/config.yml"), "merge:\n  provider: ollama\n")?;
+    let server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    Ok((fixture, server))
+}
+
+fn merge_options() -> MergeOptions<'static>
+{
+    MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None }
+}
+
+#[test]
+fn test_merge_verbose_shows_messages_streams_and_token_usage() -> anyhow::Result<()>
+{
+    let (fixture, mut server) = diverged_merge_fixture()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.manager().merge(&merge_options(), true, false, true)?;
+    let cut_off = crate::test_support::mock_ollama_reply(&mut server, "# Cut off", "length");
+    fixture.manager().merge(&merge_options(), false, false, true)?;
+    assert!(workspace.join("AGENTS.md.partial").is_file() == true);
+    assert!(workspace.join(".fake/commands/init-session.md.partial").is_file() == true);
+
+    cut_off.remove();
+    fs::remove_file(workspace.join("AGENTS.md.partial"))?;
+    fs::remove_file(workspace.join(".fake/commands/init-session.md.partial"))?;
+    let _merged = crate::test_support::mock_ollama_reply(&mut server, "# Merged\n", "stop");
+    fixture.manager().merge(&merge_options(), false, false, true)?;
+    assert_eq!(fs::read_to_string(workspace.join(".fake/commands/init-session.md"))?, "# Merged\n");
+
+    fixture.manager().merge(&merge_options(), false, false, true)?;
+    Ok(())
+}
+
+#[test]
+fn test_merge_skips_leftovers_of_earlier_runs_and_reports_llm_failures() -> anyhow::Result<()>
+{
+    let (fixture, mut server) = diverged_merge_fixture()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let _failure = server.mock("POST", "/api/chat").with_status(500).create();
+    fs::write(workspace.join("AGENTS.md.merged"), "# Earlier preview\n")?;
+    fs::write(workspace.join(".fake/commands/init-session.md.partial"), "# Earlier partial\n")?;
+
+    fixture.manager().merge(&merge_options(), false, true, false)?;
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md.merged"))?, "# Earlier preview\n");
+    assert_eq!(fs::read_to_string(workspace.join(".fake/commands/init-session.md.partial"))?, "# Earlier partial\n");
+
+    fixture.manager().merge(&merge_options(), false, false, false)?;
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, "# My project\n", "a failed merge leaves the file alone");
+    Ok(())
+}
+
+#[test]
+fn test_merge_reports_unusable_catalogs_trackers_and_files() -> anyhow::Result<()>
+{
+    let (fixture, _server) = diverged_merge_fixture()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let merge = |options: &MergeOptions| fixture.manager().merge(options, false, false, false).err().map(|e| e.to_string()).unwrap_or_default();
+
+    assert!(merge(&MergeOptions { agent: Some("ghost"), ..merge_options() }).is_empty() == false, "an unknown agent");
+    assert!(merge(&MergeOptions { lang: Some("Cobol"), ..merge_options() }).is_empty() == false, "an unknown language");
+
+    fs::write(workspace.join("AGENTS.md"), [0xff, 0xfe])?;
+    let unreadable = merge(&merge_options());
+    assert!(unreadable.contains("AGENTS.md for merging") == true, "{}", unreadable);
+    fs::write(workspace.join("AGENTS.md"), "# My project\n")?;
+
+    fs::remove_file(fixture.config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE))?;
+    assert!(merge(&merge_options()).contains("templates --update") == true, "no model catalog for the LLM");
+
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    fs::remove_file(&tracker)?;
+    fs::create_dir_all(&tracker)?;
+    assert!(merge(&merge_options()).is_empty() == false, "an unreadable tracker");
+    fs::remove_dir(&tracker)?;
+
+    fs::write(fixture.config_dir.path().join("templates.yml"), "version: [broken")?;
+    assert!(merge(&merge_options()).is_empty() == false, "a broken catalog");
+    Ok(())
+}
+
+#[test]
+fn test_merge_reports_new_files_it_cannot_create() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::remove_dir_all(workspace.join(".fake/commands"))?;
+    fs::write(workspace.join(".fake/commands"), "a file where the prompt directory belongs")?;
+
+    assert!(fixture.manager().merge(&merge_options(), false, false, false).is_err() == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_merge_reports_a_tracker_it_cannot_save() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::remove_file(workspace.join(".fake/commands/init-session.md"))?;
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    fs::set_permissions(&tracker, fs::Permissions::from_mode(0o444))?;
+
+    let result = fixture.manager().merge(&merge_options(), false, false, false);
+    fs::set_permissions(&tracker, fs::Permissions::from_mode(0o644))?;
+    assert!(result.is_err() == true, "a read-only tracker cannot record the recreated prompt");
+    Ok(())
+}
+
+// ── Remove edge cases ────────────────────────────────────────────────────────
+
+fn no_answers() -> crate::test_support::ScriptedPrompt
+{
+    crate::test_support::ScriptedPrompt::default()
+}
+
+/// Puts a directory where a tracked file belongs, so the file cannot be checked
+fn replace_with_directory(path: &Path) -> anyhow::Result<()>
+{
+    fs::remove_file(path)?;
+    fs::create_dir_all(path)?;
+    Ok(())
+}
+
+#[test]
+fn test_remove_commands_report_unusable_catalogs_trackers_and_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+
+    replace_with_directory(&workspace.join(".rpp.toml"))?;
+    assert!(manager.remove(None, Some("Rust++"), true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_source("baseline", true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    fs::remove_file(&tracker)?;
+    fs::create_dir_all(&tracker)?;
+    assert!(manager.remove(None, Some("Rust++"), true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_source("baseline", true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+
+    fs::write(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
+    assert!(manager.remove(Some("fake"), None, true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_commands_need_an_answer_unless_forced() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let manager = fixture.manager();
+
+    assert!(manager.remove(None, Some("Rust++"), false, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_source("baseline", false, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(false, false, &mut no_answers()).is_err() == true);
+    assert!(fixture.workspace().path().join(".rpp.toml").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_lang_lists_and_keeps_log_files_and_forgets_deleted_ones() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let rpp = workspace.join(".rpp.toml");
+    fs::write(&rpp, format!("max_width = 120\n{}\n# my notes\n", CHANGELOG_MARKER))?;
+    fs::remove_file(workspace.join(".gitignore"))?;
+
+    fixture.manager().remove(None, Some("Rust++"), true, true, &mut no_answers())?;
+    fixture.manager().remove(None, Some("Rust++"), true, false, &mut no_answers())?;
+    assert!(rpp.is_file() == true, "a file with a user log is kept");
+    Ok(())
+}
+
+#[test]
+fn test_remove_handles_workspaces_with_only_directories_or_kept_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+
+    fs::create_dir_all(workspace.join(".bogus"))?;
+    fixture.manager().remove(Some("bogus"), None, true, false, &mut no_answers())?;
+    assert!(workspace.join(".bogus").exists() == false, "an empty marker directory goes with the agent");
+
+    let user_skill = workspace.join(".bogus/skills/mine/SKILL.md");
+    fs::create_dir_all(user_skill.with_file_name(""))?;
+    fs::write(&user_skill, "# Mine\n")?;
+    fixture.manager().remove(Some("bogus"), None, true, false, &mut no_answers())?;
+    assert!(user_skill.is_file() == true, "an untracked skill is the user's");
+
+    fs::write(workspace.join(".rpp.toml"), format!("{}\n", CHANGELOG_MARKER))?;
+    fixture.manager().remove(None, Some("Rust++"), true, false, &mut no_answers())?;
+    assert!(workspace.join(".rpp.toml").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_agent_never_deletes_agents_md_named_by_an_agent() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let catalog = fs::read_to_string(fixture.config_dir.path().join("templates.yml"))?
+        .replace("  foobar: {}\n", "  foobar:\n    instructions:\n      - source: AGENTS.md\n        target: '$workspace/AGENTS.md'\n");
+    fs::write(fixture.config_dir.path().join("templates.yml"), catalog)?;
+    fixture.init(Some("foobar"), None)?;
+
+    fixture.manager().remove(Some("foobar"), None, true, false, &mut no_answers())?;
+    assert!(fixture.workspace().path().join("AGENTS.md").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_agent_skips_a_skill_dir_in_the_user_profile() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let defaults = fs::read_to_string(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE))?
+        .replace("skill_dir: '$workspace/.bogus/skills'", "skill_dir: '$userprofile/.bogus/skills'");
+    fs::write(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE), defaults)?;
+    let manager = fixture.manager();
+    let shared = manager.home.join(".bogus/skills/shared/SKILL.md");
+    fs::create_dir_all(shared.with_file_name(""))?;
+    fs::write(&shared, "# Shared\n")?;
+    fs::create_dir_all(fixture.workspace().path().join(".bogus"))?;
+
+    manager.remove(Some("bogus"), None, true, false, &mut no_answers())?;
+    assert!(shared.is_file() == true, "skills in the user profile are shared by other projects");
+    fs::remove_dir_all(manager.home.join(".bogus"))?;
+    Ok(())
+}
+
+#[test]
+fn test_remove_source_previews_reports_and_forgets_deleted_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+
+    manager.remove_source("unknown-layer", true, false, &mut no_answers())?;
+    fs::remove_file(workspace.join(".gitignore"))?;
+    manager.remove_source("baseline", true, true, &mut no_answers())?;
+    assert!(workspace.join(".rpp.toml").is_file() == true, "a dry run deletes nothing");
+
+    manager.remove_source("baseline", true, false, &mut no_answers())?;
+    assert!(workspace.join(".rpp.toml").exists() == false);
+    assert!(workspace.join("UPDATES.md").is_file() == true, "a file with a user log is kept");
+    assert!(FileTracker::new(&workspace)?.get_metadata(&workspace.join(".gitignore")).is_none() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_purge_previews_and_reports_what_it_keeps() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let manager = fixture.manager();
+    manager.remove_purge(true, false, &mut no_answers())?;
+
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let agents_md = fixture.workspace().path().join("AGENTS.md");
+    fs::write(&agents_md, "# My own project notes\n")?;
+    manager.remove_purge(false, true, &mut no_answers())?;
+    manager.remove_purge(false, false, &mut crate::test_support::ScriptedPrompt::answering(&[true]))?;
+    assert!(agents_md.is_file() == true, "a customized AGENTS.md stays without --force");
+    assert!(fixture.workspace().path().join("UPDATES.md").is_file() == true, "a file with a user log stays without --force");
+
+    fs::write(&agents_md, [0xff, 0xfe])?;
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true, "AGENTS.md cannot be checked");
+    fs::write(&agents_md, "# My own project notes\n")?;
+    manager.remove_purge(true, false, &mut no_answers())?;
+    assert!(agents_md.exists() == false, "--force purges a customized AGENTS.md");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_remove_commands_report_files_and_trackers_they_cannot_write() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+    let set_mode = |path: &Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+
+    // A read-only workspace keeps its files; the failure is reported and the entry stays tracked.
+    set_mode(&workspace, 0o555)?;
+    let result = manager.remove(None, Some("Rust++"), true, false, &mut no_answers());
+    set_mode(&workspace, 0o755)?;
+    result?;
+    assert!(workspace.join(".rpp.toml").is_file() == true);
+
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    set_mode(&tracker, 0o444)?;
+    let results = [
+        manager.remove(None, Some("Rust++"), true, false, &mut no_answers()),
+        manager.remove_source("baseline", true, false, &mut no_answers()),
+        manager.remove_purge(true, false, &mut no_answers())
+    ];
+    set_mode(&tracker, 0o644)?;
+    assert!(results.iter().all(|result| result.is_err() == true), "a read-only tracker cannot be saved");
+    Ok(())
+}
+
+#[test]
+fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+    manager.remove_purge(false, true, &mut no_answers())?;
+
+    // Only a modified file is left from the baseline, and only one deleted file is still tracked.
+    let mut tracker = FileTracker::new(&workspace)?;
+    let others: Vec<std::path::PathBuf> = tracker
+        .get_entries()
+        .into_iter()
+        .map(|(rel_path, _)| rel_path)
+        .filter(|rel_path| rel_path != Path::new(".rpp.toml") && rel_path != Path::new(".gitignore"))
+        .collect();
+    for rel_path in others
+    {
+        tracker.remove_entry(&workspace.join(rel_path));
+    }
+    tracker.save()?;
+    fs::write(workspace.join(".rpp.toml"), "max_width = 99\n")?;
+    fs::remove_file(workspace.join(".gitignore"))?;
+    manager.remove_source("baseline", false, true, &mut no_answers())?;
+    let mut tracker = FileTracker::new(&workspace)?;
+    tracker.remove_entry(&workspace.join(".gitignore"));
+    tracker.save()?;
+    manager.remove_source("baseline", false, true, &mut no_answers())?;
+
+    // Purge candidates that are each kept for a different reason
+    let empty = IntegrationFixture::new()?;
+    let workspace = empty.workspace().path().to_path_buf();
+    fs::write(workspace.join("AGENTS.md"), format!("{}\n# Untouched template\n", TEMPLATE_MARKER))?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    fs::write(workspace.join("AGENTS.md"), "# My own notes\n")?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    fs::remove_file(workspace.join("AGENTS.md"))?;
+    fs::write(workspace.join("UPDATES.md"), format!("# Log\n{}\n", CHANGELOG_MARKER))?;
+    let mut tracker = FileTracker::new(&workspace)?;
+    tracker.record_installation(&workspace.join("UPDATES.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "integration".into());
+    tracker.save()?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    fs::remove_file(workspace.join("UPDATES.md"))?;
+    fs::create_dir_all(workspace.join(".agents/skills/mine"))?;
+    fs::write(workspace.join(".agents/skills/mine/SKILL.md"), "# Mine\n")?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    assert!(workspace.join(".agents/skills/mine/SKILL.md").is_file() == true);
+    Ok(())
+}
+
+// ── Verify edge cases ────────────────────────────────────────────────────────
+
+#[test]
+fn test_verify_reports_problems_in_the_baseline_catalog() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let catalog = fixture.config_dir.path().join("templates.yml");
+    let original = fs::read_to_string(&catalog)?;
+    let problems = original.replace("main:\n  source: AGENTS.md", "main:\n  source: ''").replace(
+        "  foobar: {}\n",
+        "  foobar:\n    skills:\n      - source: skills/git-workflow\n      - source: alt/semantic-versioning\n      - source: 'https://github.com/bogus/skills'\n    \
+         prompts:\n      - source: 'https://github.com/bogus/x/blob/main/p.md'\n        target: '$workspace/.bogus/instructions.md'\n"
+    );
+    let problems = problems.replace("    skills:\n      - source: 'skills/rpp-coding-conventions'\n", "    skills:\n      - source: 'other/git-workflow'\n");
+    fs::write(&catalog, problems)?;
+    let manager = fixture.manager();
+
+    let error = manager.verify(&fixture.config_dir.path().to_string_lossy()).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("Verification found") == true, "{}", error);
+    assert!(manager.verify("https://github.com/owner").is_err() == true, "an unparsable GitHub source is only a warning, the catalog issues remain");
+    let url_with_path = crate::CatalogSource { path: Some("catalog"), ..crate::CatalogSource::uri("https://github.com/owner") };
+    assert!(manager.verify_from(&url_with_path).is_err() == true, "a URL source names its directory itself");
+    assert!(manager.verify(&fixture.config_dir.path().join("missing").to_string_lossy()).is_err() == true);
+
+    fs::write(&catalog, "version: [broken")?;
+    assert!(manager.verify(&fixture.config_dir.path().to_string_lossy()).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_verify_lists_overlay_agents() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let overlay = fixture.workspace().path().join(".slopctl/agents/zed");
+    fs::create_dir_all(&overlay)?;
+    fs::write(
+        overlay.join(crate::agent_overlay::AGENT_OVERLAY_FILE),
+        "markers: [.zed]\nprompt_dir: $workspace/.zed/prompts\nskill_dir: $workspace/.zed/skills\nreads_cross_client_skills: false\n"
+    )?;
+
+    fixture.verify()?;
+    Ok(())
+}
+
+#[test]
+fn test_verify_checks_template_layers_and_lists_overrides() -> anyhow::Result<()>
+{
+    let fixture = LayeredFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let source = fixture.root.path().join("templates").to_string_lossy().into_owned();
+    let verify = || fixture.manager().verify(&source);
+    fixture.enable_layer(&workspace)?;
+    verify()?;
+
+    // A layer that overrides nothing
+    let layer_dir = crate::template_layer::layer_cache_dir(&fixture.root.path().join("templates"), "fake-layer");
+    let layer_catalog = layer_dir.join("templates.yml");
+    let fetched = fs::read_to_string(&layer_catalog)?;
+    fs::write(&layer_catalog, fetched.replace("\n      - source: skills/rpp-coding-conventions", ""))?;
+    assert!(verify().is_err() == true, "the cache now differs from its source");
+
+    let broken = fetched.replace("id: fake-layer", "id: bogus-layer").replace("version: 5", "version: 4") + "skills:\n  - source: 'https://github.com/bogus/skills'\n";
+    fs::write(&layer_catalog, broken)?;
+    assert!(verify().is_err() == true, "wrong id, version and an uncached URL skill");
+    fs::write(&layer_catalog, "version: [broken")?;
+    assert!(verify().is_err() == true);
+
+    let manifest = layer_dir.join(crate::template_layer::SOURCE_MANIFEST_FILE);
+    fs::write(&manifest, "uri: [broken")?;
+    assert!(verify().is_err() == true);
+    fs::remove_dir_all(&layer_dir)?;
+    assert!(verify().is_err() == true, "an unfetched layer");
+
+    let mut config = crate::Config::load_workspace(&workspace)?;
+    config.templates.layers[0].path = Some(".".to_string());
+    config.save_workspace(&workspace)?;
+    fixture.manager().fetch_layers(false, false)?;
+    verify()?;
+    config.templates.layers[0].path = None;
+    config.save_workspace(&workspace)?;
+    assert!(verify().is_err() == true, "the layer configuration changed since the fetch");
+
+    let baseline = fixture.root.path().join("templates/templates.yml");
+    let baseline_content = fs::read_to_string(&baseline)?;
+    fixture.manager().fetch_layers(false, false)?;
+    fs::write(&baseline, "version: [broken")?;
+    assert!(verify().is_err() == true, "layers are still checked without a baseline version");
+    fs::write(&baseline, baseline_content)?;
+
+    fs::write(crate::Config::get_workspace_path(&workspace), "templates: [broken")?;
+    assert!(verify().is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_verify_compares_a_git_baseline_by_commit() -> anyhow::Result<()>
+{
+    let origin = tempfile::TempDir::new()?;
+    let url =
+        crate::git::tests::make_repo(
+            origin.path(),
+            &[
+                ("templates.yml", "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n"),
+                ("AGENTS.md", "# Project\n"),
+                (
+                    AGENT_DEFAULTS_FILE,
+                    "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+                     $workspace/.bogus/skills\n    reads_cross_client_skills: false\n"
+                )
+            ]
+        );
+    let cache = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    let manager = crate::test_support::manager_in(cache.path().join("templates"), workspace.path());
+    let source = crate::CatalogSource::uri(&url);
+    manager.download_or_copy_templates_from(&source)?;
+
+    manager.verify_from(&source)?;
+    Ok(())
+}
+
+// ── Status and template listing ──────────────────────────────────────────────
+
+#[test]
+fn test_status_reports_an_empty_workspace_without_templates() -> anyhow::Result<()>
+{
+    let cache = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    let manager = crate::test_support::manager_in(cache.path().join("templates"), workspace.path());
+
+    manager.status(true)?;
+    manager.list_global()?;
+    Ok(())
+}
+
+#[test]
+fn test_status_reports_an_initialized_workspace_in_every_state() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let manager = fixture.manager();
+    manager.status(true)?;
+
+    let agents_md = fixture.workspace().path().join("AGENTS.md");
+    fs::write(&agents_md, format!("{}\n# From the template\n", TEMPLATE_MARKER))?;
+    manager.status(false)?;
+
+    // A missing catalog only hides the template details; a broken one is an error
+    let catalog = fixture.config_dir.path().join("templates.yml");
+    let original = fs::read_to_string(&catalog)?;
+    fs::write(&catalog, "version: [broken")?;
+    assert!(manager.status(false).is_err() == true);
+    fs::remove_file(&catalog)?;
+    manager.status(true)?;
+    fs::write(&catalog, "version: 5\nagents: {}\nlanguages: {}\n")?;
+    manager.status(false)?;
+    fs::write(&catalog, original)?;
+
+    let tracker = fixture.workspace().path().join(".slopctl/tracker.yml");
+    fs::remove_file(&tracker)?;
+    fs::create_dir_all(&tracker)?;
+    assert!(manager.status(false).is_err() == true);
+    assert!(manager.list_global().is_err() == true);
+    fs::remove_dir(&tracker)?;
+
+    fs::write(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
+    assert!(manager.status(false).is_err() == true);
+    assert!(manager.list_global().is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_list_global_shows_agents_languages_skills_and_installed_extras() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let catalog = fixture.config_dir.path().join("templates.yml");
+    let original = fs::read_to_string(&catalog)?;
+    let with_agent_skill =
+        original.replace("  foobar: {}\n", "  foobar:\n    skills:\n      - source: skills/git-workflow\n      - source: 'https://github.com/bogus/skills'\n");
+    fs::write(&catalog, with_agent_skill)?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let manager = fixture.manager();
+
+    // A tracked skill the catalog no longer lists
+    let workspace = fixture.workspace().path();
+    let mut tracker = FileTracker::new(workspace)?;
+    tracker.record_installation(&workspace.join(".agents/skills/retired/SKILL.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "skill".into());
+    tracker.save()?;
+    manager.list_global()?;
+
+    fs::write(&catalog, "version: 5\nagents: {}\nlanguages:\n  Plain: {}\nskills:\n  - source: 'https://github.com/bogus/skills/tree/main/remote'\n")?;
+    manager.list_global()?;
+    fs::write(&catalog, "version: 5\nagents: {}\nlanguages: {}\n")?;
+    manager.list_global()?;
+    fs::write(&catalog, "version: [broken")?;
+    assert!(manager.list_global().is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_list_global_shows_template_systems_origins_and_overrides() -> anyhow::Result<()>
+{
+    let fixture = LayeredFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.enable_layer(&workspace)?;
+    let mut manifest = crate::template_layer::SourceManifest::read(&fixture.root.path().join("templates"))?.unwrap_or_default();
+    manifest.uri = "https://example.invalid/baseline.git".into();
+    manifest.commit = Some("0123456789abcdef0123".into());
+    manifest.write(&fixture.root.path().join("templates"))?;
+
+    fixture.manager().list_global()?;
+    Ok(())
+}

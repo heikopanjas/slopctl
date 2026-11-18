@@ -219,6 +219,19 @@ pub fn collect_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(
     Ok(())
 }
 
+/// Picks the singular or plural form for `count` items, e.g. `plural(n, "entry", "entries")`
+pub(crate) fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str
+{
+    if count == 1
+    {
+        one
+    }
+    else
+    {
+        many
+    }
+}
+
 /// Asks the user yes/no questions
 ///
 /// Commands take a `Prompt` instead of reading the terminal directly, so tests can

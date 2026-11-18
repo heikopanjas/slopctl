@@ -203,7 +203,7 @@ fn test_classify_files_new() -> anyhow::Result<()>
     let mut map = HashMap::new();
     map.insert(target.clone(), rc("template content"));
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 1);
     assert!(matches!(&classified[0], FileClass::New { display, .. } if display == "new_file.md") == true);
     Ok(())
@@ -223,11 +223,11 @@ fn test_settle_current_merges_skips_merged_file_until_template_changes() -> anyh
 
     let mut map = HashMap::new();
     map.insert(normalize_path(&target), rc("template"));
-    let settled = settle_current_merges(classify_files(&map, workspace), &tracker)?;
+    let settled = settle_current_merges(classify_files(&map, workspace)?, &tracker);
     assert!(matches!(&settled[0], FileClass::Unchanged { .. }) == true, "an unedited merge of the current template needs no LLM call");
 
     map.insert(normalize_path(&target), rc("newer template"));
-    let settled = settle_current_merges(classify_files(&map, workspace), &tracker)?;
+    let settled = settle_current_merges(classify_files(&map, workspace)?, &tracker);
     assert!(matches!(&settled[0], FileClass::Diverged { .. }) == true, "a template change after the merge needs a new merge");
 
     Ok(())
@@ -245,7 +245,7 @@ fn test_classify_files_unchanged() -> anyhow::Result<()>
     let mut map = HashMap::new();
     map.insert(normalize_path(&target), rc("same content"));
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 1);
     assert!(matches!(&classified[0], FileClass::Unchanged { .. }) == true);
     Ok(())
@@ -263,7 +263,7 @@ fn test_classify_files_diverged() -> anyhow::Result<()>
     let mut map = HashMap::new();
     map.insert(normalize_path(&target), rc("new template content"));
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 1);
     assert!(matches!(&classified[0], FileClass::Diverged { .. }) == true);
     Ok(())
@@ -287,7 +287,7 @@ fn test_classify_files_mixed() -> anyhow::Result<()>
     map.insert(normalize_path(&unchanged_file), rc("same"));
     map.insert(normalize_path(&diverged_file), rc("template version"));
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 3);
 
     let new_count = classified.iter().filter(|c| matches!(c, FileClass::New { .. })).count();
@@ -298,15 +298,6 @@ fn test_classify_files_mixed() -> anyhow::Result<()>
     assert_eq!(unchanged_count, 1);
     assert_eq!(diverged_count, 1);
     Ok(())
-}
-
-#[test]
-fn test_plural()
-{
-    assert_eq!(plural(0), "s");
-    assert_eq!(plural(1), "");
-    assert_eq!(plural(2), "s");
-    assert_eq!(plural(100), "s");
 }
 
 #[test]
@@ -324,7 +315,7 @@ fn test_classify_files_sorted_by_display_name() -> anyhow::Result<()>
     map.insert(file_a, ResolvedContent { content: "a".into(), lang: Vec::new(), agent: Vec::new(), category: "language".to_string(), origin: None });
     map.insert(file_b, ResolvedContent { content: "b".into(), lang: Vec::new(), agent: Vec::new(), category: "language".to_string(), origin: None });
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     let displays: Vec<&str> = classified
         .iter()
         .map(|c| match c
@@ -453,7 +444,7 @@ fn test_classify_files_marks_agents_md_as_main() -> anyhow::Result<()>
     map.insert(normalize_path(&agents), rc("template agents"));
     map.insert(normalize_path(&other), rc("template instructions"));
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 2);
 
     let mut saw_main = false;
@@ -495,7 +486,7 @@ fn test_classify_files_changelog_only_diff_is_unchanged() -> anyhow::Result<()>
     let mut map = HashMap::new();
     map.insert(normalize_path(&target), rc(&template));
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 1);
     assert!(matches!(&classified[0], FileClass::Unchanged { .. }) == true);
     Ok(())
@@ -515,7 +506,7 @@ fn test_classify_files_template_half_differs_is_diverged() -> anyhow::Result<()>
     let mut map = HashMap::new();
     map.insert(normalize_path(&target), rc(template));
 
-    let classified = classify_files(&map, workspace);
+    let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 1);
     match &classified[0]
     {

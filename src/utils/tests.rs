@@ -344,3 +344,11 @@ fn test_collect_files_recursive_reports_unreadable_subdirectories() -> anyhow::R
     assert!(result.is_err() == true, "a subdirectory that cannot be read is reported");
     Ok(())
 }
+
+#[test]
+fn test_plural_picks_the_form_by_count()
+{
+    assert_eq!(plural(1, "entry", "entries"), "entry");
+    assert_eq!(plural(0, "", "s"), "s");
+    assert_eq!(plural(2, "", "s"), "s");
+}

@@ -600,13 +600,13 @@ fn test_remove_purge_preserves_customized_agents_md_when_tracked() -> anyhow::Re
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
 
-    let PurgeTargets { files, agents_md_skipped: skipped, .. } = manager.collect_purge_targets(workspace.path(), false)?;
+    let PurgeTargets { files, agents_md_skipped: skipped, .. } = purge_targets(&manager, false)?;
     assert!(skipped == true, "customized AGENTS.md should be flagged as skipped");
     let agents_md_canonical = fs::canonicalize(&agents_md)?;
     let queued = files.iter().any(|f| fs::canonicalize(f).map(|c| c == agents_md_canonical).unwrap_or(false));
     assert!(queued == false, "customized AGENTS.md must not appear in files_to_purge");
 
-    let PurgeTargets { files, agents_md_skipped: skipped, .. } = manager.collect_purge_targets(workspace.path(), true)?;
+    let PurgeTargets { files, agents_md_skipped: skipped, .. } = purge_targets(&manager, true)?;
     assert!(skipped == false);
     let queued = files.iter().any(|f| fs::canonicalize(f).map(|c| c == agents_md_canonical).unwrap_or(false));
     assert!(queued == true, "with --force AGENTS.md must be queued for deletion");
@@ -632,7 +632,7 @@ fn test_purge_skips_modified_changelog_marker_file() -> anyhow::Result<()>
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
 
-    let targets = manager.collect_purge_targets(workspace.path(), false)?;
+    let targets = purge_targets(&manager, false)?;
     assert!(targets.changelog_skipped.iter().any(|f| f.ends_with("UPDATES.md")) == true, "modified changelog file must be reported as skipped");
     assert!(targets.files.iter().any(|f| f.ends_with("UPDATES.md")) == false, "skipped changelog file must not be queued for deletion");
 
@@ -655,7 +655,7 @@ fn test_purge_force_queues_modified_changelog_marker_file() -> anyhow::Result<()
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
 
-    let targets = manager.collect_purge_targets(workspace.path(), true)?;
+    let targets = purge_targets(&manager, true)?;
     assert!(targets.changelog_skipped.is_empty() == true, "with --force no changelog file is skipped");
     assert!(targets.files.iter().any(|f| f.ends_with("UPDATES.md")) == true, "with --force the changelog file must be queued for deletion");
 
@@ -1132,4 +1132,11 @@ fn test_remove_purge_asks_before_deleting_and_honours_the_answer() -> anyhow::Re
     manager.remove_purge(false, false, &mut accepted)?;
     assert!(agent_file.exists() == false, "answering yes must delete the file");
     Ok(())
+}
+
+/// Purge targets of the manager's workspace, loaded the way `remove_purge` loads them
+fn purge_targets(manager: &TemplateManager, force: bool) -> anyhow::Result<PurgeTargets>
+{
+    let catalogs = crate::agent_overlay::load_effective_catalogs_lenient(&manager.config_dir, manager.global_dir.as_deref(), &manager.workspace)?;
+    manager.collect_purge_targets(&catalogs, &FileTracker::new(&manager.workspace)?, force)
 }

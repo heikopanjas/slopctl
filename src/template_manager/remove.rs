@@ -11,12 +11,12 @@ use super::TemplateManager;
 use crate::{
     Result, agent_defaults,
     agent_defaults::resolve_placeholder_path,
-    agent_overlay::load_effective_catalogs_lenient,
+    agent_overlay::{EffectiveCatalogs, load_effective_catalogs_lenient},
     bom,
     bom::BillOfMaterials,
     file_tracker::{FileStatus, FileTracker},
     template_engine,
-    utils::{Prompt, collect_files_recursive, remove_file_and_cleanup_parents}
+    utils::{Prompt, collect_files_recursive, plural, remove_file_and_cleanup_parents}
 };
 
 /// Files selected for purge plus the preservation decisions for user-owned content
@@ -105,6 +105,64 @@ fn split_changelog_preserved(candidates: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Pat
     candidates.into_iter().partition(|file| template_engine::file_contains_changelog_marker(file) == true)
 }
 
+/// What a `remove` run collected: candidate files, directories to drop when empty, and a description
+#[derive(Default)]
+struct Removal
+{
+    files:       Vec<PathBuf>,
+    dirs:        Vec<PathBuf>,
+    description: Vec<String>
+}
+
+/// Canonical paths of the listed files that exist
+fn existing_canonical(files: Option<&[PathBuf]>) -> impl Iterator<Item = PathBuf> + '_
+{
+    files.into_iter().flatten().filter_map(|file| fs::canonicalize(file).ok())
+}
+
+/// Absolute paths of the tracked files of `category` that exist
+fn tracked_existing(tracker: &FileTracker, category: &str, workspace: &Path) -> Vec<PathBuf>
+{
+    tracker.get_entries_by_category(category).into_iter().map(|(rel_path, _)| workspace.join(rel_path)).filter(|path| path.exists() == true).collect()
+}
+
+/// Adds every skill directory below `dir` and all their files; a missing directory adds nothing
+fn scan_skill_dirs(dir: &Path, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>)
+{
+    for skill in fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir() == true)
+    {
+        let _ = collect_files_recursive(&skill, files);
+        dirs.push(skill);
+    }
+}
+
+/// Deletes a file and drops its tracker entry; a failure is reported and keeps the entry
+fn delete_tracked_file(file: &Path, tracker: &mut FileTracker) -> bool
+{
+    match remove_file_and_cleanup_parents(file)
+    {
+        | Ok(()) =>
+        {
+            tracker.remove_entry(file);
+            true
+        }
+        | Err(e) =>
+        {
+            eprintln!("{} Failed to remove {}: {}", "✗".red(), file.display(), e);
+            false
+        }
+    }
+}
+
+/// Removes the directories that are empty, deepest first as given
+fn remove_empty_dirs(dirs: &[PathBuf])
+{
+    for dir in dirs.iter().filter(|dir| fs::remove_dir(dir).is_ok() == true)
+    {
+        println!("{} Removed empty directory {}", "✓".green(), dir.display());
+    }
+}
+
 impl TemplateManager
 {
     /// Remove agent-specific and/or language-specific files from the current directory
@@ -136,344 +194,41 @@ impl TemplateManager
         {
             eprintln!("{} {}", "!".yellow(), mismatch);
         }
-        let has_agent_target = agent.is_some();
-        let has_lang_target = lang.is_some();
+        let mut file_tracker = FileTracker::new(current_dir)?;
         let remove_all = agent.is_none() && lang.is_none();
 
-        let mut files_to_remove: Vec<PathBuf> = Vec::new();
-        let mut description_parts: Vec<String> = Vec::new();
-        let mut dirs_to_cleanup: Vec<PathBuf> = Vec::new();
-        let mut agent_dirs: Vec<PathBuf> = Vec::new();
-
-        // Collect agent files when agent or --all is requested.
-        // Tries BoM first (templates.yml); falls back to FileTracker when the
-        // agent/template entry was removed after installation.
-        if has_agent_target == true || remove_all == true
+        let mut removal = Removal::default();
+        // Directories of the agent being removed; tracked files inside them go with the agent.
+        let agent_dirs = match agent
         {
-            let file_tracker = FileTracker::new(current_dir)?;
-            let agent_catalog = &catalogs.agents;
-            let bom = Some(BillOfMaterials::from_template_config(&catalogs.templates));
-
-            if let Some(agent_name) = agent
+            | Some(agent_name) => self.collect_agent_files(&catalogs, &file_tracker, agent_name, &mut removal),
+            | None if remove_all == true =>
             {
-                agent_dirs = self.agent_workspace_dirs(agent_catalog, agent_name);
-
-                let found_in_bom = if let Some(ref bom) = bom &&
-                    bom.has_agent(agent_name) == true
-                {
-                    if let Some(agent_files) = bom.get_agent_files(agent_name)
-                    {
-                        files_to_remove.extend(agent_files.iter().filter(|f| f.exists()).filter_map(|f| fs::canonicalize(f).ok()));
-                    }
-                    true
-                }
-                else
-                {
-                    false
-                };
-
-                // Supplement with tracked files owned solely by this agent. Ownership is
-                // authoritative and catalog-free, so this also covers agents removed from
-                // templates.yml after installation. Shared entries (other owners remain)
-                // are not deletion candidates; their ownership is released tracker-wide
-                // after the removal loop.
-                let mut owner_matches = 0usize;
-                for (rel_path, meta) in file_tracker.get_entries()
-                {
-                    let abs_path = current_dir.join(&rel_path);
-                    if meta.has_agent(agent_name) == true &&
-                        meta.agent.len() == 1 &&
-                        meta.lang.is_empty() == true &&
-                        meta.category != "main" &&
-                        abs_path.exists() == true &&
-                        files_to_remove.contains(&abs_path) == false
-                    {
-                        files_to_remove.push(abs_path);
-                        owner_matches += 1;
-                    }
-                }
-                if found_in_bom == false && owner_matches > 0
-                {
-                    println!("{} Agent '{}' not in templates.yml, using installation records", "→".blue(), agent_name.yellow());
-                }
-
-                // Collect skill files under this agent's skill dir via filesystem scan
-                // (catches untracked/manually placed skills that FileTracker misses).
-                // Skip userprofile-based dirs because those are user-global and may
-                // contain agent-internal files or other workspaces' skills.
-                let userprofile = &self.home;
-                if let Some(raw_skill_dir) = agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent_name) &&
-                    raw_skill_dir.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true
-                {
-                    let skill_dir = resolve_placeholder_path(raw_skill_dir, current_dir, userprofile);
-                    if skill_dir.exists() == true &&
-                        let Ok(entries) = fs::read_dir(&skill_dir)
-                    {
-                        for entry in entries.flatten()
-                        {
-                            if entry.path().is_dir() == true
-                            {
-                                dirs_to_cleanup.push(entry.path());
-                                let mut skill_files = Vec::new();
-                                let _ = collect_files_recursive(&entry.path(), &mut skill_files);
-                                for f in skill_files
-                                {
-                                    if files_to_remove.contains(&f) == false
-                                    {
-                                        files_to_remove.push(f);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Supplement with tracked skill files that belong to this agent
-                // (covers paths outside the standard skill directory tree)
-                let skill_entries = file_tracker.get_entries_by_category("skill");
-                for (rel_path, _) in skill_entries
-                {
-                    let abs_path = current_dir.join(&rel_path);
-                    if abs_path.exists() == true && Self::path_belongs_to_agent(&abs_path, &agent_dirs) == true && files_to_remove.contains(&abs_path) == false
-                    {
-                        if let Some(skill_root) = Self::skill_root_from_path(&abs_path)
-                        {
-                            dirs_to_cleanup.push(skill_root);
-                        }
-                        files_to_remove.push(abs_path);
-                    }
-                }
-
-                // For cross-client agents, decide what happens to .agents/skills/.
-                // If this is the last cross-client agent in the workspace, collect its
-                // contents for deletion so orphaned skills don't accumulate.
-                // If another cross-client agent is still installed, preserve the directory
-                // and print an informational note so the user knows why it was skipped.
-                if agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true
-                {
-                    let other_cross_client: Vec<String> = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, current_dir)
-                        .into_iter()
-                        .filter(|other| *other != agent_name && agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, other) == true)
-                        .collect();
-
-                    let cross_client_dir = resolve_placeholder_path(agent_defaults::CROSS_CLIENT_SKILL_DIR, current_dir, userprofile);
-
-                    if other_cross_client.is_empty() == true
-                    {
-                        if cross_client_dir.exists() == true &&
-                            let Ok(entries) = fs::read_dir(&cross_client_dir)
-                        {
-                            for entry in entries.flatten()
-                            {
-                                if entry.path().is_dir() == true
-                                {
-                                    dirs_to_cleanup.push(entry.path());
-                                    let mut skill_files = Vec::new();
-                                    let _ = collect_files_recursive(&entry.path(), &mut skill_files);
-                                    for f in skill_files
-                                    {
-                                        // Skip skills that belong to a language installation — those
-                                        // must survive agent removal. Only agent-specific and
-                                        // top-level skills (no language owners) are orphaned when
-                                        // the last cross-client agent leaves. Untracked files are
-                                        // collected too; the user-file gate keeps them.
-                                        let is_lang_skill = file_tracker.get_metadata(&f).map(|meta| meta.lang.is_empty() == false).unwrap_or(false);
-
-                                        if is_lang_skill == false && files_to_remove.contains(&f) == false
-                                        {
-                                            files_to_remove.push(f);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        let agents_list = other_cross_client.join(", ");
-                        println!("{} Keeping {} (still in use by: {})", "→".blue(), agent_defaults::CROSS_CLIENT_SKILL_DIR, agents_list.yellow());
-                    }
-                }
-
-                description_parts.push(format!("agent '{}'", agent_name.yellow()));
-                dirs_to_cleanup.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, current_dir));
+                self.collect_all_agent_files(&catalogs, &file_tracker, &mut removal);
+                Vec::new()
             }
-            else
-            {
-                // --all: collect agent files from BoM if available, canonicalized
-                // to absolute paths so they dedup correctly against FileTracker entries.
-                if let Some(ref bom) = bom
-                {
-                    let agent_names = bom.get_agent_names();
-                    for name in &agent_names
-                    {
-                        if let Some(agent_files) = bom.get_agent_files(name)
-                        {
-                            files_to_remove.extend(agent_files.iter().filter(|f| f.exists()).filter_map(|f| fs::canonicalize(f).ok()));
-                        }
-                    }
-                }
-
-                // Supplement with tracked agent files not already collected from BoM
-                let agent_entries = file_tracker.get_entries_by_category("agent");
-                for (rel_path, _) in agent_entries
-                {
-                    let abs_path = current_dir.join(&rel_path);
-                    if abs_path.exists() == true && files_to_remove.contains(&abs_path) == false
-                    {
-                        files_to_remove.push(abs_path);
-                    }
-                }
-
-                // Scan workspace-scoped agent skill directories on filesystem to catch
-                // untracked/manually placed skills. Userprofile-based dirs are excluded;
-                // those are covered by the FileTracker sweep below.
-                let userprofile = &self.home;
-                let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(agent_catalog, current_dir, userprofile);
-                for dir in &skill_search_dirs
-                {
-                    if dir.exists() == true &&
-                        let Ok(entries) = fs::read_dir(dir)
-                    {
-                        for entry in entries.flatten()
-                        {
-                            if entry.path().is_dir() == true
-                            {
-                                dirs_to_cleanup.push(entry.path());
-                                let mut skill_files = Vec::new();
-                                let _ = collect_files_recursive(&entry.path(), &mut skill_files);
-                                for f in skill_files
-                                {
-                                    if files_to_remove.contains(&f) == false
-                                    {
-                                        files_to_remove.push(f);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Supplement with tracked skill files not already collected from filesystem
-                let skill_entries = file_tracker.get_entries_by_category("skill");
-                for (rel_path, _) in skill_entries
-                {
-                    let abs_path = current_dir.join(&rel_path);
-                    if abs_path.exists() == true && files_to_remove.contains(&abs_path) == false
-                    {
-                        if let Some(skill_root) = Self::skill_root_from_path(&abs_path)
-                        {
-                            dirs_to_cleanup.push(skill_root);
-                        }
-                        files_to_remove.push(abs_path);
-                    }
-                }
-
-                description_parts.push("all agents and skills".to_string());
-                for name in agent_defaults::list_agent_names_from_catalog(agent_catalog)
-                {
-                    dirs_to_cleanup.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, name, current_dir));
-                }
-            }
+            | None => Vec::new()
+        };
+        if let Some(lang_name) = lang
+        {
+            self.collect_language_files(&catalogs, &file_tracker, lang_name, &mut removal);
         }
 
-        // Collect language disk files when --lang is requested.
-        // The current catalog discovers untracked files, while installation
-        // records remain authoritative for every tracked language-owned file.
-        if has_lang_target == true
-        {
-            let lang_name = lang.unwrap();
-
-            let config = &catalogs.templates;
-            let found_in_config = if config.languages.contains_key(lang_name) == true
-            {
-                if let Ok(file_mappings) = bom::resolve_language_files(lang_name, config)
-                {
-                    for mapping in file_mappings
-                    {
-                        if let Some(path) = BillOfMaterials::resolve_workspace_path(&mapping.target)
-                        {
-                            let abs_path = current_dir.join(path);
-                            if abs_path.exists() == true && files_to_remove.contains(&abs_path) == false
-                            {
-                                files_to_remove.push(abs_path);
-                            }
-                        }
-                    }
-                }
-                if let Ok(lang_skills) = bom::resolve_language_skills(lang_name, config)
-                {
-                    let userprofile = &self.home;
-                    let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, userprofile);
-                    for skill in lang_skills
-                    {
-                        for search_dir in &skill_search_dirs
-                        {
-                            let candidate = search_dir.join(skill.derive_name());
-                            if candidate.is_dir() == true
-                            {
-                                dirs_to_cleanup.push(candidate.clone());
-                                let mut skill_files = Vec::new();
-                                collect_files_recursive(&candidate, &mut skill_files)?;
-                                for f in skill_files
-                                {
-                                    if files_to_remove.contains(&f) == false
-                                    {
-                                        files_to_remove.push(f);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                true
-            }
-            else
-            {
-                false
-            };
-
-            if found_in_config == false
-            {
-                println!("{} Language '{}' not in templates.yml, using installation records", "→".blue(), lang_name.yellow());
-            }
-
-            let file_tracker = FileTracker::new(current_dir)?;
-            let all_entries = file_tracker.get_entries();
-            for (rel_path, meta) in all_entries
-            {
-                let abs_path = current_dir.join(&rel_path);
-                if meta.has_lang(lang_name) == true && meta.category != "main" && abs_path.exists() == true && files_to_remove.contains(&abs_path) == false
-                {
-                    if meta.category == "skill" &&
-                        let Some(skill_root) = Self::skill_root_from_path(&abs_path)
-                    {
-                        dirs_to_cleanup.push(skill_root);
-                    }
-                    files_to_remove.push(abs_path);
-                }
-            }
-
-            description_parts.push(format!("language '{}'", lang_name.yellow()));
-        }
-
-        files_to_remove.sort();
-        files_to_remove.dedup();
-
+        let Removal { mut files, mut dirs, description } = removal;
+        files.sort();
+        files.dedup();
         // Preserve user-owned changelog files regardless of how they were collected:
         // their log history is not stale template state.
-        let (changelog_kept, deletable) = split_changelog_preserved(files_to_remove);
-        let mut file_tracker = FileTracker::new(current_dir)?;
-        let (deletable, kept) = split_user_owned(deletable, &file_tracker, force)?;
-        files_to_remove = deletable;
+        let (changelog_kept, deletable) = split_changelog_preserved(files);
+        let (files_to_remove, kept) = split_user_owned(deletable, &file_tracker, force)?;
 
-        dirs_to_cleanup.sort_by(|left, right| right.components().count().cmp(&left.components().count()).then_with(|| left.cmp(right)));
-        dirs_to_cleanup.dedup();
-        dirs_to_cleanup.retain(|dir| dir.exists() == true);
+        dirs.sort_by(|left, right| right.components().count().cmp(&left.components().count()).then_with(|| left.cmp(right)));
+        dirs.dedup();
+        dirs.retain(|dir| dir.exists() == true);
 
-        let description = description_parts.join(", ");
+        let description = description.join(", ");
 
-        if files_to_remove.is_empty() == true && dirs_to_cleanup.is_empty() == true && changelog_kept.is_empty() == true && kept.is_empty() == true
+        if files_to_remove.is_empty() == true && dirs.is_empty() == true && changelog_kept.is_empty() == true && kept.is_empty() == true
         {
             println!("{} No files found for {} in current directory", "→".blue(), description);
             return Ok(());
@@ -482,26 +237,19 @@ impl TemplateManager
         if dry_run == true
         {
             println!("\n{} Files that would be deleted for {}:", "→".blue(), description);
-
             for file in &files_to_remove
             {
                 println!("  {} {}", "●".red(), file.display());
             }
-
             for file in &changelog_kept
             {
                 println!("  {} {} (kept - log entries preserved)", "○".yellow(), file.display());
             }
             report_kept(&kept);
-
-            for dir in &dirs_to_cleanup
+            for dir in &dirs
             {
-                if dir.exists() == true
-                {
-                    println!("  {} {} (removed if empty)", "○".yellow(), dir.display());
-                }
+                println!("  {} {} (removed if empty)", "○".yellow(), dir.display());
             }
-
             println!("\n{} Dry run complete. No files were modified.", "✓".green());
             return Ok(());
         }
@@ -523,45 +271,32 @@ impl TemplateManager
         let mut removed_count = 0;
         for file in &files_to_remove
         {
-            if has_lang_target == true &&
-                let Some(lang_name) = lang
+            if let Some(lang_name) = lang
             {
                 file_tracker.release_lang(file, lang_name);
             }
-            if has_agent_target == true &&
-                let Some(agent_name) = agent
+            if let Some(agent_name) = agent
             {
                 file_tracker.release_agent(file, agent_name);
             }
 
-            let is_main_file = file.file_name().is_some_and(|name| name == "AGENTS.md");
             // Tracked files that physically live inside the agent's directory tree are
             // removed with that agent. Language skills (lang != LANG_NONE, agent == [])
             // are installed into the native skill dir of native-only agents like Claude;
             // the tracker records them as lang-owned, so is_unreferenced() stays false.
             // Untracked and modified files never reach this point (split_user_owned).
-            let in_agent_dir = has_agent_target == true && Self::path_belongs_to_agent(file, &agent_dirs) == true;
-            let should_remove = remove_all == true || in_agent_dir == true || (is_main_file == false && file_tracker.is_unreferenced(file) == true);
+            let is_main_file = file.file_name().is_some_and(|name| name == "AGENTS.md");
+            let should_remove =
+                remove_all == true || Self::path_belongs_to_agent(file, &agent_dirs) == true || (is_main_file == false && file_tracker.is_unreferenced(file) == true);
 
-            if should_remove == true
-            {
-                match remove_file_and_cleanup_parents(file)
-                {
-                    | Ok(_) =>
-                    {
-                        file_tracker.remove_entry(file);
-                        println!("{} Removed {}", "✓".green(), file.display());
-                        removed_count += 1;
-                    }
-                    | Err(e) =>
-                    {
-                        eprintln!("{} Failed to remove {}: {}", "✗".red(), file.display(), e);
-                    }
-                }
-            }
-            else
+            if should_remove == false
             {
                 println!("{} Kept {} (still referenced)", "→".blue(), file.display().to_string().yellow());
+            }
+            else if delete_tracked_file(file, &mut file_tracker) == true
+            {
+                println!("{} Removed {}", "✓".green(), file.display());
+                removed_count += 1;
             }
         }
 
@@ -572,26 +307,17 @@ impl TemplateManager
 
         // Main AGENTS.md stays on disk during normal remove operations, so release
         // ownership there explicitly even when it was not in the deletion candidate list.
-        if has_lang_target == true
+        if let Some(lang_name) = lang
         {
-            let lang_name = lang.unwrap();
             file_tracker.clear_lang_owner(lang_name);
         }
-        if has_agent_target == true
+        if let Some(agent_name) = agent
         {
-            let agent_name = agent.unwrap();
             file_tracker.clear_agent_owner(agent_name);
         }
 
         file_tracker.save()?;
-
-        for dir in &dirs_to_cleanup
-        {
-            if dir.exists() == true && fs::remove_dir(dir).is_ok() == true
-            {
-                println!("{} Removed empty directory {}", "✓".green(), dir.display());
-            }
-        }
+        remove_empty_dirs(&dirs);
 
         println!("\n{} Removed {} file(s) for {}", "✓".green(), removed_count, description);
         if kept.is_empty() == false
@@ -600,6 +326,156 @@ impl TemplateManager
         }
 
         Ok(())
+    }
+
+    /// Collects the files of one agent and returns the agent's workspace directories
+    ///
+    /// Sources are the Bill of Materials, tracked files owned by this agent alone, the agent's
+    /// workspace skill directory, and tracked skill files inside the agent's directories. The
+    /// last cross-client agent also takes the cross-client skills that no language owns.
+    fn collect_agent_files(&self, catalogs: &EffectiveCatalogs, tracker: &FileTracker, agent_name: &str, removal: &mut Removal) -> Vec<PathBuf>
+    {
+        let current_dir = &self.workspace;
+        let agent_catalog = &catalogs.agents;
+        let agent_dirs = self.agent_workspace_dirs(agent_catalog, agent_name);
+
+        let bom = BillOfMaterials::from_template_config(&catalogs.templates);
+        removal.files.extend(existing_canonical(bom.get_agent_files(agent_name)));
+
+        // Tracked files owned by this agent alone. Ownership is authoritative and catalog-free, so
+        // this also covers agents removed from templates.yml after installation. Shared entries
+        // (other owners remain) are not deletion candidates; their ownership is released
+        // tracker-wide after the removal loop.
+        let owned: Vec<PathBuf> = tracker
+            .get_entries()
+            .into_iter()
+            .filter(|(_, meta)| meta.agent == [agent_name] && meta.lang.is_empty() == true && meta.category != "main")
+            .map(|(rel_path, _)| current_dir.join(rel_path))
+            .filter(|path| path.exists() == true)
+            .collect();
+        if bom.has_agent(agent_name) == false && owned.is_empty() == false
+        {
+            println!("{} Agent '{}' not in templates.yml, using installation records", "→".blue(), agent_name.yellow());
+        }
+        removal.files.extend(owned);
+
+        // Skill directories catch untracked, manually placed skills. A `$userprofile` skill dir is
+        // user-global and may hold agent-internal files or other workspaces' skills, so it is skipped.
+        if let Some(raw_skill_dir) =
+            agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent_name).filter(|raw| raw.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true)
+        {
+            scan_skill_dirs(&resolve_placeholder_path(raw_skill_dir, current_dir, &self.home), &mut removal.dirs, &mut removal.files);
+        }
+
+        // Tracked skill files of this agent outside the standard skill directory tree
+        for path in tracked_existing(tracker, "skill", current_dir).into_iter().filter(|path| Self::path_belongs_to_agent(path, &agent_dirs) == true)
+        {
+            removal.dirs.extend(Self::skill_root_from_path(&path));
+            removal.files.push(path);
+        }
+
+        // The last cross-client agent takes the orphaned skills in .agents/skills/; while another
+        // one is installed, the directory stays.
+        if agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true
+        {
+            let other_cross_client: Vec<String> = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, current_dir)
+                .into_iter()
+                .filter(|other| *other != agent_name)
+                .filter(|other| agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, other) == true)
+                .collect();
+            if other_cross_client.is_empty() == true
+            {
+                let cross_client_dir = resolve_placeholder_path(agent_defaults::CROSS_CLIENT_SKILL_DIR, current_dir, &self.home);
+                let mut skill_files = Vec::new();
+                scan_skill_dirs(&cross_client_dir, &mut removal.dirs, &mut skill_files);
+                // Language skills survive agent removal. Untracked files are collected too; the
+                // user-file gate keeps them.
+                removal.files.extend(skill_files.into_iter().filter(|file| tracker.get_metadata(file).is_none_or(|meta| meta.lang.is_empty()) == true));
+            }
+            else
+            {
+                println!("{} Keeping {} (still in use by: {})", "→".blue(), agent_defaults::CROSS_CLIENT_SKILL_DIR, other_cross_client.join(", ").yellow());
+            }
+        }
+
+        removal.description.push(format!("agent '{}'", agent_name.yellow()));
+        removal.dirs.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, current_dir));
+        agent_dirs
+    }
+
+    /// Collects the files of every agent and every skill (`remove` without `--agent` or `--lang`)
+    fn collect_all_agent_files(&self, catalogs: &EffectiveCatalogs, tracker: &FileTracker, removal: &mut Removal)
+    {
+        let current_dir = &self.workspace;
+        let agent_catalog = &catalogs.agents;
+        let bom = BillOfMaterials::from_template_config(&catalogs.templates);
+        for name in bom.get_agent_names()
+        {
+            removal.files.extend(existing_canonical(bom.get_agent_files(&name)));
+        }
+        removal.files.extend(tracked_existing(tracker, "agent", current_dir));
+
+        // Workspace skill directories catch untracked skills; `$userprofile` ones are left alone.
+        for dir in agent_defaults::get_workspace_skill_search_dirs_from_catalog(agent_catalog, current_dir, &self.home)
+        {
+            scan_skill_dirs(&dir, &mut removal.dirs, &mut removal.files);
+        }
+        for path in tracked_existing(tracker, "skill", current_dir)
+        {
+            removal.dirs.extend(Self::skill_root_from_path(&path));
+            removal.files.push(path);
+        }
+
+        removal.description.push("all agents and skills".to_string());
+        for name in agent_defaults::list_agent_names_from_catalog(agent_catalog)
+        {
+            removal.dirs.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, name, current_dir));
+        }
+    }
+
+    /// Collects the files of one language
+    ///
+    /// The current catalog discovers untracked files, while installation records remain
+    /// authoritative for every tracked language-owned file.
+    fn collect_language_files(&self, catalogs: &EffectiveCatalogs, tracker: &FileTracker, lang_name: &str, removal: &mut Removal)
+    {
+        let current_dir = &self.workspace;
+        let config = &catalogs.templates;
+        if config.languages.contains_key(lang_name) == true
+        {
+            for mapping in bom::resolve_language_files(lang_name, config).into_iter().flatten()
+            {
+                removal.files.extend(BillOfMaterials::resolve_workspace_path(&mapping.target).map(|path| current_dir.join(path)).filter(|path| path.exists() == true));
+            }
+            let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, &self.home);
+            for skill in bom::resolve_language_skills(lang_name, config).into_iter().flatten()
+            {
+                for candidate in skill_search_dirs.iter().map(|dir| dir.join(skill.derive_name())).filter(|candidate| candidate.is_dir() == true)
+                {
+                    let _ = collect_files_recursive(&candidate, &mut removal.files);
+                    removal.dirs.push(candidate);
+                }
+            }
+        }
+        else
+        {
+            println!("{} Language '{}' not in templates.yml, using installation records", "→".blue(), lang_name.yellow());
+        }
+
+        for (rel_path, meta) in tracker.get_entries()
+        {
+            let abs_path = current_dir.join(&rel_path);
+            if meta.has_lang(lang_name) == true && meta.category != "main" && abs_path.exists() == true
+            {
+                if meta.category == "skill"
+                {
+                    removal.dirs.extend(Self::skill_root_from_path(&abs_path));
+                }
+                removal.files.push(abs_path);
+            }
+        }
+
+        removal.description.push(format!("language '{}'", lang_name.yellow()));
     }
 
     /// Remove every tracked file that one template system provided
@@ -640,15 +516,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        let heading = if dry_run == true
-        {
-            "Files that would be deleted"
-        }
-        else
-        {
-            "Files to be removed"
-        };
-        println!("\n{} {} for template system '{}':", "→".blue(), heading, source.yellow());
+        println!("\n{} Files from template system '{}':", "→".blue(), source.yellow());
         for file in &files_to_remove
         {
             println!("  {} {}", "●".red(), file.display());
@@ -660,19 +528,7 @@ impl TemplateManager
         report_kept(&kept);
         if missing.is_empty() == false
         {
-            println!(
-                "  {} {} tracker entr{} for files already deleted",
-                "○".yellow(),
-                missing.len(),
-                if missing.len() == 1
-                {
-                    "y"
-                }
-                else
-                {
-                    "ies"
-                }
-            );
+            println!("  {} {} tracker {} for files already deleted", "○".yellow(), missing.len(), plural(missing.len(), "entry", "entries"));
         }
 
         if dry_run == true
@@ -686,19 +542,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        let mut removed_count = 0;
-        for file in &files_to_remove
-        {
-            match remove_file_and_cleanup_parents(file)
-            {
-                | Ok(_) =>
-                {
-                    file_tracker.remove_entry(file);
-                    removed_count += 1;
-                }
-                | Err(e) => eprintln!("{} Failed to remove {}: {}", "✗".red(), file.display(), e)
-            }
-        }
+        let removed_count = files_to_remove.iter().filter(|file| delete_tracked_file(file, &mut file_tracker) == true).count();
         for file in &missing
         {
             file_tracker.remove_entry(file);
@@ -729,7 +573,10 @@ impl TemplateManager
         let current_dir = &self.workspace;
         let _ = self.try_migrate_tracker(current_dir, dry_run == false);
 
-        let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } = self.collect_purge_targets(current_dir, force)?;
+        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
+        let mut file_tracker = FileTracker::new(current_dir)?;
+        let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } =
+            self.collect_purge_targets(&catalogs, &file_tracker, force)?;
 
         if files_to_purge.is_empty() == true && agents_md_skipped == false && changelog_skipped.is_empty() == true && kept.is_empty() == true
         {
@@ -767,36 +614,18 @@ impl TemplateManager
             return Ok(());
         }
 
-        let mut file_tracker = FileTracker::new(current_dir)?;
-
-        let mut purged_count = 0;
-        for file in &files_to_purge
-        {
-            println!("{} Removing {}", "→".blue(), file.display().to_string().yellow());
-            if let Err(e) = remove_file_and_cleanup_parents(file)
-            {
-                eprintln!("{} Failed to remove {}: {}", "✗".red(), file.display(), e);
-            }
-            else
-            {
-                purged_count += 1;
-                file_tracker.remove_entry(file);
-            }
-        }
-
+        let purged_count = files_to_purge
+            .iter()
+            .inspect(|file| println!("{} Removing {}", "→".blue(), file.display().to_string().yellow()))
+            .filter(|file| delete_tracked_file(file, &mut file_tracker) == true)
+            .count();
         file_tracker.save()?;
 
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
-        for name in agent_defaults::list_agent_names_from_catalog(&catalogs.agents)
-        {
-            for dir in agent_defaults::get_workspace_marker_dirs_from_catalog(&catalogs.agents, name, current_dir)
-            {
-                if dir.exists() == true && fs::remove_dir(&dir).is_ok() == true
-                {
-                    println!("{} Removed empty directory {}", "✓".green(), dir.display());
-                }
-            }
-        }
+        let marker_dirs: Vec<PathBuf> = agent_defaults::list_agent_names_from_catalog(&catalogs.agents)
+            .into_iter()
+            .flat_map(|name| agent_defaults::get_workspace_marker_dirs_from_catalog(&catalogs.agents, name, current_dir))
+            .collect();
+        remove_empty_dirs(&marker_dirs);
 
         if agents_md_skipped == true
         {
@@ -836,102 +665,51 @@ impl TemplateManager
     /// # Errors
     ///
     /// Returns an error if reading AGENTS.md fails.
-    fn collect_purge_targets(&self, current_dir: &Path, force: bool) -> Result<PurgeTargets>
+    fn collect_purge_targets(&self, catalogs: &EffectiveCatalogs, file_tracker: &FileTracker, force: bool) -> Result<PurgeTargets>
     {
-        let mut files_to_purge: Vec<PathBuf> = Vec::new();
+        let current_dir = &self.workspace;
+        // BoM files are canonicalized so they dedup against tracker entries.
+        let bom = BillOfMaterials::from_template_config(&catalogs.templates);
+        let mut files_to_purge: Vec<PathBuf> = bom.get_agent_names().iter().flat_map(|agent| existing_canonical(bom.get_agent_files(agent))).collect();
 
-        // Collect agent files from BoM (template-defined), canonicalized to
-        // absolute paths so they dedup correctly against FileTracker entries.
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
-        {
-            let bom = BillOfMaterials::from_template_config(&catalogs.templates);
-            for agent in &bom.get_agent_names()
-            {
-                if let Some(files) = bom.get_agent_files(agent)
-                {
-                    for file in files
-                    {
-                        if file.exists() == true &&
-                            let Ok(canonical) = fs::canonicalize(file)
-                        {
-                            files_to_purge.push(canonical);
-                        }
-                    }
-                }
-            }
-        }
+        // Every tracked file of the workspace (catches top-level skills and files from older slopctl versions)
+        files_to_purge.extend(file_tracker.get_entries().into_iter().map(|(rel_path, _)| current_dir.join(rel_path)).filter(|path| path.exists() == true));
 
-        // Merge all FileTracker entries for the workspace (catches top-level skills
-        // and files from older slopctl versions).
-        let file_tracker = FileTracker::new(current_dir)?;
-        for (rel_path, _) in file_tracker.get_entries()
+        // Workspace skill directories catch untracked, manually placed skills; `$userprofile` ones are left alone.
+        let mut skill_dirs = Vec::new();
+        for dir in agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, &self.home)
         {
-            let abs_path = current_dir.join(&rel_path);
-            if abs_path.exists() == true
-            {
-                files_to_purge.push(abs_path);
-            }
-        }
-
-        // Scan workspace-scoped agent skill directories on disk to catch untracked/manually
-        // placed skills. Userprofile-based dirs are excluded.
-        let userprofile = &self.home;
-        let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, userprofile);
-        for dir in &skill_search_dirs
-        {
-            if dir.exists() == true &&
-                let Ok(entries) = fs::read_dir(dir)
-            {
-                for entry in entries.flatten()
-                {
-                    if entry.path().is_dir() == true
-                    {
-                        let mut skill_files = Vec::new();
-                        let _ = collect_files_recursive(&entry.path(), &mut skill_files);
-                        files_to_purge.extend(skill_files);
-                    }
-                }
-            }
+            scan_skill_dirs(&dir, &mut skill_dirs, &mut files_to_purge);
         }
 
         files_to_purge.sort();
         files_to_purge.dedup();
 
-        // Resolve AGENTS.md handling
+        // A customized AGENTS.md stays unless forced; an uncustomized one is purged even when untracked.
         let agents_md_path = current_dir.join("AGENTS.md");
         let mut agents_md_skipped = false;
         if agents_md_path.exists() == true
         {
-            let agents_md_customized = template_engine::is_file_customized(&agents_md_path)?;
-            let agents_md_canonical = fs::canonicalize(&agents_md_path).unwrap_or_else(|_| agents_md_path.clone());
-
-            if agents_md_customized == true && force == false
-            {
-                agents_md_skipped = true;
-                files_to_purge.retain(|f| {
-                    let canonical = fs::canonicalize(f).unwrap_or_else(|_| f.clone());
-                    canonical != agents_md_canonical
-                });
-            }
-            else if files_to_purge.iter().any(|f| {
-                let canonical = fs::canonicalize(f).unwrap_or_else(|_| f.clone());
-                canonical == agents_md_canonical
-            }) == false
+            let agents_md_canonical = fs::canonicalize(&agents_md_path).unwrap_or(agents_md_path.clone());
+            files_to_purge.retain(|file| fs::canonicalize(file).unwrap_or(file.clone()) != agents_md_canonical);
+            agents_md_skipped = template_engine::is_file_customized(&agents_md_path)? == true && force == false;
+            if agents_md_skipped == false
             {
                 files_to_purge.push(agents_md_path.clone());
             }
         }
 
         // Preserve user-owned changelog files (marker present); --force overrides.
-        let mut changelog_skipped: Vec<PathBuf> = Vec::new();
-        if force == false
+        let (changelog_skipped, files_to_purge) = if force == true
         {
-            let (skipped, kept) = split_changelog_preserved(files_to_purge);
-            files_to_purge = kept;
-            changelog_skipped = skipped;
+            (Vec::new(), files_to_purge)
         }
+        else
+        {
+            split_changelog_preserved(files_to_purge)
+        };
 
-        let (files_to_purge, kept) = split_user_owned(files_to_purge, &file_tracker, force)?;
+        let (files_to_purge, kept) = split_user_owned(files_to_purge, file_tracker, force)?;
 
         Ok(PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept })
     }
@@ -944,18 +722,15 @@ impl TemplateManager
     fn agent_workspace_dirs(&self, catalog: &agent_defaults::AgentCatalog, agent_name: &str) -> Vec<PathBuf>
     {
         let mut dirs_list = agent_defaults::get_workspace_marker_dirs_from_catalog(catalog, agent_name, &self.workspace);
-        for raw in
-            [agent_defaults::get_skill_dir_from_catalog(catalog, agent_name), agent_defaults::get_prompt_dir_from_catalog(catalog, agent_name)].into_iter().flatten()
-        {
-            if raw.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true
-            {
-                let resolved = resolve_placeholder_path(raw, &self.workspace, &self.home);
-                if dirs_list.contains(&resolved) == false
-                {
-                    dirs_list.push(resolved);
-                }
-            }
-        }
+        dirs_list.extend(
+            [agent_defaults::get_skill_dir_from_catalog(catalog, agent_name), agent_defaults::get_prompt_dir_from_catalog(catalog, agent_name)]
+                .into_iter()
+                .flatten()
+                .filter(|raw| raw.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true)
+                .map(|raw| resolve_placeholder_path(raw, &self.workspace, &self.home))
+        );
+        dirs_list.sort();
+        dirs_list.dedup();
         dirs_list
     }
 

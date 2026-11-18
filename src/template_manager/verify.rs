@@ -162,88 +162,35 @@ impl TemplateManager
     {
         println!("{} Local file integrity", "→".blue());
 
+        // Sections in a fixed order, groups sorted by name, so the report is stable
+        let mut sources: Vec<&str> = config.main.iter().map(|main| main.source.as_str()).collect();
+        for (_, agent) in sorted_by_name(&config.agents)
+        {
+            sources.extend(agent.instructions.iter().chain(&agent.prompts).map(|mapping| mapping.source.as_str()));
+            sources.extend(agent.skills.iter().map(|skill| skill.source.as_str()));
+        }
+        for (_, lang) in sorted_by_name(&config.languages)
+        {
+            sources.extend(lang.files.iter().map(|mapping| mapping.source.as_str()));
+            sources.extend(lang.skills.iter().map(|skill| skill.source.as_str()));
+        }
+        for (_, group) in sorted_by_name(&config.shared)
+        {
+            sources.extend(group.files.iter().map(|mapping| mapping.source.as_str()));
+            sources.extend(group.skills.iter().map(|skill| skill.source.as_str()));
+        }
+        for group in config.integration.values()
+        {
+            sources.extend(group.files.iter().map(|mapping| mapping.source.as_str()));
+        }
+        sources.extend(config.skills.iter().map(|skill| skill.source.as_str()));
+        sources.extend(config.preamble.iter().chain(&config.principles).chain(&config.mission).map(|mapping| mapping.source.as_str()));
+
         let mut checked = 0u32;
         let mut local_issues: Vec<String> = Vec::new();
-
-        // main source
-        if let Some(main) = &config.main
+        for source in sources
         {
-            check_source_file(dir, &main.source, &mut checked, &mut local_issues);
-        }
-
-        // agent instructions and prompts
-        let mut agent_names: Vec<&str> = config.agents.keys().map(String::as_str).collect();
-        agent_names.sort();
-        for agent in agent_names
-        {
-            let agent_cfg = &config.agents[agent];
-            for mapping in &agent_cfg.instructions
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for mapping in &agent_cfg.prompts
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for skill in &agent_cfg.skills
-            {
-                check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // language files and skills
-        let mut lang_names: Vec<&str> = config.languages.keys().map(String::as_str).collect();
-        lang_names.sort();
-        for lang in lang_names
-        {
-            let lang_cfg = &config.languages[lang];
-            for mapping in &lang_cfg.files
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for skill in &lang_cfg.skills
-            {
-                check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // shared group files and skills
-        let mut shared_names: Vec<&str> = config.shared.keys().map(String::as_str).collect();
-        shared_names.sort();
-        for group in shared_names
-        {
-            let shared_cfg = &config.shared[group];
-            for mapping in &shared_cfg.files
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for skill in &shared_cfg.skills
-            {
-                check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // integration files
-        let mut int_names: Vec<&str> = config.integration.keys().map(String::as_str).collect();
-        int_names.sort();
-        for int_key in int_names
-        {
-            for mapping in &config.integration[int_key].files
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // top-level skills
-        for skill in &config.skills
-        {
-            check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-        }
-
-        // preamble, principles, and mission fragments
-        for mapping in config.preamble.iter().chain(config.principles.iter()).chain(config.mission.iter())
-        {
-            check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
+            check_source(dir, source, &mut checked, &mut local_issues);
         }
 
         if local_issues.is_empty() == true
@@ -427,17 +374,10 @@ fn check_freshness(github: &GitHub, source: &CatalogSource, dir: &Path, issues: 
             | Some(path) if is_url(source.uri) == false => Path::new(source.uri).join(path).to_string_lossy().into_owned(),
             | _ => source.uri.to_string()
         };
-        match fs::read_to_string(dir.join("templates.yml"))
-        {
-            | Ok(local) => fetch_remote_templates_yml(github, &remote_root).map(|remote| remote == local),
-            | Err(e) =>
-            {
-                let msg = format!("cannot read local templates.yml: {}", e);
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
-                return;
-            }
-        }
+        // An unreadable local templates.yml is already an issue of the structure check; here it only skips the comparison.
+        fs::read_to_string(dir.join("templates.yml"))
+            .map_err(anyhow::Error::from)
+            .and_then(|local| fetch_remote_templates_yml(github, &remote_root).map(|remote| remote == local))
     };
 
     match fresh
@@ -449,7 +389,7 @@ fn check_freshness(github: &GitHub, source: &CatalogSource, dir: &Path, issues: 
             println!("  {} {} — run: slopctl templates --update", "!".yellow(), msg);
             issues.push(msg);
         }
-        | Err(e) => println!("  {} could not fetch source: {}", "!".yellow(), e)
+        | Err(e) => println!("  {} could not compare with source: {}", "!".yellow(), e)
     }
 }
 
@@ -502,18 +442,13 @@ fn agent_catalog_issues(catalogs: &EffectiveCatalogs, config_dir: &Path, shipped
     let mut issues = catalogs.catalog_mismatches();
 
     let mut checked = 0u32;
-    for overlay in &catalogs.overlays
+    // Loading the catalogs added every overlay agent to the templates.
+    for agent_cfg in catalogs.overlays.iter().filter_map(|overlay| catalogs.templates.agents.get(&overlay.name))
     {
-        if let Some(agent_cfg) = catalogs.templates.agents.get(&overlay.name)
+        let sources = agent_cfg.instructions.iter().chain(&agent_cfg.prompts).map(|mapping| &mapping.source).chain(agent_cfg.skills.iter().map(|skill| &skill.source));
+        for source in sources
         {
-            for mapping in agent_cfg.instructions.iter().chain(&agent_cfg.prompts)
-            {
-                check_source_file(config_dir, &mapping.source, &mut checked, &mut issues);
-            }
-            for skill in &agent_cfg.skills
-            {
-                check_source_skill(config_dir, &skill.source, &mut checked, &mut issues);
-            }
+            check_source(config_dir, source, &mut checked, &mut issues);
         }
     }
 
@@ -616,44 +551,27 @@ fn resolve_target(target: &str, _config_dir: &Path) -> PathBuf
     PathBuf::from(normalized)
 }
 
-/// Check that a source file path (relative to `config_dir`) exists on disk
+/// Checks that a local file or skill source exists in the template cache `config_dir`
 ///
-/// Skips `$instructions` and `$userprofile` targets, and URL-based sources.
-/// Increments `checked` for each file inspected.
-fn check_source_file(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut Vec<String>)
+/// URL sources are downloaded at install time and skipped. Increments `checked` for each source inspected.
+fn check_source(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut Vec<String>)
 {
-    if is_url(source) == true
+    if is_url(source) == false
     {
-        return;
-    }
-
-    let path = config_dir.join(source);
-    *checked += 1;
-
-    if path.exists() == false
-    {
-        issues.push(format!("{} (missing)", source));
+        *checked += 1;
+        if config_dir.join(source).exists() == false
+        {
+            issues.push(format!("{} (missing)", source));
+        }
     }
 }
 
-/// Check that a skill source directory exists in the local template cache
-///
-/// Only checks local-path skills (skips GitHub URL sources).
-/// Increments `checked` for each directory inspected.
-fn check_source_skill(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut Vec<String>)
+/// Entries of a catalog map sorted by name
+fn sorted_by_name<V>(map: &std::collections::HashMap<String, V>) -> Vec<(&String, &V)>
 {
-    if is_url(source) == true || is_github_url(source) == true
-    {
-        return;
-    }
-
-    let path = config_dir.join(source);
-    *checked += 1;
-
-    if path.exists() == false
-    {
-        issues.push(format!("{} (missing)", source));
-    }
+    let mut entries: Vec<(&String, &V)> = map.iter().collect();
+    entries.sort_by(|left, right| left.0.cmp(right.0));
+    entries
 }
 
 /// Fetch `templates.yml` from a remote URL or local path and return its content
@@ -665,22 +583,16 @@ fn fetch_remote_templates_yml(github: &GitHub, source: &str) -> Result<String>
     if is_github_url(source) == true
     {
         let gh = parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Cannot parse GitHub URL: {}", source))?;
-        let raw_url = github.raw_file_url(&gh, "templates.yml");
-        let tmp = tempfile::NamedTempFile::new()?;
-        github.download_file(&raw_url, tmp.path())?;
-        Ok(fs::read_to_string(tmp.path())?)
+        github.download_text(&github.raw_file_url(&gh, "templates.yml"))
     }
     else if is_url(source) == true
     {
-        let url = format!("{}/templates.yml", source.trim_end_matches('/'));
-        let tmp = tempfile::NamedTempFile::new()?;
-        github.download_file(&url, tmp.path())?;
-        Ok(fs::read_to_string(tmp.path())?)
+        github.download_text(&format!("{}/templates.yml", source.trim_end_matches('/')))
     }
     else
     {
         let path = Path::new(source).join("templates.yml");
-        Ok(fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))?)
+        fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))
     }
 }
 

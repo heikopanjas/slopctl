@@ -4,6 +4,29 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-19 00:38 (v23.4.5, coverage of merge, remove, verify and list)
+
+- `merge`, `remove`, `verify` and `list` reach 100% on functions, lines,
+  regions and branches; only `template_engine` and `app` remain
+- behavior change: `merge` stops with an error when a file cannot be read
+  as text; it used to send it as empty content to the LLM, whose answer
+  would then replace the file
+- `merge` builds its content map in one loop for `--agent` and detected
+  agents, hashes written files from memory, and treats a failure to
+  create the `.partial` file like a failed request; `llm_client()` sets
+  up the provider for both `merge` and `doctor --smart`
+- `remove` loads the tracker and catalogs once per command; its agent,
+  all-agents and language collectors share one skill directory scan and
+  one delete helper, and candidates are deduplicated once at the end
+- `verify` checks file and skill sources with one function, fetches
+  `templates.yml` with `GitHub::download_text`, and reports an unreadable
+  local catalog once instead of again in the freshness check
+- `templates --list` detects installed agents from the catalog it has
+  already loaded; `utils::plural` replaces the plural helpers of doctor
+  and merge
+- version bump: 23.4.4 to 23.4.5 (PATCH - tests, internal cleanup and a
+  safer merge of unreadable files)
+
 ### 2026-11-19 00:18 (v23.4.4, coverage of download, cache and doctor code)
 
 - `download_manager`, `template_manager/mod`, `template_layer` and

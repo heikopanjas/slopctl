@@ -16,7 +16,8 @@ use crate::{
     file_tracker::{FileStatus, FileTracker},
     llm::{ChatMessage, ChatResponse, LlmClient, Provider},
     model_defaults::{self, ModelCatalog},
-    template_engine::{self, CHANGELOG_MARKER, ResolvedContent, TemplateEngine, UpdateOptions}
+    template_engine::{self, CHANGELOG_MARKER, ResolvedContent, TemplateEngine, UpdateOptions},
+    utils::plural
 };
 
 /// User-supplied overrides that control which templates are considered during merge
@@ -128,26 +129,17 @@ impl TemplateManager
         // Without --agent, union the resolved content across all detected agents so
         // every agent's instruction and prompt files participate in the merge.
         let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
-        let content_map = if options.agent.is_some() == true
+        let mut content_map = HashMap::new();
+        for agent_opt in super::partial_update::effective_agent_scope(options.agent, &catalogs, workspace)?
         {
-            engine.build_target_content_map(&update_options, &catalogs)?
-        }
-        else
-        {
-            let effective_agents = super::partial_update::effective_agent_scope(None, &catalogs, workspace)?;
-            let mut map = HashMap::new();
-            for agent_opt in &effective_agents
+            let per_agent_options = UpdateOptions { agent: agent_opt.as_deref(), ..update_options };
+            for (target, resolved) in engine.build_target_content_map(&per_agent_options, &catalogs)?
             {
-                let per_agent_options = UpdateOptions { agent: agent_opt.as_deref(), ..update_options };
-                for (target, resolved) in engine.build_target_content_map(&per_agent_options, &catalogs)?
-                {
-                    map.entry(target).or_insert(resolved);
-                }
+                content_map.entry(target).or_insert(resolved);
             }
-            map
-        };
+        }
         let mut file_tracker = FileTracker::new(workspace)?;
-        let classified = settle_current_merges(classify_files(&content_map, workspace), &file_tracker)?;
+        let classified = settle_current_merges(classify_files(&content_map, workspace)?, &file_tracker);
         let skills = collect_skills(&content_map);
 
         let new_count = classified.iter().filter(|c| matches!(c, FileClass::New { .. })).count();
@@ -157,9 +149,9 @@ impl TemplateManager
         if new_count == 0 && diverged_count == 0
         {
             println!("{} All files are up to date", "✓".green());
-            if verbose == true && unchanged_count > 0
+            if verbose == true
             {
-                println!("{} {} file{} unchanged", "→".blue(), unchanged_count, plural(unchanged_count));
+                println!("{} {} file{} unchanged", "→".blue(), unchanged_count, plural(unchanged_count, "", "s"));
             }
             return Ok(());
         }
@@ -176,10 +168,7 @@ impl TemplateManager
         let needs_llm = diverged_count > 0 && dry_run == false;
         let client = if needs_llm == true
         {
-            let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
-            let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
-            let provider_enum = Provider::from_name(&provider_name)?;
-            let client = LlmClient::new(provider_enum, model_name.as_deref(), &catalog)?;
+            let client = self.llm_client()?;
             println!("{} Using provider: {} ({})", "→".blue(), client.provider_name().green(), client.model_name().yellow());
             Some(client)
         }
@@ -206,14 +195,10 @@ impl TemplateManager
                     }
                     else
                     {
-                        if let Some(parent) = target.parent()
-                        {
-                            fs::create_dir_all(parent)?;
-                        }
-                        fs::write(target, content)?;
+                        fs::create_dir_all(target.with_file_name("")).and_then(|()| fs::write(target, content))?;
                         println!("  {} Created {}", "✓".green(), display.green());
 
-                        let sha = FileTracker::calculate_sha256(target)?;
+                        let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
                         file_tracker.record_installation_with_owners(target, sha, template_version, lang, agent, category.clone());
                         file_tracker.set_origin(target, origin.as_deref());
                     }
@@ -234,54 +219,45 @@ impl TemplateManager
                     }
 
                     let llm = client.as_ref().expect("LlmClient required for diverged files");
-
                     let output_path = if preview == true
                     {
-                        let sidecar = sidecar_path(target);
-
-                        if sidecar.exists() == true
-                        {
-                            let rel_sidecar = sidecar.strip_prefix(workspace).unwrap_or(&sidecar);
-                            println!(
-                                "  {} {} {} {}",
-                                "!".yellow(),
-                                "Skipped:".yellow(),
-                                display.yellow(),
-                                format!("(.merged already exists: {})", rel_sidecar.display()).dimmed()
-                            );
-                            continue;
-                        }
-
-                        sidecar
+                        sidecar_path(target)
                     }
                     else
                     {
                         target.clone()
                     };
-
                     let partial = partial_path(target);
 
-                    if partial.exists() == true
+                    // Leftovers of an earlier run are never overwritten.
+                    let leftover = if preview == true && output_path.exists() == true
                     {
-                        let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial);
-                        println!(
-                            "  {} {} {} {}",
-                            "!".yellow(),
-                            "Skipped:".yellow(),
-                            display.yellow(),
-                            format!("(.partial exists from previous run: {})", rel_partial.display()).dimmed()
-                        );
-                        continue;
+                        Some((&output_path, ".merged already exists"))
                     }
-
-                    let messages = if *is_main == true
+                    else if partial.exists() == true
                     {
-                        build_merge_messages(user_content, template_content, &skills)
+                        Some((&partial, ".partial exists from previous run"))
                     }
                     else
                     {
-                        build_merge_messages(user_content, template_content, &[])
+                        None
                     };
+                    if let Some((path, reason)) = leftover
+                    {
+                        let rel = path.strip_prefix(workspace).unwrap_or(path);
+                        println!("  {} {} {} {}", "!".yellow(), "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel.display()).dimmed());
+                        continue;
+                    }
+
+                    let skill_context: &[(String, String)] = if *is_main == true
+                    {
+                        &skills
+                    }
+                    else
+                    {
+                        &[]
+                    };
+                    let messages = build_merge_messages(user_content, template_content, skill_context);
 
                     if verbose == true
                     {
@@ -290,34 +266,34 @@ impl TemplateManager
                     else
                     {
                         print!("  {} Merging {}... ", "→".blue(), display.yellow());
-                        std::io::stdout().flush()?;
+                        let _ = std::io::stdout().flush();
                     }
 
-                    let mut partial_file = fs::File::create(&partial)?;
                     let mut char_count: usize = 0;
                     let start = std::time::Instant::now();
-
-                    let response = llm.chat_stream(&messages, &mut |chunk| {
-                        let _ = partial_file.write_all(chunk.as_bytes());
-                        char_count += chunk.len();
-                        if verbose == true
-                        {
-                            let _ = write!(std::io::stdout(), "{}", chunk);
+                    // Creating the recovery file, the request and writing the result share the error path of a failed merge.
+                    let response = fs::File::create(&partial).map_err(anyhow::Error::from).and_then(|mut partial_file| {
+                        llm.chat_stream(&messages, &mut |chunk| {
+                            let _ = partial_file.write_all(chunk.as_bytes());
+                            char_count += chunk.len();
+                            if verbose == true
+                            {
+                                let _ = write!(std::io::stdout(), "{}", chunk);
+                            }
+                            else
+                            {
+                                let elapsed = start.elapsed().as_secs();
+                                let _ = write!(
+                                    std::io::stdout(),
+                                    "\r  {} Merging {}... {}s ({} chars)",
+                                    "→".blue(),
+                                    display.yellow(),
+                                    elapsed,
+                                    format_number(char_count as u64)
+                                );
+                            }
                             let _ = std::io::stdout().flush();
-                        }
-                        else
-                        {
-                            let elapsed = start.elapsed().as_secs();
-                            let _ = write!(
-                                std::io::stdout(),
-                                "\r  {} Merging {}... {}s ({} chars)",
-                                "→".blue(),
-                                display.yellow(),
-                                elapsed,
-                                format_number(char_count as u64)
-                            );
-                            let _ = std::io::stdout().flush();
-                        }
+                        })
                     });
 
                     if verbose == true
@@ -325,62 +301,51 @@ impl TemplateManager
                         print_incoming_footer();
                     }
 
-                    match response
-                    {
-                        | Ok(response) =>
+                    // `None` is a response cut off at the token limit; its partial file stays for inspection.
+                    let written = response.and_then(|response| {
+                        let truncated = accumulate_usage(&response, &mut total_input, &mut total_output, &mut truncated_count);
+                        let content = reassemble(&response.content, user_changelog);
+                        if truncated == true
                         {
-                            accumulate_usage(&response, &mut total_input, &mut total_output, &mut truncated_count);
+                            Ok(None)
+                        }
+                        else
+                        {
+                            fs::write(&output_path, &content).map(|()| Some(content)).map_err(anyhow::Error::from)
+                        }
+                    });
 
-                            let is_truncated = response.stop_reason.as_deref().is_some_and(|r| matches!(r, "max_tokens" | "length"));
-
-                            if is_truncated == true
+                    let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial).display().to_string();
+                    print!("\r\x1b[2K");
+                    match written
+                    {
+                        | Ok(Some(content)) =>
+                        {
+                            let _ = fs::remove_file(&partial);
+                            if preview == true
                             {
-                                let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial);
-                                print!("\r\x1b[2K");
-                                println!(
-                                    "  {} {} {} (truncated, partial saved: {})",
-                                    "!".yellow(),
-                                    display.yellow(),
-                                    "hit max_tokens limit".red(),
-                                    rel_partial.display().to_string().dimmed()
-                                );
+                                let rel = output_path.strip_prefix(workspace).unwrap_or(&output_path);
+                                println!("  {} wrote {}", "✓".green(), rel.display().to_string().yellow());
                             }
                             else
                             {
-                                let final_content = reassemble(&response.content, user_changelog);
-                                fs::write(&output_path, &final_content)?;
-                                let _ = fs::remove_file(&partial);
-
-                                let rel = output_path.strip_prefix(workspace).unwrap_or(&output_path);
-                                print!("\r\x1b[2K");
-                                if preview == true
-                                {
-                                    println!("  {} wrote {}", "✓".green(), rel.display().to_string().yellow());
-                                }
-                                else
-                                {
-                                    println!("  {} merged {}", "✓".green(), display.yellow());
-                                    let sha = FileTracker::calculate_sha256(target)?;
-                                    file_tracker.record_installation_with_template(target, sha, template_sha.clone(), template_version, lang, agent, category.clone());
-                                    file_tracker.set_origin(target, origin.as_deref());
-                                }
+                                println!("  {} merged {}", "✓".green(), display.yellow());
+                                let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
+                                file_tracker.record_installation_with_template(target, sha, template_sha.clone(), template_version, lang, agent, category.clone());
+                                file_tracker.set_origin(target, origin.as_deref());
                             }
+                        }
+                        | Ok(None) =>
+                        {
+                            println!("  {} {} {} (truncated, partial saved: {})", "!".yellow(), display.yellow(), "hit max_tokens limit".red(), rel_partial.dimmed());
                         }
                         | Err(e) =>
                         {
-                            let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial);
-                            print!("\r\x1b[2K");
-                            println!("  {} {} failed: {} (partial saved: {})", "!".red(), display.yellow(), e, rel_partial.display().to_string().dimmed());
+                            println!("  {} {} failed: {} (partial output, if any: {})", "!".red(), display.yellow(), e, rel_partial.dimmed());
                         }
                     }
                 }
             }
-        }
-
-        // A dry run records nothing; saving would still create or rewrite tracker.yml.
-        if dry_run == false
-        {
-            file_tracker.save()?;
         }
 
         if dry_run == true
@@ -388,41 +353,44 @@ impl TemplateManager
             println!();
             println!("{} Dry run complete. No files were modified.", "✓".green());
         }
-        else if preview == true
-        {
-            println!();
-            println!("{} Review .merged files, then replace originals when satisfied", "→".blue());
-        }
         else
         {
+            file_tracker.save()?;
             println!();
-            println!("{} Merge complete.", "✓".green());
+            if preview == true
+            {
+                println!("{} Review .merged files, then replace originals when satisfied", "→".blue());
+            }
+            else
+            {
+                println!("{} Merge complete.", "✓".green());
+            }
         }
 
-        if verbose == true && dry_run == false && (total_input > 0 || total_output > 0)
+        if verbose == true && client.is_some() == true
         {
             let total = total_input + total_output;
             println!("{} Tokens: {} input, {} output ({} total)", "→".blue(), format_number(total_input), format_number(total_output), format_number(total));
-
             if truncated_count > 0
             {
-                println!(
-                    "{} {} {} truncated (hit max_tokens limit)",
-                    "!".yellow(),
-                    truncated_count,
-                    if truncated_count == 1
-                    {
-                        "file was"
-                    }
-                    else
-                    {
-                        "files were"
-                    }
-                );
+                println!("{} {} file{} truncated (hit max_tokens limit)", "!".yellow(), truncated_count, plural(truncated_count as usize, "", "s"));
             }
         }
 
         Ok(())
+    }
+
+    /// Builds the LLM client from the model catalog and the configured or detected provider
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the model catalog is missing, no provider is configured or detected, or
+    /// the provider cannot be set up (unknown name, missing API key)
+    pub(super) fn llm_client(&self) -> Result<LlmClient>
+    {
+        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
+        let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
+        LlmClient::new(Provider::from_name(&provider_name)?, model_name.as_deref(), &catalog)
     }
 
     /// Resolves the LLM provider and model from config or env
@@ -433,32 +401,17 @@ impl TemplateManager
     pub(super) fn resolve_provider_and_model(&self, catalog: &ModelCatalog) -> Result<(String, Option<String>)>
     {
         let config = EffectiveConfig::load(self.global_dir.as_deref(), &self.workspace).ok();
-
-        let provider = if let Some(ref c) = config &&
-            let Some(p) = c.get("merge.provider")
-        {
-            p
-        }
-        else if let Some(detected) = Provider::detect_from_env(catalog)
-        {
-            detected.name().to_string()
-        }
-        else
-        {
-            return Err(anyhow::anyhow!(
-                "No LLM provider configured or auto-detected.\nSet an API key env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, MISTRAL_API_KEY),\nor configure: slopctl \
-                 config --set merge.provider openai\nSupported: openai, anthropic, ollama, mistral"
-            ));
-        };
-
-        let model = if let Some(ref c) = config
-        {
-            c.get("merge.model")
-        }
-        else
-        {
-            None
-        };
+        let provider = config
+            .as_ref()
+            .and_then(|c| c.get("merge.provider"))
+            .or_else(|| Provider::detect_from_env(catalog).map(|detected| detected.name().to_string()))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "No LLM provider configured or auto-detected.\nSet an API key env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, MISTRAL_API_KEY),\nor configure: \
+                     slopctl config --set merge.provider openai\nSupported: openai, anthropic, ollama, mistral"
+                )
+            })?;
+        let model = config.and_then(|c| c.get("merge.model"));
 
         Ok((provider, model))
     }
@@ -478,7 +431,7 @@ fn split_at_changelog(content: &str) -> Option<(&str, &str)>
 /// Classifies every entry in the content map as New, Unchanged, or Diverged.
 /// When the changelog marker is present in both files, only the template half
 /// is compared -- changelog-only differences are classified as Unchanged.
-fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &Path) -> Vec<FileClass>
+fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &Path) -> Result<Vec<FileClass>>
 {
     let mut classified = Vec::with_capacity(content_map.len());
 
@@ -500,69 +453,37 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
                 origin: resolved.origin.clone(),
                 display
             });
+            continue;
         }
-        else if let Ok(current_content) = fs::read_to_string(target)
+
+        // A file that is not readable text is not merged: the LLM would only see the template and replace it.
+        let current_content = fs::read_to_string(target).map_err(|e| anyhow::anyhow!("Cannot read {} for merging: {}", display, e))?;
+        let halves = split_at_changelog(template_content).zip(split_at_changelog(&current_content));
+        if current_content == *template_content || halves.is_some_and(|((tmpl_upper, _), (user_upper, _))| tmpl_upper == user_upper) == true
         {
-            if current_content == *template_content
-            {
-                classified.push(FileClass::Unchanged { display });
-            }
-            else if let (Some((tmpl_upper, _)), Some((user_upper, user_lower))) = (split_at_changelog(template_content), split_at_changelog(&current_content))
-            {
-                if tmpl_upper == user_upper
-                {
-                    classified.push(FileClass::Unchanged { display });
-                }
-                else
-                {
-                    classified.push(FileClass::Diverged {
-                        target: target.clone(),
-                        template_content: tmpl_upper.to_string(),
-                        user_content: user_upper.to_string(),
-                        user_changelog: Some(user_lower.to_string()),
-                        lang: resolved.lang.clone(),
-                        agent: resolved.agent.clone(),
-                        category: resolved.category.clone(),
-                        origin: resolved.origin.clone(),
-                        display,
-                        is_main,
-                        template_sha
-                    });
-                }
-            }
-            else
-            {
-                classified.push(FileClass::Diverged {
-                    target: target.clone(),
-                    template_content: template_content.clone(),
-                    user_content: current_content,
-                    user_changelog: None,
-                    lang: resolved.lang.clone(),
-                    agent: resolved.agent.clone(),
-                    category: resolved.category.clone(),
-                    origin: resolved.origin.clone(),
-                    display,
-                    is_main,
-                    template_sha
-                });
-            }
+            classified.push(FileClass::Unchanged { display });
+            continue;
         }
-        else
+
+        // With the changelog marker in both files, only the template halves are merged and the user's log is kept as is.
+        let (template_part, user_part, user_changelog) = match halves
         {
-            classified.push(FileClass::Diverged {
-                target: target.clone(),
-                template_content: template_content.clone(),
-                user_content: String::new(),
-                user_changelog: None,
-                lang: resolved.lang.clone(),
-                agent: resolved.agent.clone(),
-                category: resolved.category.clone(),
-                origin: resolved.origin.clone(),
-                display,
-                is_main,
-                template_sha
-            });
-        }
+            | Some(((tmpl_upper, _), (user_upper, user_lower))) => (tmpl_upper.to_string(), user_upper.to_string(), Some(user_lower.to_string())),
+            | None => (template_content.clone(), current_content.clone(), None)
+        };
+        classified.push(FileClass::Diverged {
+            target: target.clone(),
+            template_content: template_part,
+            user_content: user_part,
+            user_changelog,
+            lang: resolved.lang.clone(),
+            agent: resolved.agent.clone(),
+            category: resolved.category.clone(),
+            origin: resolved.origin.clone(),
+            display,
+            is_main,
+            template_sha
+        });
     }
 
     classified.sort_by(|a, b| {
@@ -577,7 +498,7 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
         display_a.cmp(display_b)
     });
 
-    classified
+    Ok(classified)
 }
 
 /// Reclassifies diverged files that are an unedited merge of the current template as unchanged
@@ -585,7 +506,7 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
 /// A merged file differs from its template by design. Without this step every merged file
 /// would go back to the LLM on each run, although neither the user nor the template changed
 /// it since the last merge.
-fn settle_current_merges(classified: Vec<FileClass>, tracker: &FileTracker) -> Result<Vec<FileClass>>
+fn settle_current_merges(classified: Vec<FileClass>, tracker: &FileTracker) -> Vec<FileClass>
 {
     let mut settled = Vec::with_capacity(classified.len());
     for class in classified
@@ -593,7 +514,7 @@ fn settle_current_merges(classified: Vec<FileClass>, tracker: &FileTracker) -> R
         let is_current_merge = match &class
         {
             | FileClass::Diverged { target, template_sha, .. } =>
-                tracker.check_modification(target)? == FileStatus::Merged &&
+                tracker.check_modification(target).is_ok_and(|status| status == FileStatus::Merged) == true &&
                     tracker.get_metadata(target).is_some_and(|metadata| metadata.template_sha() == template_sha) == true,
             | FileClass::New { .. } | FileClass::Unchanged { .. } => false
         };
@@ -603,7 +524,7 @@ fn settle_current_merges(classified: Vec<FileClass>, tracker: &FileTracker) -> R
             | other => settled.push(other)
         }
     }
-    Ok(settled)
+    settled
 }
 
 /// Prints the outgoing chat messages to stdout for verbose mode
@@ -682,17 +603,8 @@ fn collect_skills(content_map: &HashMap<PathBuf, ResolvedContent>) -> Vec<(Strin
 {
     let mut skills: Vec<(String, String)> = content_map
         .iter()
-        .filter_map(|(target, resolved)| {
-            if target.file_name().is_some_and(|n| n == "SKILL.md") == true &&
-                let Some(name) = target.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
-            {
-                Some((name.to_string(), resolved.content.clone()))
-            }
-            else
-            {
-                None
-            }
-        })
+        .filter(|(target, _)| target.file_name().is_some_and(|name| name == "SKILL.md") == true)
+        .filter_map(|(target, resolved)| target.parent().and_then(Path::file_name).map(|name| (name.to_string_lossy().into_owned(), resolved.content.clone())))
         .collect();
     skills.sort_by(|a, b| a.0.cmp(&b.0));
     skills
@@ -725,8 +637,8 @@ fn partial_path(path: &Path) -> PathBuf
     PathBuf::from(partial)
 }
 
-/// Accumulates token counts and detects truncation from a chat response
-fn accumulate_usage(response: &ChatResponse, total_input: &mut u64, total_output: &mut u64, truncated_count: &mut u64)
+/// Accumulates token counts and detects truncation from a chat response; returns true when it was truncated
+fn accumulate_usage(response: &ChatResponse, total_input: &mut u64, total_output: &mut u64, truncated_count: &mut u64) -> bool
 {
     if let Some(input) = response.input_tokens
     {
@@ -736,11 +648,9 @@ fn accumulate_usage(response: &ChatResponse, total_input: &mut u64, total_output
     {
         *total_output += output;
     }
-    if let Some(ref reason) = response.stop_reason &&
-        matches!(reason.as_str(), "max_tokens" | "length")
-    {
-        *truncated_count += 1;
-    }
+    let truncated = response.stop_reason.as_deref().is_some_and(|reason| matches!(reason, "max_tokens" | "length"));
+    *truncated_count += u64::from(truncated);
+    truncated
 }
 
 /// Formats a number with comma separators for display (e.g. 12345 → "12,345")
@@ -757,19 +667,6 @@ fn format_number(n: u64) -> String
         result.push(c);
     }
     result
-}
-
-/// Returns "s" for plural counts, empty for singular
-fn plural(count: usize) -> &'static str
-{
-    if count == 1
-    {
-        ""
-    }
-    else
-    {
-        "s"
-    }
 }
 
 #[cfg(test)] mod tests;

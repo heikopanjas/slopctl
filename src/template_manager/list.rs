@@ -32,17 +32,9 @@ impl TemplateManager
         file_tracker
             .get_entries_by_category("skill")
             .into_iter()
-            .filter_map(|(path, _)| {
-                let absolute = workspace.join(&path);
-                if absolute.exists() == true
-                {
-                    Self::extract_skill_name_from_path(&path)
-                }
-                else
-                {
-                    None
-                }
-            })
+            .map(|(path, _)| path)
+            .filter(|path| workspace.join(path).exists() == true)
+            .filter_map(|path| Self::extract_skill_name_from_path(&path))
             .collect()
     }
 
@@ -56,33 +48,19 @@ impl TemplateManager
     fn collect_managed_files(current_dir: &Path, templates: Option<&TemplateConfig>, file_tracker: &FileTracker, agents_md_path: &Path) -> Vec<PathBuf>
     {
         let mut managed_files: Vec<PathBuf> = Vec::new();
-
-        if let Some(templates) = templates
+        if let Some(bom) = templates.map(BillOfMaterials::from_template_config)
         {
-            let bom = BillOfMaterials::from_template_config(templates);
             for agent_name in bom.get_agent_names()
             {
-                if let Some(files) = bom.get_agent_files(&agent_name)
-                {
-                    managed_files.extend(files.iter().filter(|f| f.exists()).cloned());
-                }
+                managed_files.extend(bom.get_agent_files(&agent_name).into_iter().flatten().cloned());
             }
         }
+        managed_files.extend(file_tracker.get_entries().into_iter().map(|(path, _)| path));
+        managed_files.push(agents_md_path.to_path_buf());
 
-        for (path, _) in file_tracker.get_entries()
-        {
-            if path.exists() == true
-            {
-                managed_files.push(path);
-            }
-        }
-
-        if agents_md_path.exists() == true
-        {
-            managed_files.push(agents_md_path.to_path_buf());
-        }
-
-        let mut normalized: Vec<PathBuf> = managed_files.iter().map(|file| template_engine::normalize_path(&current_dir.join(file))).collect();
+        // Relative tracker keys resolve against the workspace; only files that exist are managed.
+        let mut normalized: Vec<PathBuf> =
+            managed_files.iter().map(|file| current_dir.join(file)).filter(|file| file.exists() == true).map(|file| template_engine::normalize_path(&file)).collect();
         normalized.sort();
         normalized.dedup();
         normalized
@@ -220,7 +198,7 @@ impl TemplateManager
 
             println!();
 
-            let canonical_dir = fs::canonicalize(current_dir).unwrap_or_else(|_| current_dir.clone());
+            let canonical_dir = fs::canonicalize(current_dir).unwrap_or(current_dir.clone());
 
             if managed_files.is_empty() == false
             {
@@ -284,7 +262,7 @@ impl TemplateManager
         {
             let mut agents: Vec<&String> = config.agents.keys().collect();
             agents.sort();
-            let installed_agents: BTreeSet<String> = self.installed_agent_names(&self.workspace)?.into_iter().collect();
+            let installed_agents: BTreeSet<String> = agent_defaults::detect_all_installed_agents_from_catalog(&catalogs.agents, &self.workspace).into_iter().collect();
 
             for agent_name in agents
             {
@@ -380,15 +358,11 @@ impl TemplateManager
             let file_tracker = FileTracker::new(&self.workspace)?;
             let skill_entries = file_tracker.get_entries_by_category("skill");
 
-            let mut external_names: BTreeSet<String> = BTreeSet::new();
-            for (path, _) in &skill_entries
-            {
-                if let Some(name) = Self::extract_skill_name_from_path(path) &&
-                    template_skill_names.contains(&name) == false
-                {
-                    external_names.insert(name);
-                }
-            }
+            let external_names: BTreeSet<String> = skill_entries
+                .iter()
+                .filter_map(|(path, _)| Self::extract_skill_name_from_path(path))
+                .filter(|name| template_skill_names.contains(name) == false)
+                .collect();
 
             if external_names.is_empty() == false
             {
@@ -444,18 +418,12 @@ fn print_template_systems(catalogs: &EffectiveCatalogs)
 /// Display label for a skill's source: its template system (when layers exist) or GitHub/local
 fn skill_source_label(skill: &bom::SkillDefinition, catalogs: &EffectiveCatalogs) -> String
 {
-    if catalogs.systems.systems.len() > 1 &&
-        let Some(origin) = catalogs.origin_of(std::path::Path::new(&skill.source))
+    let layered = catalogs.systems.systems.len() > 1;
+    match catalogs.origin_of(std::path::Path::new(&skill.source)).filter(|_| layered == true)
     {
-        return format!("[{}]", origin);
-    }
-    if crate::github::is_url(&skill.source) == true
-    {
-        "(GitHub)".to_string()
-    }
-    else
-    {
-        "(local)".to_string()
+        | Some(origin) => format!("[{}]", origin),
+        | None if crate::github::is_url(&skill.source) == true => "(GitHub)".to_string(),
+        | None => "(local)".to_string()
     }
 }
 
