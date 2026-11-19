@@ -1775,6 +1775,9 @@ cargo build
 # Run tests
 cargo test
 
+# Coverage quality gate (needs cargo-llvm-cov; fails below 100% on any metric)
+scripts/coverage-gate.sh
+
 # Run the application
 cargo run -- init --lang rust
 

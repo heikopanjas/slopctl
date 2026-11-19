@@ -132,9 +132,37 @@ jobs:
           path: slopctl-${{ matrix.os }}.zip
           if-no-files-found: error
 
+  coverage:
+    name: Coverage Gate
+    # Linux only: some error paths are reached by Unix-only permission and symlink tests, and the
+    # runner user is not root (root ignores file permissions).
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.8.7
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+
+      - name: Require 100% coverage
+        run: scripts/coverage-gate.sh
+
   release:
     name: Create Release
-    needs: build
+    needs: [build, coverage]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

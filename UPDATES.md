@@ -4,6 +4,38 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-19 01:15 (v23.4.8, coverage quality gate)
+
+- 100% coverage on functions, lines, regions and branches is now a hard
+  quality gate: `scripts/coverage-gate.sh` runs the coverage command and
+  fails when any metric misses a single item
+- a `Coverage Gate` job in `build.yml` and `release.yml` runs the script
+  on Linux; pre-releases and releases depend on it, so nothing ships
+  below 100%
+- the gate reads the TOTAL row because cargo-llvm-cov has no branch
+  threshold; it runs on Linux because some error paths are covered only
+  by Unix permission and symlink tests
+- `rust-toolchain.toml` adds `llvm-tools-preview`, which coverage needs;
+  AGENTS.md makes passing the gate a precondition for every commit, and
+  the roadmap item for a CI gate is done
+- version bump: 23.4.7 to 23.4.8 (PATCH - CI and tooling)
+
+### 2026-11-19 01:06 (v23.4.7, 100% coverage)
+
+- `app` reaches 100%, which completes the coverage work: every production
+  file is at 100% on functions, lines, regions and branches
+- `agents` and `models` share one `DefaultsCommand` table, so source
+  resolution, fallback, bootstrap and the update/verify/list flow exist
+  once; `templates` uses the same action check
+- `config` resolves its scope once and loads and saves through it; a
+  workspace `--delete` of a missing key no longer needs a global config
+  directory to look for the key elsewhere
+- `run_with_manager` takes collected arguments and a `&dyn Fn` factory,
+  so the command flow is not split into one copy per caller type
+- AGENTS.md documents the Unix-only tests for read-only and symlink error
+  paths; ROADMAP.md notes that the CI coverage gate can now be decided
+- version bump: 23.4.6 to 23.4.7 (PATCH - tests and internal cleanup)
+
 ### 2026-11-19 00:53 (v23.4.6, coverage of the template engine)
 
 - `template_engine` reaches 100% on functions, lines, regions and

@@ -1,6 +1,6 @@
 # slopctl Roadmap
 
-**Last updated:** 2026-11-18
+**Last updated:** 2026-11-19
 
 Forward-looking plan for slopctl: work that is planned or under
 consideration but not yet shipped. This file is intentionally short.
@@ -14,20 +14,6 @@ usable instead of perpetually stale.
 ---
 
 ## Open items
-
-### Consider a coverage gate in CI
-
-slopctl targets strict 100% coverage of production code on all four
-metrics (functions, lines, regions, branches), with no coverage
-suppressions. For now this is a local check (`cargo llvm-cov --branch`,
-test files excluded by filename).
-
-- **Status:** open, to decide once the codebase reaches 100%.
-- **Hook:** a Linux-only nightly job in `.github/workflows/build.yml` that
-  runs the coverage command and fails when any metric drops below 100%.
-- **Consider:** branch coverage is still an unstable `rustc` option, so a
-  toolchain bump can change the numbers; the job should use the pinned
-  `rust-toolchain.toml` like the other jobs.
 
 ### Review whether `$userprofile` installs are still needed
 
