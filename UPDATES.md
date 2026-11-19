@@ -4,6 +4,23 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-19 23:09 (v23.4.9, roadmap moved to docs)
+
+- `ROADMAP.md` moves to `docs/ROADMAP.md` and becomes the single list of
+  planned and open work: the seven refactor phases from
+  `docs/REFACTOR-PLAN.md`, the open `SPEC-NN` issues grouped by the
+  tracks of the spec's target model, the items deferred since v22.5.0,
+  and the three feature decisions from the old file
+- rationale: open work was scattered over the root roadmap, the spec's
+  issue register and suggested order, old changelog entries and the new
+  refactor plan; one file in `docs/` next to the spec and the plan gives
+  each session one place to look, while every item still points at the
+  file that holds its detail
+- `docs/SPEC.md` and AGENTS.md point at the new location; AGENTS.md
+  documents that the roadmap never duplicates the changelog and that a
+  refactor phase is ticked in both files when it merges
+- version bump: 23.4.8 to 23.4.9 (PATCH - documentation only)
+
 ### 2026-11-19 01:15 (v23.4.8, coverage quality gate)
 
 - 100% coverage on functions, lines, regions and branches is now a hard

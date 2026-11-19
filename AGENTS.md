@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-19 (v23.4.8)
+**Last updated:** 2026-11-19 (v23.4.9)
 
 <!-- {mission} -->
 
@@ -183,6 +183,7 @@ Tests never live in a production source file. Each module's tests are a child mo
 - Behavioral spec: `docs/SPEC.md` is the reference for what every command and concept does. A change to behavior must update the spec in the same change. Known problems are tracked there as `SPEC-NN` issues with a severity and a proposed fix; mark an issue resolved in the spec when its fix ships, and never reuse an ID
 - Terminology: the word "adopt" is retired because it meant three different things. Use **registration** for recording a file that already exists on disk in the tracker (today only `init` recording an untracked file that is byte-identical to its template), and **placement** for deciding which skill directories receive a copy of a skill (see the glossary in `docs/SPEC.md`)
 - Changelog: Maintained in `UPDATES.md` at the repository root (append-only; see the `recent-updates` skill)
+- Roadmap: `docs/ROADMAP.md` is the single list of planned and open work (refactor phases, open `SPEC-NN` issues grouped by track, feature decisions), each item pointing at the file that holds its detail. It never duplicates `UPDATES.md`; when an item ships, remove it from the roadmap. The refactoring itself is planned in `docs/REFACTOR-PLAN.md`; tick a phase in both files when its branch merges
 
 <!-- {languages} -->
 
