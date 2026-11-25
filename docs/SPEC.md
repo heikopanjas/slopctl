@@ -269,7 +269,7 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 
 Paths outside the workspace (from `$userprofile` targets) are stored as absolute keys (`FileTracker::to_relative_key`).
 
-An unreadable tracker loads as empty with a warning. The next save moves it to `tracker.yml.bak` instead of overwriting it.
+An unreadable tracker loads as empty with a warning that names the backup. The next save moves it to `tracker.yml.bak` instead of overwriting it. The save prints nothing; until v23.4.10 it also printed "Backed up unreadable tracker".
 
 Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `preamble`, `principles`, `mission` (section entries with real targets, `tracker_category_for_section`), and, in trackers written before v23.3.6, `command` from the removed registration (such entries are dropped on load). Categories MUST come from the catalog section, never from path substrings.
 
@@ -1009,6 +1009,15 @@ The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:23
 >
 >
 > **Proposal.** Fix the comments and README in one docs pass. From now on, this spec is updated in the same change as the behavior.
+
+### 9.7 Output
+
+- Results go to stdout; errors, usage hints and warnings go to stderr. Each line starts with a symbol: `→` info, `✓` done, `!` warning, `✗` error, `○` skipped, `●` created, overwritten or deleted.
+- Every dry run ends with `✓ Dry run complete. No files were modified.`
+- Declining a confirmation prints `✗ Operation cancelled` in every `remove` mode. Until v23.4.10 `remove --purge` printed it as `→ Operation cancelled`.
+- A command that skips an unusable template layer, an unreadable layer configuration or an unreadable tracker prints a `!` warning on stderr when it loads them.
+- Output errors are ignored: `slopctl status | head` stops quietly instead of panicking on the closed pipe.
+- Colors are always on; there is no `NO_COLOR` switch yet.
 
 ---
 

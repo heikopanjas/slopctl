@@ -1,7 +1,5 @@
 //! Template update command
 
-use owo_colors::OwoColorize;
-
 use super::TemplateManager;
 use crate::{Result, file_tracker::FileTracker, template_engine};
 
@@ -39,7 +37,7 @@ impl TemplateManager
         // explicit refresh path is 'slopctl update'. --force bypasses for reinstalls.
         if options.force == false
         {
-            let tracker = FileTracker::new(workspace)?;
+            let tracker = FileTracker::open(workspace, &self.ui)?;
             let lang_new = options.lang.is_some_and(|lang| tracker.get_installed_languages().iter().any(|installed| installed == lang) == false);
             let agent_new = options.agent.is_some_and(|agent| tracker.get_installed_agents().iter().any(|installed| installed == agent) == false);
             if lang_new == false && agent_new == false
@@ -66,15 +64,15 @@ impl TemplateManager
             {
                 if options.lang.is_some() && options.agent.is_some()
                 {
-                    println!("{} Installing language setup + agent-specific files", "→".blue());
+                    self.ui.info("Installing language setup + agent-specific files");
                 }
                 else if options.lang.is_some()
                 {
-                    println!("{} Installing language setup", "→".blue());
+                    self.ui.info("Installing language setup");
                 }
                 else
                 {
-                    println!("{} Installing agent-specific files", "→".blue());
+                    self.ui.info("Installing agent-specific files");
                 }
 
                 let catalogs = crate::agent_overlay::load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;

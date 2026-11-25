@@ -54,12 +54,12 @@ fn test_install_writes_only_valid_catalogs() -> anyhow::Result<()>
     let config_dir = config.path().join("new/config");
     let github = crate::test_support::offline_github();
 
-    FAKE_CATALOG.install(&github, &config_dir, &write_catalog(source.path(), "valid v1"))?;
+    FAKE_CATALOG.install(&crate::test_support::silent_ui(), &github, &config_dir, &write_catalog(source.path(), "valid v1"))?;
     assert_eq!(fs::read_to_string(config_dir.join(FAKE_CATALOG.file_name))?, "valid v1");
 
-    assert!(FAKE_CATALOG.install(&github, &config_dir, &write_catalog(source.path(), "broken")).is_err() == true);
+    assert!(FAKE_CATALOG.install(&crate::test_support::silent_ui(), &github, &config_dir, &write_catalog(source.path(), "broken")).is_err() == true);
     assert_eq!(fs::read_to_string(config_dir.join(FAKE_CATALOG.file_name))?, "valid v1", "an invalid catalog is not installed");
-    assert!(FAKE_CATALOG.install(&github, &config_dir, &config.path().join("missing").to_string_lossy()).is_err() == true);
+    assert!(FAKE_CATALOG.install(&crate::test_support::silent_ui(), &github, &config_dir, &config.path().join("missing").to_string_lossy()).is_err() == true);
     Ok(())
 }
 
@@ -71,7 +71,7 @@ fn test_install_reports_an_unwritable_config_dir() -> anyhow::Result<()>
     let blocker = dir.path().join("blocker");
     fs::write(&blocker, "a file")?;
 
-    assert!(FAKE_CATALOG.install(&crate::test_support::offline_github(), &blocker, &source).is_err() == true);
+    assert!(FAKE_CATALOG.install(&crate::test_support::silent_ui(), &crate::test_support::offline_github(), &blocker, &source).is_err() == true);
     Ok(())
 }
 
@@ -81,7 +81,7 @@ fn test_verify_passes_when_the_installed_catalog_matches_its_source() -> anyhow:
     let config = tempfile::TempDir::new()?;
     let source = write_catalog(config.path(), "valid");
 
-    FAKE_CATALOG.verify(&crate::test_support::offline_github(), config.path(), &source)?;
+    FAKE_CATALOG.verify(&crate::test_support::silent_ui(), &crate::test_support::offline_github(), config.path(), &source)?;
     Ok(())
 }
 
@@ -94,7 +94,7 @@ fn test_verify_reports_the_first_issue() -> anyhow::Result<()>
         let source = tempfile::TempDir::new()?;
         installed.map(|content| write_catalog(config.path(), content));
         remote.map(|content| write_catalog(source.path(), content));
-        let result = FAKE_CATALOG.verify(&github, config.path(), &source.path().to_string_lossy());
+        let result = FAKE_CATALOG.verify(&crate::test_support::silent_ui(), &github, config.path(), &source.path().to_string_lossy());
         Ok(result.err().map(|e| e.to_string()).unwrap_or_default())
     };
 

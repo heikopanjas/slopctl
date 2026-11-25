@@ -17,6 +17,7 @@ use crate::{
     llm::{ChatMessage, ChatResponse, LlmClient, Provider},
     model_defaults::{self, ModelCatalog},
     template_engine::{self, CHANGELOG_MARKER, ResolvedContent, TemplateEngine, UpdateOptions},
+    ui::{Mark, Ui},
     utils::plural
 };
 
@@ -138,7 +139,7 @@ impl TemplateManager
                 content_map.entry(target).or_insert(resolved);
             }
         }
-        let mut file_tracker = FileTracker::new(workspace)?;
+        let mut file_tracker = FileTracker::open(workspace, &self.ui)?;
         let classified = settle_current_merges(classify_files(&content_map, workspace)?, &file_tracker);
         let skills = collect_skills(&content_map);
 
@@ -148,28 +149,27 @@ impl TemplateManager
 
         if new_count == 0 && diverged_count == 0
         {
-            println!("{} All files are up to date", "✓".green());
+            self.ui.ok("All files are up to date");
             if verbose == true
             {
-                println!("{} {} file{} unchanged", "→".blue(), unchanged_count, plural(unchanged_count, "", "s"));
+                self.ui.info(&format!("{} file{} unchanged", unchanged_count, plural(unchanged_count, "", "s")));
             }
             return Ok(());
         }
 
-        println!(
-            "{} {} new, {} to merge, {} unchanged",
-            "→".blue(),
+        self.ui.info(&format!(
+            "{} new, {} to merge, {} unchanged",
             new_count.to_string().green(),
             diverged_count.to_string().yellow(),
             unchanged_count.to_string().dimmed()
-        );
-        println!();
+        ));
+        self.ui.blank();
 
         let needs_llm = diverged_count > 0 && dry_run == false;
         let client = if needs_llm == true
         {
             let client = self.llm_client()?;
-            println!("{} Using provider: {} ({})", "→".blue(), client.provider_name().green(), client.model_name().yellow());
+            self.ui.info(&format!("Using provider: {} ({})", client.provider_name().green(), client.model_name().yellow()));
             Some(client)
         }
         else
@@ -191,12 +191,12 @@ impl TemplateManager
                 {
                     if dry_run == true
                     {
-                        println!("  {} Would create: {}", "●".green(), display.green());
+                        self.ui.item(Mark::Create, &format!("Would create: {}", display.green()));
                     }
                     else
                     {
                         fs::create_dir_all(target.with_file_name("")).and_then(|()| fs::write(target, content))?;
-                        println!("  {} Created {}", "✓".green(), display.green());
+                        self.ui.item(Mark::Ok, &format!("Created {}", display.green()));
 
                         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
                         file_tracker.record_installation_with_owners(target, sha, template_version, lang, agent, category.clone());
@@ -207,14 +207,14 @@ impl TemplateManager
                 {
                     if verbose == true
                     {
-                        println!("  {} {} (unchanged)", "○".dimmed(), display.dimmed());
+                        self.ui.line(&format!("  {} {} (unchanged)", "○".dimmed(), display.dimmed()));
                     }
                 }
                 | FileClass::Diverged { target, template_content, user_content, user_changelog, lang, agent, category, origin, display, is_main, template_sha } =>
                 {
                     if dry_run == true
                     {
-                        println!("  {} Would merge: {}", "→".yellow(), display.yellow());
+                        self.ui.line(&format!("  {} Would merge: {}", "→".yellow(), display.yellow()));
                         continue;
                     }
 
@@ -245,7 +245,7 @@ impl TemplateManager
                     if let Some((path, reason)) = leftover
                     {
                         let rel = path.strip_prefix(workspace).unwrap_or(path);
-                        println!("  {} {} {} {}", "!".yellow(), "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel.display()).dimmed());
+                        self.ui.item(Mark::Warn, &format!("{} {} {}", "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel.display()).dimmed()));
                         continue;
                     }
 
@@ -261,12 +261,11 @@ impl TemplateManager
 
                     if verbose == true
                     {
-                        print_outgoing_messages(display, &messages);
+                        print_outgoing_messages(&self.ui, display, &messages);
                     }
                     else
                     {
-                        print!("  {} Merging {}... ", "→".blue(), display.yellow());
-                        let _ = std::io::stdout().flush();
+                        self.ui.write(&format!("  {} Merging {}... ", Mark::Info.render(), display.yellow()));
                     }
 
                     let mut char_count: usize = 0;
@@ -278,27 +277,25 @@ impl TemplateManager
                             char_count += chunk.len();
                             if verbose == true
                             {
-                                let _ = write!(std::io::stdout(), "{}", chunk);
+                                self.ui.write(chunk);
                             }
                             else
                             {
                                 let elapsed = start.elapsed().as_secs();
-                                let _ = write!(
-                                    std::io::stdout(),
+                                self.ui.write(&format!(
                                     "\r  {} Merging {}... {}s ({} chars)",
-                                    "→".blue(),
+                                    Mark::Info.render(),
                                     display.yellow(),
                                     elapsed,
                                     format_number(char_count as u64)
-                                );
+                                ));
                             }
-                            let _ = std::io::stdout().flush();
                         })
                     });
 
                     if verbose == true
                     {
-                        print_incoming_footer();
+                        print_incoming_footer(&self.ui);
                     }
 
                     // `None` is a response cut off at the token limit; its partial file stays for inspection.
@@ -316,7 +313,7 @@ impl TemplateManager
                     });
 
                     let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial).display().to_string();
-                    print!("\r\x1b[2K");
+                    self.ui.write("\r\x1b[2K");
                     match written
                     {
                         | Ok(Some(content)) =>
@@ -325,11 +322,11 @@ impl TemplateManager
                             if preview == true
                             {
                                 let rel = output_path.strip_prefix(workspace).unwrap_or(&output_path);
-                                println!("  {} wrote {}", "✓".green(), rel.display().to_string().yellow());
+                                self.ui.item(Mark::Ok, &format!("wrote {}", rel.display().to_string().yellow()));
                             }
                             else
                             {
-                                println!("  {} merged {}", "✓".green(), display.yellow());
+                                self.ui.item(Mark::Ok, &format!("merged {}", display.yellow()));
                                 let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
                                 file_tracker.record_installation_with_template(target, sha, template_sha.clone(), template_version, lang, agent, category.clone());
                                 file_tracker.set_origin(target, origin.as_deref());
@@ -337,11 +334,14 @@ impl TemplateManager
                         }
                         | Ok(None) =>
                         {
-                            println!("  {} {} {} (truncated, partial saved: {})", "!".yellow(), display.yellow(), "hit max_tokens limit".red(), rel_partial.dimmed());
+                            self.ui.item(
+                                Mark::Warn,
+                                &format!("{} {} (truncated, partial saved: {})", display.yellow(), "hit max_tokens limit".red(), rel_partial.dimmed())
+                            );
                         }
                         | Err(e) =>
                         {
-                            println!("  {} {} failed: {} (partial output, if any: {})", "!".red(), display.yellow(), e, rel_partial.dimmed());
+                            self.ui.line(&format!("  {} {} failed: {} (partial output, if any: {})", "!".red(), display.yellow(), e, rel_partial.dimmed()));
                         }
                     }
                 }
@@ -350,30 +350,29 @@ impl TemplateManager
 
         if dry_run == true
         {
-            println!();
-            println!("{} Dry run complete. No files were modified.", "✓".green());
+            self.ui.dry_run_complete();
         }
         else
         {
             file_tracker.save()?;
-            println!();
+            self.ui.blank();
             if preview == true
             {
-                println!("{} Review .merged files, then replace originals when satisfied", "→".blue());
+                self.ui.info("Review .merged files, then replace originals when satisfied");
             }
             else
             {
-                println!("{} Merge complete.", "✓".green());
+                self.ui.ok("Merge complete.");
             }
         }
 
         if verbose == true && client.is_some() == true
         {
             let total = total_input + total_output;
-            println!("{} Tokens: {} input, {} output ({} total)", "→".blue(), format_number(total_input), format_number(total_output), format_number(total));
+            self.ui.info(&format!("Tokens: {} input, {} output ({} total)", format_number(total_input), format_number(total_output), format_number(total)));
             if truncated_count > 0
             {
-                println!("{} {} file{} truncated (hit max_tokens limit)", "!".yellow(), truncated_count, plural(truncated_count as usize, "", "s"));
+                self.ui.warn(&format!("{} file{} truncated (hit max_tokens limit)", truncated_count, plural(truncated_count as usize, "", "s")));
             }
         }
 
@@ -531,27 +530,27 @@ fn settle_current_merges(classified: Vec<FileClass>, tracker: &FileTracker) -> V
 ///
 /// Emits a header with the file display name, then each message preceded by a
 /// `[role]` tag. The format is meant for human inspection, not machine parsing.
-fn print_outgoing_messages(display: &str, messages: &[ChatMessage])
+fn print_outgoing_messages(ui: &Ui, display: &str, messages: &[ChatMessage])
 {
-    println!();
-    println!("{} {} {}", "──".dimmed(), format!("Merging {}", display).yellow().bold(), "──".dimmed());
-    println!("{}", "── Outgoing messages ──".dimmed());
+    ui.blank();
+    ui.line(&format!("{} {} {}", "──".dimmed(), format!("Merging {}", display).yellow().bold(), "──".dimmed()));
+    ui.line(&"── Outgoing messages ──".dimmed().to_string());
     for msg in messages
     {
-        println!();
-        println!("{}", format!("[{}]", msg.role).cyan().bold());
-        println!("{}", msg.content);
+        ui.blank();
+        ui.line(&format!("[{}]", msg.role).cyan().bold().to_string());
+        ui.line(&msg.content);
     }
-    println!();
-    println!("{}", "── Incoming response ──".dimmed());
-    println!();
+    ui.blank();
+    ui.line(&"── Incoming response ──".dimmed().to_string());
+    ui.blank();
 }
 
 /// Prints a closing separator after the streamed agent response
-fn print_incoming_footer()
+fn print_incoming_footer(ui: &Ui)
 {
-    println!();
-    println!("{}", "── End response ──".dimmed());
+    ui.blank();
+    ui.line(&"── End response ──".dimmed().to_string());
 }
 
 /// Builds the LLM messages for a merge operation

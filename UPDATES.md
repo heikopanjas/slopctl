@@ -4,6 +4,35 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-25 (v23.4.10, output sink)
+
+- refactor phase 1: every user-facing line goes through the new `ui::Ui`
+  sink (`src/ui.rs`) instead of `println!`/`eprintln!`; the template
+  manager owns it, engine and download manager carry a clone, and free
+  functions that print take `ui: &Ui`
+- `ui::Mark` is the one place symbols get their color; helpers cover
+  marked lines, list items, headings, progress lines, the dry-run
+  closing line, the cancel line, and errors, hints and warnings on stderr
+- `#![deny(clippy::print_stdout, clippy::print_stderr)]` in `lib.rs`
+  keeps direct printing out of the library for good
+- loader warnings are data now: `TemplateSystems.warnings`,
+  `EffectiveCatalogs.warnings` and `FileTracker.warnings`; callers print
+  them, and command code opens the tracker with `FileTracker::open`
+- tests capture output with `test_support::capture` and assert messages;
+  `manager_in` uses a silent sink, so test runs no longer print
+- rationale: tests could only check side effects, never what a command
+  told the user; one injectable sink makes messages testable and
+  removes the hand-written symbol and color code at every call site
+- user-visible: `slopctl agents --list` into a closed pipe no longer
+  panics with exit 101, `remove --purge` reports a declined
+  prompt as `✗ Operation cancelled` like the other modes, and saving
+  an unreadable tracker no longer prints a second backup line; the
+  guard outputs of `status`, `doctor`, `templates --list`,
+  `templates --verify`, `config --list`, `agents --list`,
+  `update --dry-run` and `merge --dry-run` are byte-identical
+- version bump: 23.4.9 to 23.4.10 (PATCH - internal refactor, small
+  output fixes)
+
 ### 2026-11-19 23:09 (v23.4.9, roadmap moved to docs)
 
 - `ROADMAP.md` moves to `docs/ROADMAP.md` and becomes the single list of

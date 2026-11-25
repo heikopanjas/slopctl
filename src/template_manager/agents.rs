@@ -6,7 +6,8 @@ use super::{TemplateManager, catalog_file::CatalogFile};
 use crate::{
     Result,
     agent_defaults::{self, AGENT_DEFAULTS_FILE},
-    agent_overlay::load_effective_catalogs_lenient
+    agent_overlay::load_effective_catalogs_lenient,
+    ui::Mark
 };
 
 /// The agent defaults catalog in the config directory
@@ -33,7 +34,7 @@ impl TemplateManager
     /// Returns an error if the source cannot be read, copied, downloaded, or parsed.
     pub fn download_or_copy_agent_defaults(&self, source: &str) -> Result<()>
     {
-        AGENT_CATALOG.install(&self.github, &self.config_dir, source)
+        AGENT_CATALOG.install(&self.ui, &self.github, &self.config_dir, source)
     }
 
     /// List known agent defaults
@@ -44,30 +45,31 @@ impl TemplateManager
     pub fn list_agents(&self) -> Result<()>
     {
         let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &self.workspace)?;
+        self.ui.warnings(&catalogs.warnings);
         let catalog = &catalogs.agents;
         let source = self.config_dir.join(AGENT_DEFAULTS_FILE).display().to_string();
 
-        println!("{}", "Agent Defaults:".bold());
-        println!("  {} Source: {}", "→".blue(), source.yellow());
-        println!("  {} Version: {}", "→".blue(), catalog.version.to_string().green());
-        println!();
+        self.ui.heading("Agent Defaults:");
+        self.ui.item(Mark::Info, &format!("Source: {}", source.yellow()));
+        self.ui.item(Mark::Info, &format!("Version: {}", catalog.version.to_string().green()));
+        self.ui.blank();
 
         for agent in &catalog.agents
         {
-            println!("{}", catalogs.agent_label(&agent.name).bold());
+            self.ui.heading(&catalogs.agent_label(&agent.name));
             if let Some(overlay) = catalogs.overlay(&agent.name)
             {
-                println!("  {} origin: {}", "→".blue(), overlay.dir.display().to_string().yellow());
+                self.ui.item(Mark::Info, &format!("origin: {}", overlay.dir.display().to_string().yellow()));
             }
-            println!("  {} prompts: {}", "→".blue(), agent.prompt_dir.yellow());
-            println!("  {} skills: {}", "→".blue(), agent.skill_dir.yellow());
+            self.ui.item(Mark::Info, &format!("prompts: {}", agent.prompt_dir.yellow()));
+            self.ui.item(Mark::Info, &format!("skills: {}", agent.skill_dir.yellow()));
             if let Some(userprofile_skill_dir) = &agent.userprofile_skill_dir
             {
-                println!("  {} userprofile skills: {}", "→".blue(), userprofile_skill_dir.yellow());
+                self.ui.item(Mark::Info, &format!("userprofile skills: {}", userprofile_skill_dir.yellow()));
             }
-            println!("  {} cross-client skills: {}", "→".blue(), agent.reads_cross_client_skills.to_string().green());
+            self.ui.item(Mark::Info, &format!("cross-client skills: {}", agent.reads_cross_client_skills.to_string().green()));
             let markers = agent.markers.join(", ");
-            println!("  {} markers: {}", "→".blue(), markers.yellow());
+            self.ui.item(Mark::Info, &format!("markers: {}", markers.yellow()));
         }
 
         Ok(())
@@ -84,7 +86,7 @@ impl TemplateManager
     /// Returns an error summarising the number of issues found.
     pub fn verify_agents(&self, source: &str) -> Result<()>
     {
-        AGENT_CATALOG.verify(&self.github, &self.config_dir, source)
+        AGENT_CATALOG.verify(&self.ui, &self.github, &self.config_dir, source)
     }
 }
 

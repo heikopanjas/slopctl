@@ -1,4 +1,6 @@
 #![allow(clippy::bool_comparison)]
+// All user-facing output goes through `ui::Ui`, so tests can capture it.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 //! slopctl - A manager for coding agent instruction files
 //!
@@ -44,6 +46,7 @@ mod template_engine;
 mod template_layer;
 mod template_manager;
 #[cfg(test)] mod test_support;
+pub mod ui;
 mod utils;
 
 pub use anyhow::Result;

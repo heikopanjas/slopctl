@@ -6,9 +6,10 @@ use std::{
     path::{Path, PathBuf}
 };
 
-use owo_colors::OwoColorize;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::ui::Ui;
 
 /// Legacy sentinel for language-agnostic ownership.
 pub const LANG_NONE: &str = "none";
@@ -189,7 +190,9 @@ pub struct FileTracker
     metadata_path: PathBuf,
     metadata:      HashMap<String, FileMetadata>,
     /// The tracker file on disk could not be parsed; `save` backs it up before overwriting
-    unparseable:   Cell<bool>
+    unparseable:   Cell<bool>,
+    /// Problems found while loading, one message each; [`Self::open`] shows them
+    warnings:      Vec<String>
 }
 
 impl FileTracker
@@ -244,6 +247,7 @@ impl FileTracker
         let metadata_path = slopctl_dir.join(TRACKER_FILE);
 
         let mut unparseable = false;
+        let mut warnings = Vec::new();
         let mut metadata: HashMap<String, FileMetadata> = if metadata_path.exists() == true
         {
             let contents = fs::read_to_string(&metadata_path)?;
@@ -252,14 +256,13 @@ impl FileTracker
                 | Ok(metadata) => metadata,
                 | Err(e) =>
                 {
-                    eprintln!(
-                        "{} Ignoring unreadable tracker {} ({}); it will be backed up to {}.{} on the next write",
-                        "!".yellow(),
+                    warnings.push(format!(
+                        "Ignoring unreadable tracker {} ({}); it will be backed up to {}.{} on the next write",
                         metadata_path.display(),
                         e,
                         TRACKER_FILE,
                         TRACKER_BACKUP_EXTENSION
-                    );
+                    ));
                     unparseable = true;
                     HashMap::new()
                 }
@@ -275,7 +278,19 @@ impl FileTracker
         }
         metadata.retain(|_, meta| meta.is_registration_leftover() == false);
 
-        Ok(Self { workspace: workspace.to_path_buf(), metadata_path, metadata, unparseable: Cell::new(unparseable) })
+        Ok(Self { workspace: workspace.to_path_buf(), metadata_path, metadata, unparseable: Cell::new(unparseable), warnings })
+    }
+
+    /// Loads a workspace's tracker like [`Self::new`] and shows its load warnings on `ui`
+    ///
+    /// Commands use this; `new` is for callers that handle the warnings themselves.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tracker file exists but cannot be read
+    pub fn open(workspace: &Path, ui: &Ui) -> anyhow::Result<Self>
+    {
+        Self::new(workspace).inspect(|tracker| ui.warnings(&tracker.warnings))
     }
 
     /// Calculate SHA-256 checksum of a file
@@ -563,7 +578,6 @@ impl FileTracker
         {
             let backup = self.metadata_path.with_extension(format!("yml.{}", TRACKER_BACKUP_EXTENSION));
             fs::rename(&self.metadata_path, &backup)?;
-            println!("{} Backed up unreadable tracker to {}", "→".blue(), backup.display().to_string().yellow());
         }
 
         // Serializing the map cannot fail in practice; one chain keeps a single, testable error path.

@@ -7,7 +7,6 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{self, Write},
     path::{Path, PathBuf}
 };
 
@@ -19,6 +18,7 @@ use crate::{
     bom::{self, TemplateConfig},
     file_tracker::{AGENT_ALL, FileStatus, FileTracker, LANG_NONE},
     github,
+    ui::{Mark, Ui},
     utils::copy_file_with_mkdir
 };
 
@@ -246,19 +246,21 @@ pub struct TemplateEngine
     config_dir: PathBuf,
     github:     github::GitHub,
     workspace:  PathBuf,
-    home:       PathBuf
+    home:       PathBuf,
+    ui:         Ui
 }
 
 impl TemplateEngine
 {
-    /// Creates an engine for a manager's template cache, GitHub access, workspace, and home directory
+    /// Creates an engine for a manager's template cache, GitHub access, workspace, home directory, and output sink
     pub fn new(manager: &crate::TemplateManager) -> Self
     {
         Self {
             config_dir: manager.config_dir.clone(),
             github:     manager.github.clone(),
             workspace:  manager.workspace.clone(),
-            home:       manager.home.clone()
+            home:       manager.home.clone(),
+            ui:         manager.ui.clone()
         }
     }
 
@@ -533,20 +535,9 @@ impl TemplateEngine
         let filename = source.rsplit('/').next().unwrap_or("downloaded");
         let temp_path = temp_dir.join(filename);
 
-        print!("{} Downloading {}... ", "→".blue(), filename.yellow());
-        let _ = io::stdout().flush();
+        self.ui.progress(&format!("Downloading {}... ", filename.yellow()));
         let downloaded = self.github.download_github_file(&parsed, &temp_path);
-        println!(
-            "{}",
-            if downloaded.is_ok() == true
-            {
-                "✓".green().to_string()
-            }
-            else
-            {
-                "✗".red().to_string()
-            }
-        );
+        self.ui.done(downloaded.is_ok());
         downloaded.map(|()| temp_path)
     }
 
@@ -745,7 +736,7 @@ impl TemplateEngine
         require!(options.partial.is_none() == true || process_errors.is_empty() == true, Err(anyhow::anyhow!("{}", process_errors.join("\n"))));
         for err in &process_errors
         {
-            println!("{} {}", "!".yellow(), err.yellow());
+            self.ui.warn(&err.yellow().to_string());
         }
 
         if options.partial.is_none() == true &&
@@ -809,7 +800,7 @@ impl TemplateEngine
             let Some(agent_name) = options.agent &&
             agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == false
         {
-            let installed_languages = FileTracker::new(workspace).map(|tracker| tracker.get_installed_languages()).unwrap_or_default();
+            let installed_languages = FileTracker::open(workspace, &self.ui).map(|tracker| tracker.get_installed_languages()).unwrap_or_default();
             self.hydrate_language_skills_for_native_agent(
                 agent_name, &agent_skill_dir, config, agent_catalog, workspace, userprofile, &installed_languages, temp_path, &mut files_to_copy
             )?;
@@ -1074,7 +1065,7 @@ impl TemplateEngine
         let ctx = &resolved.context;
 
         let workspace = &self.workspace;
-        let mut file_tracker = FileTracker::new(workspace)?;
+        let mut file_tracker = FileTracker::open(workspace, &self.ui)?;
 
         // Anything but a file in the way of AGENTS.md is reported by preflight.
         let skip_agents_md = ctx.target.is_file() == true && is_file_customized(&ctx.target)? == true;
@@ -1082,12 +1073,12 @@ impl TemplateEngine
 
         if skip_agents_md && options.force == false
         {
-            println!("{} Local AGENTS.md has been customized and will be skipped", "!".yellow());
+            self.ui.warn("Local AGENTS.md has been customized and will be skipped");
             if options.dry_run == false
             {
-                println!("{} Other files will still be updated", "→".blue());
+                self.ui.info("Other files will still be updated");
             }
-            println!("{} Use --force to overwrite AGENTS.md", "→".blue());
+            self.ui.info("Use --force to overwrite AGENTS.md");
         }
 
         if options.dry_run == true
@@ -1104,21 +1095,21 @@ impl TemplateEngine
                     .directories
                     .iter()
                     .try_for_each(|dir_path| {
-                        fs::create_dir_all(dir_path).map(|()| println!("  {} {} (directory)", "✓".green(), dir_path.display().to_string().yellow()))
+                        fs::create_dir_all(dir_path).map(|()| self.ui.item(Mark::Ok, &format!("{} (directory)", dir_path.display().to_string().yellow())))
                     })
                     .map_err(anyhow::Error::from)
             })
             .and_then(|()| self.copy_files_with_tracking(&resolved.files, &preflight, &mut file_tracker, ctx.template_version))
             .and_then(|()| file_tracker.save())?;
 
-        println!("{} Templates updated successfully", "✓".green());
+        self.ui.ok("Templates updated successfully");
         if options.agent.is_some()
         {
-            println!("{} Single AGENTS.md + agent-specific files", "→".blue());
+            self.ui.info("Single AGENTS.md + agent-specific files");
         }
         else
         {
-            println!("{} Single AGENTS.md works with all agents", "→".blue());
+            self.ui.info("Single AGENTS.md works with all agents");
         }
 
         Ok(())
@@ -1138,19 +1129,20 @@ impl TemplateEngine
         preflight: &PreflightPlan
     )
     {
-        println!("\n{} Files that would be created/modified:", "→".blue());
+        self.ui.blank();
+        self.ui.info("Files that would be created/modified:");
 
         if skip_agents_md && options.force == false
         {
-            println!("  {} {} (skipped - customized)", "○".yellow(), ctx.target.display());
+            self.ui.item(Mark::Skip, &format!("{} (skipped - customized)", ctx.target.display()));
         }
         else if ctx.target.exists()
         {
-            println!("  {} {} (would be overwritten)", "●".yellow(), ctx.target.display());
+            self.ui.item(Mark::Overwrite, &format!("{} (would be overwritten)", ctx.target.display()));
         }
         else
         {
-            println!("  {} {} (would be created)", "●".green(), ctx.target.display());
+            self.ui.item(Mark::Create, &format!("{} (would be created)", ctx.target.display()));
         }
 
         for planned in &preflight.files
@@ -1164,26 +1156,27 @@ impl TemplateEngine
                 | PlannedFileActionKind::Copy if entry.target.exists() == true => ("●".yellow().to_string(), "would be overwritten"),
                 | PlannedFileActionKind::Copy => ("●".green().to_string(), "would be created")
             };
-            println!("  {} {} ({})", icon, entry.target.display(), note);
+            self.ui.line(&format!("  {} {} ({})", icon, entry.target.display(), note));
         }
 
         if directories.is_empty() == false
         {
-            println!("\n{} Directories that would be created:", "→".blue());
+            self.ui.blank();
+            self.ui.info("Directories that would be created:");
             for dir_path in directories
             {
                 if dir_path.exists() == true
                 {
-                    println!("  {} {} (exists)", "○".yellow(), dir_path.display());
+                    self.ui.item(Mark::Skip, &format!("{} (exists)", dir_path.display()));
                 }
                 else
                 {
-                    println!("  {} {} (would be created)", "●".green(), dir_path.display());
+                    self.ui.item(Mark::Create, &format!("{} (would be created)", dir_path.display()));
                 }
             }
         }
 
-        println!("\n{} Dry run complete. No files were modified.", "✓".green());
+        self.ui.dry_run_complete();
     }
 
     /// Handles the main AGENTS.md template (merge fragments or copy as-is)
@@ -1205,17 +1198,17 @@ impl TemplateEngine
     {
         if skip_agents_md && options.force == false
         {
-            println!("{} Skipping AGENTS.md (customized)", "→".blue());
+            self.ui.info("Skipping AGENTS.md (customized)");
             return Ok(());
         }
 
         // Without fragments or a mission the template is installed as is, marker included.
         let content = if ctx.fragments.is_empty() == false || options.mission.is_some() == true
         {
-            println!("{} Merging fragments into AGENTS.md", "→".blue());
+            self.ui.info("Merging fragments into AGENTS.md");
             if options.mission.is_some() == true
             {
-                println!("{} Using custom mission statement", "→".blue());
+                self.ui.info("Using custom mission statement");
             }
             Self::generate_fresh_main(ctx, options)?
         }
@@ -1224,7 +1217,7 @@ impl TemplateEngine
             fs::read_to_string(&ctx.source)?
         };
         fs::create_dir_all(ctx.target.with_file_name("")).and_then(|()| fs::write(&ctx.target, &content))?;
-        println!("  {} {}", "✓".green(), ctx.target.display().to_string().yellow());
+        self.ui.item(Mark::Ok, &ctx.target.display().to_string().yellow().to_string());
 
         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
         let lang_owners = options.lang.map(|lang| vec![lang.to_string()]).unwrap_or_default();
@@ -1251,7 +1244,7 @@ impl TemplateEngine
     fn copy_files_with_tracking(&self, files_to_copy: &[ResolvedFile], preflight: &PreflightPlan, file_tracker: &mut FileTracker, template_version: u32)
     -> Result<()>
     {
-        println!("{} Copying templates to target directories", "→".blue());
+        self.ui.info("Copying templates to target directories");
 
         for planned in &preflight.files
         {
@@ -1262,20 +1255,18 @@ impl TemplateEngine
             if planned.kind == PlannedFileActionKind::SkipModified
             {
                 // Keep the user's version and the original tracker SHA; 'slopctl merge' is the update path.
-                println!(
-                    "  {} {} (skipped - local modifications preserved; use 'slopctl merge' to apply template updates)",
-                    "○".yellow(),
-                    target.display().to_string().yellow()
+                self.ui.item(
+                    Mark::Skip,
+                    &format!("{} (skipped - local modifications preserved; use 'slopctl merge' to apply template updates)", target.display().to_string().yellow())
                 );
             }
             else if planned.kind == PlannedFileActionKind::SkipChangelog
             {
                 // Never write a changelog-marker file here; 'slopctl merge' splices the
                 // template half back in without touching the user-owned log below the marker.
-                println!(
-                    "  {} {} (skipped - changelog log preserved; use 'slopctl merge' to apply template updates)",
-                    "○".yellow(),
-                    target.display().to_string().yellow()
+                self.ui.item(
+                    Mark::Skip,
+                    &format!("{} (skipped - changelog log preserved; use 'slopctl merge' to apply template updates)", target.display().to_string().yellow())
                 );
             }
             else
@@ -1283,11 +1274,11 @@ impl TemplateEngine
                 if planned.kind == PlannedFileActionKind::Copy
                 {
                     copy_file_with_mkdir(source, target)?;
-                    println!("  {} {}", "✓".green(), target.display().to_string().yellow());
+                    self.ui.item(Mark::Ok, &target.display().to_string().yellow().to_string());
                 }
                 else
                 {
-                    println!("  {} {} (already installed)", "○".green(), target.display().to_string().yellow());
+                    self.ui.line(&format!("  {} {} (already installed)", "○".green(), target.display().to_string().yellow()));
                 }
 
                 // A tracker refresh keeps the installed content, which may be a merge of the template.
@@ -1355,7 +1346,7 @@ impl TemplateEngine
 
                 let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL for skill '{}': {}", skill_name, source))?;
 
-                println!("{} Installing skills from {}...", "→".blue(), source.yellow());
+                self.ui.info(&format!("Installing skills from {}...", source.yellow()));
 
                 let staging = temp_dir.join(format!("repo_{}_{}", parsed.owner, parsed.repo));
                 let repo_root = self.github.fetch_repo_extracted_into(&parsed.owner, &parsed.repo, &parsed.branch, &staging)?;
@@ -1371,14 +1362,14 @@ impl TemplateEngine
                 let discovered = github::discover_skills_in_dir(&search_root);
                 if discovered.is_empty() == true
                 {
-                    println!("{} No skills found (no SKILL.md) at {}", "!".yellow(), source.yellow());
+                    self.ui.warn(&format!("No skills found (no SKILL.md) at {}", source.yellow()));
                     continue;
                 }
 
                 for (name, skill_path) in discovered
                 {
                     let target_base = skill_base_dir.join(&name);
-                    println!("{} Installing skill '{}' from GitHub...", "→".blue(), name.green());
+                    self.ui.info(&format!("Installing skill '{}' from GitHub...", name.green()));
                     Self::collect_local_skill_files(&skill_path, &target_base, lang, agent, files_to_copy);
                 }
             }
@@ -1405,7 +1396,7 @@ impl TemplateEngine
                 let target_base = skill_base_dir.join(skill_name);
                 if source_dir.exists() == true && local_cache_only == false
                 {
-                    println!("{} Installing skill '{}' from {}...", "→".blue(), skill_name.green(), label.yellow());
+                    self.ui.info(&format!("Installing skill '{}' from {}...", skill_name.green(), label.yellow()));
                 }
                 if source_dir.is_dir() == true
                 {
@@ -1430,7 +1421,7 @@ impl TemplateEngine
                 }
                 else
                 {
-                    println!("{} Skill source not found: {}", "!".yellow(), source.yellow());
+                    self.ui.warn(&format!("Skill source not found: {}", source.yellow()));
                 }
             }
         }

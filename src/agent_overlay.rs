@@ -57,7 +57,9 @@ pub struct EffectiveCatalogs
     /// Overlay agents that were merged in, sorted by name
     pub overlays:  Vec<OverlayAgent>,
     /// Template systems (baseline and layers) that make up `templates`, with provenance
-    pub systems:   TemplateSystems
+    pub systems:   TemplateSystems,
+    /// Problems a lenient load skipped over, one message each; callers show them with `Ui::warnings`
+    pub warnings:  Vec<String>
 }
 
 /// One parsed overlay agent before it is merged into the catalogs
@@ -99,7 +101,14 @@ struct AgentOverlayFile
 pub fn load_effective_catalogs(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
     let layers = configured_layers(global_dir, workspace)?;
-    load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, false)
+    load_effective_catalogs_from(
+        config_dir,
+        global_overlay_root(global_dir).as_deref(),
+        &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR),
+        &layers,
+        false,
+        Vec::new()
+    )
 }
 
 /// Like [`load_effective_catalogs`], but a missing shipped catalog file counts as empty
@@ -110,14 +119,16 @@ pub fn load_effective_catalogs(config_dir: &Path, global_dir: Option<&Path>, wor
 /// # Errors
 ///
 /// Returns an error if a shipped catalog exists but is invalid, an overlay is malformed, or an
-/// overlay name clashes with a shipped agent. Unusable template layers are skipped with a warning.
+/// overlay name clashes with a shipped agent. Unusable template layers are skipped and reported
+/// in [`EffectiveCatalogs::warnings`].
 pub fn load_effective_catalogs_lenient(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
-    let layers = configured_layers(global_dir, workspace).unwrap_or_else(|e| {
-        eprintln!("! Ignoring template layers: {}", e);
-        Vec::new()
-    });
-    load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, true)
+    let (layers, warnings) = match configured_layers(global_dir, workspace)
+    {
+        | Ok(layers) => (layers, Vec::new()),
+        | Err(e) => (Vec::new(), vec![format!("Ignoring template layers: {}", e)])
+    };
+    load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, true, warnings)
 }
 
 /// Configured template layers for a workspace, in precedence order
@@ -139,7 +150,7 @@ fn global_overlay_root(global_dir: Option<&Path>) -> Option<PathBuf>
 }
 
 fn load_effective_catalogs_from(
-    config_dir: &Path, global_root: Option<&Path>, workspace_root: &Path, layers: &[(LayerSpec, ConfigScope)], lenient: bool
+    config_dir: &Path, global_root: Option<&Path>, workspace_root: &Path, layers: &[(LayerSpec, ConfigScope)], lenient: bool, mut warnings: Vec<String>
 ) -> Result<EffectiveCatalogs>
 {
     let mut templates = if lenient == true && config_dir.join("templates.yml").exists() == false
@@ -158,7 +169,8 @@ fn load_effective_catalogs_from(
     {
         agent_defaults::load_agent_catalog_from_dir(config_dir)?
     };
-    let systems = template_layer::apply_layers(&mut templates, &mut agents, config_dir, layers, lenient)?;
+    let mut systems = template_layer::apply_layers(&mut templates, &mut agents, config_dir, layers, lenient)?;
+    warnings.append(&mut systems.warnings);
 
     // Workspace entries are inserted last so they shadow global ones with the same name.
     let mut loaded = BTreeMap::new();
@@ -186,7 +198,7 @@ fn load_effective_catalogs_from(
         bom::require_unique_skill_sources(&templates)?;
     }
 
-    Ok(EffectiveCatalogs { templates, agents, overlays, systems })
+    Ok(EffectiveCatalogs { templates, agents, overlays, systems, warnings })
 }
 
 /// Loads every `<root>/<name>/agent.yml`; a missing root yields no overlays

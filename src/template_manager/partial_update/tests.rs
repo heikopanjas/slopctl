@@ -445,10 +445,17 @@ fn test_update_full_dry_run_writes_nothing() -> anyhow::Result<()>
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
 
-    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    let mut manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    let captured = crate::test_support::capture(&mut manager);
     let result = manager.update_full(Some("Rust++"), None, false, true);
 
     result?;
+    let output = captured.out.text();
+    assert!(
+        output.contains("→ Files that would be refreshed:\n") == true && output.ends_with(&format!("\n✓ {}\n", crate::ui::DRY_RUN_COMPLETE)) == true,
+        "{}",
+        output
+    );
     assert!(workspace.path().join(".rpp.toml").exists() == false, "dry run must not create files");
     assert!(workspace.path().join(".agents").exists() == false, "dry run must not create skill dirs");
     Ok(())

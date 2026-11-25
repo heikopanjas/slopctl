@@ -16,7 +16,8 @@ use crate::{
     git,
     github::{GitHub, is_github_url, is_url, parse_github_url},
     template_engine::load_template_config,
-    template_layer::{self, SourceManifest}
+    template_layer::{self, SourceManifest},
+    ui::{Mark, Ui}
 };
 
 impl TemplateManager
@@ -56,8 +57,8 @@ impl TemplateManager
 
         if self.has_global_templates() == false
         {
-            eprintln!("{} Global templates not installed", "✗".red());
-            eprintln!("{} Run: slopctl templates --update", "→".blue());
+            self.ui.error("Global templates not installed");
+            self.ui.hint("Run: slopctl templates --update");
             return Err(anyhow::anyhow!("Verification found 1 issue(s)"));
         }
 
@@ -79,10 +80,10 @@ impl TemplateManager
         // Section B: Source freshness
         self.verify_source_freshness(source, &mut issues);
 
-        println!();
+        self.ui.blank();
         if issues.is_empty() == true
         {
-            println!("{} All checks passed", "✓".green());
+            self.ui.ok("All checks passed");
             Ok(())
         }
         else
@@ -97,14 +98,14 @@ impl TemplateManager
     /// or `None` when parsing fails (further checks are skipped).
     fn verify_yaml_structure(&self, issues: &mut Vec<String>) -> Option<TemplateConfig>
     {
-        println!("{} YAML structure", "→".blue());
+        self.ui.info("YAML structure");
 
         let config = match load_template_config(&self.config_dir)
         {
             | Ok(c) => c,
             | Err(e) =>
             {
-                println!("  {} templates.yml: {}", "✗".red(), e);
+                self.ui.item(Mark::Fail, &format!("templates.yml: {}", e));
                 issues.push(format!("templates.yml parse error: {}", e));
                 return None;
             }
@@ -113,12 +114,12 @@ impl TemplateManager
         // Version range
         if (2..=5).contains(&config.version) == true
         {
-            println!("  {} version: {}", "✓".green(), config.version);
+            self.ui.item(Mark::Ok, &format!("version: {}", config.version));
         }
         else
         {
             let msg = format!("unsupported version: {}", config.version);
-            println!("  {} {}", "✗".red(), msg);
+            self.ui.item(Mark::Fail, &msg);
             issues.push(msg);
         }
 
@@ -127,12 +128,12 @@ impl TemplateManager
         {
             | Some(main) if main.source.is_empty() == false =>
             {
-                println!("  {} main source present", "✓".green());
+                self.ui.item(Mark::Ok, "main source present");
             }
             | _ =>
             {
                 let msg = "main.source is missing or empty".to_string();
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, &msg);
                 issues.push(msg);
             }
         }
@@ -141,18 +142,18 @@ impl TemplateManager
         let duplicate_issues = collect_duplicate_target_issues(&config, &self.config_dir);
         if duplicate_issues.is_empty() == true
         {
-            println!("  {} no duplicate targets", "✓".green());
+            self.ui.item(Mark::Ok, "no duplicate targets");
         }
         else
         {
             for msg in &duplicate_issues
             {
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, msg);
                 issues.push(msg.clone());
             }
         }
 
-        report_skill_conflicts(&config, issues);
+        report_skill_conflicts(&self.ui, &config, issues);
 
         Some(config)
     }
@@ -160,7 +161,7 @@ impl TemplateManager
     /// Section A: verify that every non-URL source file/dir exists in the local template cache
     fn verify_local_integrity(&self, config: &TemplateConfig, dir: &Path, issues: &mut Vec<String>)
     {
-        println!("{} Local file integrity", "→".blue());
+        self.ui.info("Local file integrity");
 
         // Sections in a fixed order, groups sorted by name, so the report is stable
         let mut sources: Vec<&str> = config.main.iter().map(|main| main.source.as_str()).collect();
@@ -195,15 +196,15 @@ impl TemplateManager
 
         if local_issues.is_empty() == true
         {
-            println!("  {} {} file(s) present", "✓".green(), checked);
+            self.ui.item(Mark::Ok, &format!("{} file(s) present", checked));
         }
         else
         {
             for msg in &local_issues
             {
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, msg);
             }
-            println!("  {} {} of {} file(s) OK", "!".yellow(), checked - local_issues.len() as u32, checked);
+            self.ui.item(Mark::Warn, &format!("{} of {} file(s) OK", checked - local_issues.len() as u32, checked));
         }
 
         issues.extend(local_issues);
@@ -212,7 +213,7 @@ impl TemplateManager
     /// Section D: cross-check `templates.yml` against `agent-defaults.yml` and validate overlay agents
     fn verify_agent_catalogs(&self, shipped: Option<&TemplateConfig>, issues: &mut Vec<String>)
     {
-        println!("{} Agent catalogs", "→".blue());
+        self.ui.info("Agent catalogs");
 
         let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace);
         let catalogs = match catalogs
@@ -221,7 +222,7 @@ impl TemplateManager
             | Err(e) =>
             {
                 let msg = format!("agent catalogs: {}", e);
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, &msg);
                 issues.push(msg);
                 return;
             }
@@ -232,17 +233,17 @@ impl TemplateManager
 
         for overlay in &catalogs.overlays
         {
-            println!("  {} overlay agent {} ({}): {}", "→".blue(), overlay.name.green(), overlay.scope, overlay.dir.display());
+            self.ui.item(Mark::Info, &format!("overlay agent {} ({}): {}", overlay.name.green(), overlay.scope, overlay.dir.display()));
         }
         if catalog_issues.is_empty() == true
         {
-            println!("  {} agent catalogs consistent", "✓".green());
+            self.ui.item(Mark::Ok, "agent catalogs consistent");
         }
         else
         {
             for msg in &catalog_issues
             {
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, msg);
             }
         }
         issues.extend(catalog_issues);
@@ -251,8 +252,8 @@ impl TemplateManager
     /// Section B: compare local `templates.yml` content with the remote/configured source
     fn verify_source_freshness(&self, source: &CatalogSource, issues: &mut Vec<String>)
     {
-        println!("{} Source freshness", "→".blue());
-        check_freshness(&self.github, source, &self.config_dir, issues);
+        self.ui.info("Source freshness");
+        check_freshness(&self.ui, &self.github, source, &self.config_dir, issues);
     }
 
     /// Section L: verify every configured template layer and the merged result
@@ -264,7 +265,7 @@ impl TemplateManager
             | Err(e) =>
             {
                 let msg = format!("template layer configuration: {}", e);
-                println!("{} Template layers\n  {} {}", "→".blue(), "✗".red(), msg);
+                self.ui.info(&format!("Template layers\n  {} {}", "✗".red(), msg));
                 issues.push(msg);
                 return;
             }
@@ -272,7 +273,7 @@ impl TemplateManager
 
         for (spec, scope) in &layers
         {
-            println!("{} Template layer '{}' ({}, {})", "→".blue(), spec.id.green(), scope, spec.uri);
+            self.ui.info(&format!("Template layer '{}' ({}, {})", spec.id.green(), scope, spec.uri));
             let dir = template_layer::layer_cache_dir(&self.config_dir, &spec.id);
             let unusable = match SourceManifest::read(&dir)
             {
@@ -287,7 +288,7 @@ impl TemplateManager
             };
             if let Some(msg) = unusable
             {
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, &msg);
                 issues.push(msg);
             }
         }
@@ -295,14 +296,14 @@ impl TemplateManager
         if layers.is_empty() == false &&
             let Ok(catalogs) = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace)
         {
-            println!("{} Template layer overrides", "→".blue());
+            self.ui.info("Template layer overrides");
             if catalogs.systems.overrides.is_empty() == true
             {
-                println!("  {} no baseline items overridden", "✓".green());
+                self.ui.item(Mark::Ok, "no baseline items overridden");
             }
             for item in &catalogs.systems.overrides
             {
-                println!("  {} {} from '{}' replaces '{}'", "→".blue(), item.item, item.winner, item.shadowed);
+                self.ui.item(Mark::Info, &format!("{} from '{}' replaces '{}'", item.item, item.winner, item.shadowed));
             }
         }
     }
@@ -316,7 +317,7 @@ impl TemplateManager
             | Err(e) =>
             {
                 let msg = format!("layer '{}' templates.yml: {}", spec.id, e);
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, &msg);
                 issues.push(msg);
                 return;
             }
@@ -341,17 +342,17 @@ impl TemplateManager
         );
         if structure.is_empty() == true
         {
-            println!("  {} id, version and targets valid", "✓".green());
+            self.ui.item(Mark::Ok, "id, version and targets valid");
         }
         for msg in &structure
         {
-            println!("  {} {}", "✗".red(), msg);
+            self.ui.item(Mark::Fail, msg);
         }
         issues.extend(structure);
 
-        report_skill_conflicts(&config, issues);
+        report_skill_conflicts(&self.ui, &config, issues);
         self.verify_local_integrity(&config, dir, issues);
-        check_freshness(&self.github, &CatalogSource::layer(spec), dir, issues);
+        check_freshness(&self.ui, &self.github, &CatalogSource::layer(spec), dir, issues);
     }
 }
 
@@ -360,7 +361,7 @@ impl TemplateManager
 /// Git sources compare the cached commit with the remote ref (`git ls-remote`); other sources
 /// compare `templates.yml` byte for byte. An unreachable source is only a warning (the network
 /// may be unavailable).
-fn check_freshness(github: &GitHub, source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
+fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
 {
     let fresh = if git::is_git_url(source.uri) == true
     {
@@ -382,14 +383,14 @@ fn check_freshness(github: &GitHub, source: &CatalogSource, dir: &Path, issues: 
 
     match fresh
     {
-        | Ok(true) => println!("  {} local templates match source", "✓".green()),
+        | Ok(true) => ui.item(Mark::Ok, "local templates match source"),
         | Ok(false) =>
         {
             let msg = format!("local templates differ from source {}", source.uri);
-            println!("  {} {} — run: slopctl templates --update", "!".yellow(), msg);
+            ui.item(Mark::Warn, &format!("{} — run: slopctl templates --update", msg));
             issues.push(msg);
         }
-        | Err(e) => println!("  {} could not compare with source: {}", "!".yellow(), e)
+        | Err(e) => ui.item(Mark::Warn, &format!("could not compare with source: {}", e))
     }
 }
 
@@ -408,24 +409,24 @@ fn url_skill_sources(config: &TemplateConfig) -> std::collections::BTreeSet<&str
 }
 
 /// Reports skill names with several sources: conflicts in shared lists are issues, agent variants warnings
-fn report_skill_conflicts(config: &TemplateConfig, issues: &mut Vec<String>)
+fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<String>)
 {
     let conflicts = bom::skill_source_conflicts(config);
     if conflicts.is_empty() == true
     {
-        println!("  {} no conflicting skill sources", "✓".green());
+        ui.item(Mark::Ok, "no conflicting skill sources");
     }
     for conflict in &conflicts
     {
         let definitions: Vec<String> = conflict.definitions.iter().map(|(location, source)| format!("'{}' ({})", source, location)).collect();
         if conflict.agent_variants == true
         {
-            println!("  {} skill '{}' has agent-specific variants: {}", "!".yellow(), conflict.name, definitions.join(", "));
+            ui.item(Mark::Warn, &format!("skill '{}' has agent-specific variants: {}", conflict.name, definitions.join(", ")));
         }
         else
         {
             let msg = format!("skill '{}' has different sources: {}", conflict.name, definitions.join(", "));
-            println!("  {} {}", "✗".red(), msg);
+            ui.item(Mark::Fail, &msg);
             issues.push(msg);
         }
     }

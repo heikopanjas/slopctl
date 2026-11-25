@@ -47,7 +47,7 @@ fn test_collect_issues_empty_tracker()
 {
     let dir = make_temp_dir();
     let tracker = FileTracker::new(dir.path()).unwrap();
-    let issues = TemplateManager::collect_issues(&tracker, dir.path(), false).unwrap();
+    let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker, dir.path(), false).unwrap();
     assert!(issues.is_empty() == true);
 }
 
@@ -74,7 +74,7 @@ fn test_issue_kind_missing_file()
     tracker.save().unwrap();
 
     let tracker2 = FileTracker::new(&workspace).unwrap();
-    let issues = TemplateManager::collect_issues(&tracker2, &workspace, false).unwrap();
+    let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker2, &workspace, false).unwrap();
     assert!(issues.len() == 1);
     assert!(matches!(issues[0].kind, IssueKind::MissingFile) == true);
 }
@@ -96,7 +96,7 @@ fn test_issue_kind_unmerged_template()
     tracker.save().unwrap();
 
     let tracker2 = FileTracker::new(&workspace).unwrap();
-    let issues = TemplateManager::collect_issues(&tracker2, &workspace, false).unwrap();
+    let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker2, &workspace, false).unwrap();
     assert!(issues.len() == 1);
     assert!(matches!(issues[0].kind, IssueKind::UnmergedTemplate) == true);
 }
@@ -119,7 +119,7 @@ fn test_modified_changelog_marker_file_not_flagged()
     tracker.save().unwrap();
 
     let tracker2 = FileTracker::new(&workspace).unwrap();
-    let issues = TemplateManager::collect_issues(&tracker2, &workspace, false).unwrap();
+    let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker2, &workspace, false).unwrap();
     assert!(issues.is_empty() == true, "modified changelog-marker file must not be flagged as an issue");
 }
 
@@ -166,7 +166,7 @@ fn test_doctor_reports_previews_and_fixes_every_issue_kind() -> anyhow::Result<(
     let workspace = &manager.workspace;
     let missing = workspace.join("MISSING.md");
 
-    let issues = TemplateManager::collect_issues(&FileTracker::new(workspace)?, workspace, true)?;
+    let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &FileTracker::new(workspace)?, workspace, true)?;
     let mut kinds: Vec<String> = issues.iter().map(|issue| format!("{:?}", issue.kind)).collect();
     kinds.sort();
     assert_eq!(kinds, ["MissingFile", "MissingFile", "ModifiedFile", "UnmergedTemplate"]);

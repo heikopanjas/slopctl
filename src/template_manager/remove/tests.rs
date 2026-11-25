@@ -1085,10 +1085,12 @@ fn workspace_with_tracked_agent_file() -> anyhow::Result<(tempfile::TempDir, tem
 fn test_remove_asks_before_deleting_and_honours_the_answer() -> anyhow::Result<()>
 {
     let (data_dir, workspace, agent_file) = workspace_with_tracked_agent_file()?;
-    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let mut manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let captured = crate::test_support::capture(&mut manager);
 
     let mut declined = ScriptedPrompt::answering(&[false]);
     manager.remove(Some("bogus"), None, false, false, &mut declined)?;
+    assert!(captured.out.take().ends_with("✗ Operation cancelled\n") == true, "declining is reported the same way in every removal mode");
     assert!(agent_file.exists() == true, "answering no must keep the file");
     assert_eq!(declined.questions.len(), 1);
     assert!(declined.questions[0].contains("Proceed with removal") == true);
@@ -1104,10 +1106,12 @@ fn test_remove_asks_before_deleting_and_honours_the_answer() -> anyhow::Result<(
 fn test_remove_source_asks_before_deleting_and_honours_the_answer() -> anyhow::Result<()>
 {
     let (data_dir, workspace, agent_file) = workspace_with_tracked_agent_file()?;
-    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let mut manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let captured = crate::test_support::capture(&mut manager);
 
     let mut declined = ScriptedPrompt::answering(&[false]);
     manager.remove_source("fake-layer", false, false, &mut declined)?;
+    assert!(captured.out.take().ends_with("✗ Operation cancelled\n") == true, "declining is reported the same way in every removal mode");
     assert!(agent_file.exists() == true, "answering no must keep the file");
     assert_eq!(declined.questions.len(), 1);
 
@@ -1121,10 +1125,12 @@ fn test_remove_source_asks_before_deleting_and_honours_the_answer() -> anyhow::R
 fn test_remove_purge_asks_before_deleting_and_honours_the_answer() -> anyhow::Result<()>
 {
     let (data_dir, workspace, agent_file) = workspace_with_tracked_agent_file()?;
-    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let mut manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let captured = crate::test_support::capture(&mut manager);
 
     let mut declined = ScriptedPrompt::answering(&[false]);
     manager.remove_purge(false, false, &mut declined)?;
+    assert!(captured.out.take().ends_with("✗ Operation cancelled\n") == true, "declining is reported the same way in every removal mode");
     assert!(agent_file.exists() == true, "answering no must keep the file");
     assert!(declined.questions[0].contains("purge") == true);
 

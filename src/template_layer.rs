@@ -137,7 +137,9 @@ pub struct TemplateSystems
     pub systems:      Vec<TemplateSystem>,
     pub overrides:    Vec<Override>,
     /// Ids of the systems defining each keyed entry, e.g. `"languages.swift" -> ["baseline", "private"]`
-    pub contributors: BTreeMap<String, Vec<String>>
+    pub contributors: BTreeMap<String, Vec<String>>,
+    /// Layers a lenient load skipped, one message each; the loader moves them into `EffectiveCatalogs.warnings`
+    pub warnings:     Vec<String>
 }
 
 impl TemplateSystems
@@ -219,7 +221,7 @@ pub fn apply_layers(
             }
             | Err(e) if lenient == true =>
             {
-                eprintln!("! Skipping template layer '{}': {}", spec.id, e);
+                result.warnings.push(format!("Skipping template layer '{}': {}", spec.id, e));
             }
             | Err(e) => return Err(e)
         }

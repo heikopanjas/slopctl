@@ -5,7 +5,8 @@ use owo_colors::OwoColorize;
 use super::{TemplateManager, catalog_file::CatalogFile};
 use crate::{
     Result,
-    model_defaults::{self, MODEL_DEFAULTS_FILE}
+    model_defaults::{self, MODEL_DEFAULTS_FILE},
+    ui::Mark
 };
 
 /// The model defaults catalog in the config directory
@@ -32,7 +33,7 @@ impl TemplateManager
     /// Returns an error if the source cannot be read, copied, downloaded, or parsed.
     pub fn download_or_copy_model_defaults(&self, source: &str) -> Result<()>
     {
-        MODEL_CATALOG.install(&self.github, &self.config_dir, source)
+        MODEL_CATALOG.install(&self.ui, &self.github, &self.config_dir, source)
     }
 
     /// List known model defaults from the catalog
@@ -45,20 +46,20 @@ impl TemplateManager
         let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir)?;
         let source = self.config_dir.join(MODEL_DEFAULTS_FILE).display().to_string();
 
-        println!("{}", "Model Defaults:".bold());
-        println!("  {} Source: {}", "→".blue(), source.yellow());
-        println!("  {} Version: {}", "→".blue(), catalog.version.to_string().green());
-        println!();
+        self.ui.heading("Model Defaults:");
+        self.ui.item(Mark::Info, &format!("Source: {}", source.yellow()));
+        self.ui.item(Mark::Info, &format!("Version: {}", catalog.version.to_string().green()));
+        self.ui.blank();
 
         for provider in &catalog.providers
         {
-            println!("{}", provider.name.bold());
-            println!("  {} default model: {}", "→".blue(), provider.default_model.yellow());
-            println!("  {} endpoint: {}", "→".blue(), provider.endpoint.yellow());
-            println!("  {} models endpoint: {}", "→".blue(), provider.models_endpoint.yellow());
+            self.ui.heading(&provider.name);
+            self.ui.item(Mark::Info, &format!("default model: {}", provider.default_model.yellow()));
+            self.ui.item(Mark::Info, &format!("endpoint: {}", provider.endpoint.yellow()));
+            self.ui.item(Mark::Info, &format!("models endpoint: {}", provider.models_endpoint.yellow()));
             if let Some(env_var) = &provider.api_key_env
             {
-                println!("  {} api key env: {}", "→".blue(), env_var.yellow());
+                self.ui.item(Mark::Info, &format!("api key env: {}", env_var.yellow()));
             }
         }
 
@@ -76,7 +77,7 @@ impl TemplateManager
     /// Returns an error summarising the number of issues found.
     pub fn verify_models(&self, source: &str) -> Result<()>
     {
-        MODEL_CATALOG.verify(&self.github, &self.config_dir, source)
+        MODEL_CATALOG.verify(&self.ui, &self.github, &self.config_dir, source)
     }
 }
 

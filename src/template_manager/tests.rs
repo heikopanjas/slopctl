@@ -151,7 +151,7 @@ fn test_new_resolves_cache_and_global_config_dirs_from_environment() -> anyhow::
     unsafe { std::env::set_var("XDG_CACHE_HOME", cache.path()) };
     unsafe { std::env::set_var("XDG_CONFIG_HOME", config.path()) };
 
-    let manager = TemplateManager::new();
+    let manager = TemplateManager::new(crate::test_support::silent_ui());
 
     unsafe { std::env::remove_var("XDG_CACHE_HOME") };
     unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
@@ -173,7 +173,7 @@ fn test_new_fails_when_the_working_directory_is_gone() -> anyhow::Result<()>
     let path = doomed.path().to_path_buf();
     drop(doomed);
 
-    let result = TemplateManager::new();
+    let result = TemplateManager::new(crate::test_support::silent_ui());
     assert!(path.exists() == false);
     assert!(result.is_err() == true, "a deleted working directory cannot be the workspace");
     Ok(())
@@ -256,8 +256,8 @@ fn test_fetch_catalog_reports_unusable_cache_locations() -> anyhow::Result<()>
     let github = crate::test_support::offline_github();
     let uri = source.path().to_string_lossy().into_owned();
 
-    assert!(fetch_catalog(&CatalogSource::uri(&uri), &blocker.join("templates"), &github).is_err() == true, "the parent is a file");
-    assert!(fetch_catalog(&CatalogSource::uri(&uri), &blocker, &github).is_err() == true, "the cache is a file");
+    assert!(fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri(&uri), &blocker.join("templates"), &github).is_err() == true, "the parent is a file");
+    assert!(fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri(&uri), &blocker, &github).is_err() == true, "the cache is a file");
     assert_eq!(fs::read_to_string(&blocker)?, "a file");
     Ok(())
 }
@@ -274,7 +274,7 @@ fn test_fetch_catalog_keeps_shipped_defaults_and_carries_over_missing_ones() -> 
     fs::write(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "old")?;
     fs::write(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE), "kept")?;
 
-    fetch_catalog(&CatalogSource::uri(&source.path().to_string_lossy()), &dest, &crate::test_support::offline_github())?;
+    fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri(&source.path().to_string_lossy()), &dest, &crate::test_support::offline_github())?;
     assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "shipped");
     assert_eq!(fs::read_to_string(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE))?, "kept");
     Ok(())
@@ -321,16 +321,16 @@ fn test_fetch_catalog_clones_git_sources_and_records_the_commit() -> anyhow::Res
     let dest = cache.path().join("templates");
     let source = CatalogSource { uri: &url, git_ref: Some("main"), path: Some("catalog"), expected_id: None };
 
-    fetch_catalog(&source, &dest, &crate::test_support::offline_github())?;
+    fetch_catalog(&crate::test_support::silent_ui(), &source, &dest, &crate::test_support::offline_github())?;
     assert!(dest.join("AGENTS.md").is_file() == true);
     assert!(dest.join(".git").exists() == false, "git metadata stays out of the cache");
     let manifest = SourceManifest::read(&dest)?.ok_or_else(|| anyhow::anyhow!("no manifest"))?;
     assert_eq!(manifest.commit, Some(crate::git::remote_commit(&url, Some("main"))?));
 
     let missing_ref = CatalogSource { git_ref: Some("no-such-branch"), ..source };
-    assert!(fetch_catalog(&missing_ref, &dest, &crate::test_support::offline_github()).is_err() == true);
+    assert!(fetch_catalog(&crate::test_support::silent_ui(), &missing_ref, &dest, &crate::test_support::offline_github()).is_err() == true);
     let missing_path = CatalogSource { path: Some("missing"), ..source };
-    assert!(fetch_catalog(&missing_path, &dest, &crate::test_support::offline_github()).is_err() == true);
+    assert!(fetch_catalog(&crate::test_support::silent_ui(), &missing_path, &dest, &crate::test_support::offline_github()).is_err() == true);
     Ok(())
 }
 
@@ -347,16 +347,19 @@ fn test_fetch_catalog_downloads_github_tree_urls_as_one_tarball() -> anyhow::Res
     let dest = cache.path().join("templates");
     let github = crate::test_support::mock_github(&server);
 
-    fetch_catalog(&CatalogSource::uri("https://github.com/user/repo/tree/main/templates/v5"), &dest, &github)?;
+    fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri("https://github.com/user/repo/tree/main/templates/v5"), &dest, &github)?;
     tarball.assert();
     assert_eq!(fs::read_to_string(dest.join("templates.yml"))?, "version: 5\nlanguages: {}\n");
 
     let with_ref = CatalogSource { git_ref: Some("main"), ..CatalogSource::uri("https://github.com/user/repo") };
-    assert!(fetch_catalog(&with_ref, &dest, &github).is_err_and(|e| e.to_string().contains("only apply to git sources")) == true);
-    let not_github = fetch_catalog(&CatalogSource::uri("https://example.com/catalog"), &dest, &github);
+    assert!(fetch_catalog(&crate::test_support::silent_ui(), &with_ref, &dest, &github).is_err_and(|e| e.to_string().contains("only apply to git sources")) == true);
+    let not_github = fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri("https://example.com/catalog"), &dest, &github);
     assert!(not_github.is_err_and(|e| e.to_string().contains("Invalid GitHub URL")) == true);
-    assert!(fetch_catalog(&CatalogSource::uri("http://github.com/user/repo"), &dest, &crate::test_support::offline_github()).is_err() == true);
-    let no_catalog = fetch_catalog(&CatalogSource::uri("https://github.com/user/repo/tree/main/elsewhere"), &dest, &github);
+    assert!(
+        fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri("http://github.com/user/repo"), &dest, &crate::test_support::offline_github()).is_err() ==
+            true
+    );
+    let no_catalog = fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri("https://github.com/user/repo/tree/main/elsewhere"), &dest, &github);
     assert!(no_catalog.is_err_and(|e| e.to_string().contains("does not exist")) == true);
     Ok(())
 }
@@ -370,12 +373,12 @@ fn test_fetch_catalog_rejects_invalid_local_sources() -> anyhow::Result<()>
     let cache = tempfile::TempDir::new()?;
     let dest = cache.path().join("templates");
     let github = crate::test_support::offline_github();
-    let fetch = |source: CatalogSource| fetch_catalog(&source, &dest, &github).err().map(|e| e.to_string()).unwrap_or_default();
+    let fetch = |source: CatalogSource| fetch_catalog(&crate::test_support::silent_ui(), &source, &dest, &github).err().map(|e| e.to_string()).unwrap_or_default();
 
     assert!(fetch(CatalogSource { git_ref: Some("main"), ..CatalogSource::uri(&uri) }).contains("'ref' only applies to git sources"));
     assert!(fetch(CatalogSource { path: Some("../outside"), ..CatalogSource::uri(&uri) }).contains("must stay inside"));
     assert!(fetch(CatalogSource { path: Some("missing"), ..CatalogSource::uri(&uri) }).contains("does not exist"));
-    fetch_catalog(&CatalogSource { path: Some("."), ..CatalogSource::uri(&uri) }, &dest, &github)?;
+    fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource { path: Some("."), ..CatalogSource::uri(&uri) }, &dest, &github)?;
     assert!(dest.join("AGENTS.md").is_file() == true, "'.' names the source root");
 
     fs::write(source.path().join("templates.yml"), "version: 5\nlanguages: {}\nskills:\n  - source: https://github.com/user/skills\n")?;
@@ -393,12 +396,18 @@ fn test_fetch_catalog_reports_unreadable_catalogs_and_manifests() -> anyhow::Res
 
     let unreadable = tempfile::TempDir::new()?;
     fs::create_dir_all(unreadable.path().join("templates.yml"))?;
-    assert!(fetch_catalog(&CatalogSource::uri(&unreadable.path().to_string_lossy()), &dest, &github).is_err() == true, "templates.yml is a directory");
+    assert!(
+        fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri(&unreadable.path().to_string_lossy()), &dest, &github).is_err() == true,
+        "templates.yml is a directory"
+    );
 
     let manifest_blocker = tempfile::TempDir::new()?;
     write_catalog(manifest_blocker.path(), "")?;
     fs::create_dir_all(manifest_blocker.path().join(template_layer::SOURCE_MANIFEST_FILE))?;
-    assert!(fetch_catalog(&CatalogSource::uri(&manifest_blocker.path().to_string_lossy()), &dest, &github).is_err() == true, "the manifest cannot be written");
+    assert!(
+        fetch_catalog(&crate::test_support::silent_ui(), &CatalogSource::uri(&manifest_blocker.path().to_string_lossy()), &dest, &github).is_err() == true,
+        "the manifest cannot be written"
+    );
     Ok(())
 }
 
@@ -411,7 +420,12 @@ fn test_fetch_catalog_reports_files_it_cannot_copy() -> anyhow::Result<()>
     std::os::unix::fs::symlink(source.path().join("missing.md"), source.path().join("dangling.md"))?;
     let cache = tempfile::TempDir::new()?;
 
-    let result = fetch_catalog(&CatalogSource::uri(&source.path().to_string_lossy()), &cache.path().join("templates"), &crate::test_support::offline_github());
+    let result = fetch_catalog(
+        &crate::test_support::silent_ui(),
+        &CatalogSource::uri(&source.path().to_string_lossy()),
+        &cache.path().join("templates"),
+        &crate::test_support::offline_github()
+    );
     assert!(result.is_err() == true, "a dangling symlink cannot be copied");
     Ok(())
 }

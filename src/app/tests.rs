@@ -110,31 +110,43 @@ fn temp_manager(dir: &tempfile::TempDir) -> TemplateManager
 #[test]
 fn test_run_with_manager_parse_error_returns_clap_exit_code()
 {
-    let code = run_with_manager(args(&["slopctl", "nonsense"]), &|| -> Result<TemplateManager> { panic!("parse errors must not create a manager") });
+    let code = run_with_manager(
+        args(&["slopctl", "nonsense"]),
+        &|_| -> Result<TemplateManager> { panic!("parse errors must not create a manager") },
+        crate::test_support::silent_ui()
+    );
     assert_eq!(code, ExitCode::from(2));
 }
 
 #[test]
 fn test_run_with_manager_version_succeeds()
 {
-    let code = run_with_manager(args(&["slopctl", "--version"]), &|| -> Result<TemplateManager> { panic!("--version must not create a manager") });
+    let code = run_with_manager(
+        args(&["slopctl", "--version"]),
+        &|_| -> Result<TemplateManager> { panic!("--version must not create a manager") },
+        crate::test_support::silent_ui()
+    );
     assert_eq!(code, ExitCode::SUCCESS);
 }
 
 #[test]
 fn test_run_with_manager_reports_manager_failure()
 {
-    let code = run_with_manager(args(&["slopctl", "status"]), &|| Err(anyhow::anyhow!("no cache directory")));
+    let (ui, captured) = crate::test_support::capturing_ui();
+    let code = run_with_manager(args(&["slopctl", "status"]), &|_| Err(anyhow::anyhow!("no cache directory")), ui);
     assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(captured.err.text(), "✗ Failed to initialize template manager: no cache directory\n");
 }
 
 #[test]
 fn test_run_with_manager_runs_command() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
+    let (ui, captured) = crate::test_support::capturing_ui();
 
-    let code = run_with_manager(args(&["slopctl", "remove", "--purge", "--dry-run"]), &|| Ok(temp_manager(&dir)));
+    let code = run_with_manager(args(&["slopctl", "remove", "--purge", "--dry-run"]), &|ui| Ok(TemplateManager { ui, ..temp_manager(&dir) }), ui);
     assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(captured.out.text(), "→ No slopctl files found to purge\n", "the command writes to the sink it was given");
     Ok(())
 }
 
@@ -142,7 +154,7 @@ fn test_run_with_manager_runs_command() -> Result<()>
 fn test_run_with_manager_reports_command_failure() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let code = run_with_manager(args(&["slopctl", "remove"]), &|| Ok(temp_manager(&dir)));
+    let code = run_with_manager(args(&["slopctl", "remove"]), &|ui| Ok(TemplateManager { ui, ..temp_manager(&dir) }), crate::test_support::silent_ui());
     assert_eq!(code, ExitCode::FAILURE);
     Ok(())
 }
@@ -150,19 +162,48 @@ fn test_run_with_manager_reports_command_failure() -> Result<()>
 #[test]
 fn test_report_does_not_repeat_reported_errors()
 {
-    assert_eq!(report(Err(Reported.into())), ExitCode::FAILURE);
-    assert_eq!(report(Ok(())), ExitCode::SUCCESS);
+    let (ui, captured) = crate::test_support::capturing_ui();
+    assert_eq!(report(Err(Reported.into()), &ui), ExitCode::FAILURE);
+    assert_eq!(report(Ok(()), &ui), ExitCode::SUCCESS);
     assert_eq!(Reported.to_string(), "error already reported");
+    assert!(captured.err.raw().is_empty() == true && captured.out.raw().is_empty() == true);
 }
 
 #[test]
-fn test_run_completions_writes_to_given_writer() -> Result<()>
+fn test_report_prints_unreported_errors_to_stderr()
+{
+    let (ui, captured) = crate::test_support::capturing_ui();
+    assert_eq!(report(Err(anyhow::anyhow!("boom")), &ui), ExitCode::FAILURE);
+    assert_eq!(captured.err.text(), "✗ boom\n");
+    assert!(captured.out.raw().is_empty() == true);
+}
+
+#[test]
+fn test_usage_error_hints_go_to_stderr() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let cli = Cli::try_parse_from(["slopctl", "completions", "bash"])?;
-    let mut out: Vec<u8> = Vec::new();
-    run(cli, &temp_manager(&dir), &mut crate::test_support::ScriptedPrompt::default(), &mut out)?;
-    assert!(String::from_utf8(out)?.contains("slopctl") == true, "the completion script must name the program");
+    let mut manager = temp_manager(&dir);
+    let captured = crate::test_support::capture(&mut manager);
+
+    let result = run_args(&manager, &["init"]);
+    assert!(result.is_err_and(|e| e.is::<Reported>() == true) == true);
+    assert_eq!(
+        captured.err.text(),
+        "✗ Must specify at least one of --lang or --agent\n→ Examples: slopctl init --lang <language>\n→          slopctl init --agent <agent>\n→          slopctl \
+         init --lang <language> --agent <agent>\n"
+    );
+    assert!(captured.out.raw().is_empty() == true);
+    Ok(())
+}
+
+#[test]
+fn test_completions_write_to_the_ui_stdout() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    let captured = crate::test_support::capture(&mut manager);
+    run_args(&manager, &["completions", "bash"])?;
+    assert!(captured.out.text().contains("slopctl") == true, "the completion script must name the program");
     Ok(())
 }
 
@@ -194,7 +235,7 @@ fn catalog_source(with_defaults: bool) -> Result<tempfile::TempDir>
 fn run_args(manager: &TemplateManager, args: &[&str]) -> Result<()>
 {
     let cli = Cli::try_parse_from(std::iter::once("slopctl").chain(args.iter().copied()))?;
-    run(cli, manager, &mut crate::test_support::ScriptedPrompt::answering(&[true]), &mut Vec::new())
+    run(cli, manager, &mut crate::test_support::ScriptedPrompt::answering(&[true]))
 }
 
 fn path_arg(dir: &tempfile::TempDir) -> String
@@ -220,14 +261,18 @@ fn test_catalog_commands_need_an_action_and_from_needs_update_or_verify() -> Res
 fn test_templates_update_verify_and_list_from_a_local_source() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let manager = temp_manager(&dir);
+    let mut manager = temp_manager(&dir);
+    let captured = crate::test_support::capture(&mut manager);
     let source = catalog_source(true)?;
     let from = path_arg(&source);
 
     run_args(&manager, &["templates", "--update", "--dry-run", "--from", &from])?;
     assert!(manager.has_global_templates() == false, "a dry run downloads nothing");
+    assert!(captured.out.take().ends_with(&format!("\n✓ {}\n", crate::ui::DRY_RUN_COMPLETE)) == true);
     run_args(&manager, &["templates", "--update", "--verify", "--list", "--from", &from])?;
     assert!(manager.has_agent_defaults() == true && manager.has_model_defaults() == true);
+    let output = captured.out.take();
+    assert!(output.contains("✓ Copied 4 template file(s)\n") == true && output.contains("✓ All checks passed\n") == true, "{}", output);
     run_args(&manager, &["templates", "--verify", "--from", &dir.path().join("missing").to_string_lossy()])?;
     fs::write(manager.config_dir.join("templates.yml"), "version: [broken")?;
     assert!(run_args(&manager, &["templates", "--verify", "--from", &from]).is_err() == true, "a broken cache fails verification");
@@ -309,7 +354,7 @@ fn test_defaults_commands_update_verify_list_and_fall_back() -> Result<()>
 fn test_init_downloads_missing_templates_and_installs() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let manager = temp_manager(&dir);
+    let mut manager = temp_manager(&dir);
     let source = catalog_source(true)?;
 
     run_args(&manager, &["init", "--lang", "Rust++", "--dry-run"])?;
@@ -317,8 +362,11 @@ fn test_init_downloads_missing_templates_and_installs() -> Result<()>
     assert!(run_args(&manager, &["init", "--agent", "bogus"]).is_err() == true, "the default source is offline");
 
     run_args(&manager, &["config", "--set", "templates.uri", &path_arg(&source)])?;
+    let captured = crate::test_support::capture(&mut manager);
     run_args(&manager, &["init", "--agent", "bogus", "--lang", "Rust++"])?;
     assert!(manager.workspace.join("AGENTS.md").is_file() == true);
+    let output = captured.out.take();
+    assert!(output.contains("→ Installing Rust++ with bogus\n") == true && output.contains("✓ Templates updated successfully\n") == true, "{}", output);
     run_args(&manager, &["init", "--lang", "Rust++", "--force", "--dry-run"])?;
 
     let mission = dir.path().join("mission.md");
@@ -350,16 +398,21 @@ fn test_init_reports_defaults_it_cannot_bootstrap() -> Result<()>
 fn test_workspace_commands_run_through_the_cli() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let manager = temp_manager(&dir);
+    let mut manager = temp_manager(&dir);
     let source = catalog_source(true)?;
     run_args(&manager, &["templates", "--update", "--from", &path_arg(&source)])?;
     run_args(&manager, &["init", "--agent", "bogus", "--lang", "Rust++"])?;
+    let captured = crate::test_support::capture(&mut manager);
 
     run_args(&manager, &["status", "--verbose"])?;
+    assert!(captured.out.take().starts_with("slopctl status\n") == true);
     run_args(&manager, &["doctor"])?;
+    assert_eq!(captured.out.take(), "✓ No issues found\n");
     run_args(&manager, &["update", "--dry-run"])?;
+    assert_eq!(captured.out.take(), "✓ Workspace is up to date (0 file(s) checked)\n→ AGENTS.md is not refreshed by update; use 'slopctl merge' to update it\n");
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
     run_args(&manager, &["merge", "--dry-run"])?;
+    assert!(captured.out.take().contains("→ Dry run: previewing merge candidates\n") == true);
     run_args(&manager, &["merge", "--agent", "bogus"])?;
     assert!(run_args(&manager, &["merge", "--mission", "@/nonexistent/mission.md"]).is_err() == true);
 

@@ -33,7 +33,7 @@ fn test_load_effective_catalogs_no_overlays_returns_shipped()
 {
     let cache = shipped_cache();
     let ws = TempDir::new().unwrap();
-    let catalogs = load_effective_catalogs_from(cache.path(), None, &ws.path().join(".slopctl/agents"), &[], false).unwrap();
+    let catalogs = load_effective_catalogs_from(cache.path(), None, &ws.path().join(".slopctl/agents"), &[], false, Vec::new()).unwrap();
     assert_eq!(catalogs.agents.agents.len(), 1);
     assert_eq!(catalogs.templates.agents.len(), 1);
     assert!(catalogs.overlays.is_empty() == true);
@@ -46,7 +46,7 @@ fn test_load_effective_catalogs_global_overlay_adds_agent()
     let global = TempDir::new().unwrap();
     let ws = TempDir::new().unwrap();
     write_overlay(global.path(), "fake", FAKE_OVERLAY);
-    let catalogs = load_effective_catalogs_from(cache.path(), Some(global.path()), &ws.path().join("agents"), &[], false).unwrap();
+    let catalogs = load_effective_catalogs_from(cache.path(), Some(global.path()), &ws.path().join("agents"), &[], false, Vec::new()).unwrap();
     assert!(catalogs.templates.agents.contains_key("fake") == true);
     assert!(catalogs.in_defaults("fake") == true);
     assert_eq!(catalogs.overlay("fake").unwrap().scope, ConfigScope::Global);
@@ -59,7 +59,7 @@ fn test_load_effective_catalogs_workspace_overlay_adds_agent()
     let ws = TempDir::new().unwrap();
     let root = ws.path().join("agents");
     write_overlay(&root, "fake", FAKE_OVERLAY);
-    let catalogs = load_effective_catalogs_from(cache.path(), None, &root, &[], false).unwrap();
+    let catalogs = load_effective_catalogs_from(cache.path(), None, &root, &[], false, Vec::new()).unwrap();
     assert_eq!(catalogs.overlay("fake").unwrap().scope, ConfigScope::Workspace);
     assert!(catalogs.require_known_agent("fake").is_ok() == true);
 }
@@ -72,7 +72,7 @@ fn test_load_effective_catalogs_workspace_overlay_shadows_global()
     let ws = TempDir::new().unwrap();
     write_overlay(global.path(), "fake", FAKE_OVERLAY);
     write_overlay(ws.path(), "fake", &FAKE_OVERLAY.replace("FAKE.md", "WS.md"));
-    let catalogs = load_effective_catalogs_from(cache.path(), Some(global.path()), ws.path(), &[], false).unwrap();
+    let catalogs = load_effective_catalogs_from(cache.path(), Some(global.path()), ws.path(), &[], false, Vec::new()).unwrap();
     assert_eq!(catalogs.overlays.len(), 1);
     assert_eq!(catalogs.overlays[0].scope, ConfigScope::Workspace);
     assert!(catalogs.templates.agents["fake"].instructions[0].target.ends_with("WS.md") == true);
@@ -84,7 +84,7 @@ fn test_load_effective_catalogs_overlay_clashes_with_shipped_errors()
     let cache = shipped_cache();
     let ws = TempDir::new().unwrap();
     write_overlay(ws.path(), "bogus", FAKE_OVERLAY);
-    let err = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap_err().to_string();
+    let err = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false, Vec::new()).unwrap_err().to_string();
     assert!(err.contains("add-only") == true);
 }
 
@@ -98,9 +98,9 @@ fn test_load_effective_catalogs_conflicting_skill_sources_strict_only()
         "version: 5\nagents:\n  bogus: {}\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/review\nskills:\n  - source: other/review\n"
     )
     .unwrap();
-    let err = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap_err().to_string();
+    let err = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false, Vec::new()).unwrap_err().to_string();
     assert!(err.contains("skill 'review'") == true);
-    assert!(load_effective_catalogs_from(cache.path(), None, ws.path(), &[], true).is_ok() == true);
+    assert!(load_effective_catalogs_from(cache.path(), None, ws.path(), &[], true, Vec::new()).is_ok() == true);
 }
 
 #[test]
@@ -108,8 +108,8 @@ fn test_load_effective_catalogs_lenient_missing_files_yield_empty()
 {
     let dir = TempDir::new().unwrap();
     let ws = TempDir::new().unwrap();
-    assert!(load_effective_catalogs_from(dir.path(), None, ws.path(), &[], false).is_err() == true);
-    let catalogs = load_effective_catalogs_from(dir.path(), None, ws.path(), &[], true).unwrap();
+    assert!(load_effective_catalogs_from(dir.path(), None, ws.path(), &[], false, Vec::new()).is_err() == true);
+    let catalogs = load_effective_catalogs_from(dir.path(), None, ws.path(), &[], true, Vec::new()).unwrap();
     assert!(catalogs.templates.agents.is_empty() == true);
     assert!(catalogs.agents.agents.is_empty() == true);
 }
@@ -214,7 +214,7 @@ fn test_agent_label_marks_overlay_origin()
     let cache = shipped_cache();
     let ws = TempDir::new().unwrap();
     write_overlay(ws.path(), "fake", FAKE_OVERLAY);
-    let catalogs = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap();
+    let catalogs = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false, Vec::new()).unwrap();
     assert_eq!(catalogs.agent_label("bogus"), "bogus");
     assert_eq!(catalogs.agent_label("fake"), "fake (overlay: workspace)");
 }
@@ -225,7 +225,7 @@ fn test_require_known_agent_unknown_lists_overlay_names()
     let cache = shipped_cache();
     let ws = TempDir::new().unwrap();
     write_overlay(ws.path(), "fake", FAKE_OVERLAY);
-    let catalogs = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap();
+    let catalogs = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false, Vec::new()).unwrap();
     let err = catalogs.require_known_agent("nope").unwrap_err().to_string();
     assert!(err.contains("bogus, fake") == true);
 }
@@ -234,7 +234,7 @@ fn test_require_known_agent_unknown_lists_overlay_names()
 fn test_require_agent_consistent_templates_only_errors()
 {
     let cache = shipped_cache();
-    let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
+    let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false, Vec::new()).unwrap();
     catalogs.templates.agents.insert("fake".to_string(), AgentConfig::default());
     let err = catalogs.require_agent_consistent("fake").unwrap_err().to_string();
     assert!(err.contains("agents --update") == true);
@@ -245,7 +245,7 @@ fn test_require_agent_consistent_templates_only_errors()
 fn test_require_agent_consistent_defaults_only_errors()
 {
     let cache = shipped_cache();
-    let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
+    let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false, Vec::new()).unwrap();
     catalogs.templates.agents.clear();
     assert!(catalogs.require_agent_consistent("bogus").is_err() == true);
 }
@@ -254,7 +254,7 @@ fn test_require_agent_consistent_defaults_only_errors()
 fn test_require_agent_consistent_unknown_ok()
 {
     let cache = shipped_cache();
-    let catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
+    let catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false, Vec::new()).unwrap();
     assert!(catalogs.require_agent_consistent("nope").is_ok() == true);
 }
 
@@ -262,7 +262,7 @@ fn test_require_agent_consistent_unknown_ok()
 fn test_catalog_mismatches_reports_both_directions()
 {
     let cache = shipped_cache();
-    let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
+    let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false, Vec::new()).unwrap();
     catalogs.templates.agents.insert("fake".to_string(), AgentConfig::default());
     catalogs.agents.agents.push(AgentDefaultsEntry {
         name:                      "extra".to_string(),
@@ -329,6 +329,8 @@ fn test_loaders_handle_an_invalid_workspace_config() -> Result<()>
     assert!(load_effective_catalogs(cache.path(), None, ws.path()).is_err() == true, "the strict loader reports the config error");
     let lenient = load_effective_catalogs_lenient(cache.path(), None, ws.path())?;
     assert_eq!(lenient.systems.systems.len(), 1, "the lenient loader ignores layers it cannot read and keeps the baseline");
+    assert_eq!(lenient.warnings.len(), 1);
+    assert!(lenient.warnings[0].starts_with("Ignoring template layers: ") == true, "the skipped configuration is reported: {:?}", lenient.warnings);
     Ok(())
 }
 

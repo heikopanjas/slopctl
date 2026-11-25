@@ -189,7 +189,10 @@ fn test_apply_layers_unfetched_or_changed_layer_strict_errors_lenient_skips()
     let fixture = Fixture::new();
     let unfetched = LayerSpec { id: "fake-layer".to_string(), uri: "/src/fake-layer".to_string(), ..Default::default() };
     assert!(fixture.apply(std::slice::from_ref(&unfetched), false).unwrap_err().to_string().contains("not been fetched") == true);
-    assert_eq!(fixture.apply(&[unfetched], true).unwrap().2.systems.len(), 1);
+    let skipped = fixture.apply(&[unfetched], true).unwrap().2;
+    assert_eq!(skipped.systems.len(), 1);
+    assert_eq!(skipped.warnings.len(), 1);
+    assert!(skipped.warnings[0].starts_with("Skipping template layer 'fake-layer': ") == true, "{:?}", skipped.warnings);
 
     let mut changed = fixture.layer("fake-layer", "version: 5\nid: fake-layer\n");
     changed.git_ref = Some("main".to_string());

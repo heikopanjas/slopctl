@@ -14,6 +14,7 @@ use crate::{
     agent_overlay::load_effective_catalogs,
     file_tracker::{FileStatus, FileTracker},
     template_engine::{self, normalize_path},
+    ui::Mark,
     utils::plural
 };
 
@@ -63,26 +64,26 @@ impl TemplateManager
     {
         let workspace = &self.workspace;
         let _ = self.try_migrate_tracker(workspace, fix == true && dry_run == false);
-        let mut tracker = FileTracker::new(workspace)?;
+        let mut tracker = FileTracker::open(workspace, &self.ui)?;
 
-        let mut issues = Self::collect_issues(&tracker, workspace, verbose)?;
+        let mut issues = self.collect_issues(&tracker, workspace, verbose)?;
         issues.extend(self.collect_orphans(&tracker, workspace).into_iter().map(|(path, origin)| DoctorIssue { kind: IssueKind::OrphanedFile(origin), path }));
 
         if issues.is_empty() == true
         {
-            println!("{} No issues found", "✓".green());
+            self.ui.ok("No issues found");
         }
         else
         {
-            Self::report_issues(&issues, workspace);
+            self.report_issues(&issues, workspace);
             if fix == true
             {
-                Self::fix_issues(&mut tracker, &issues, workspace, dry_run)?;
+                self.fix_issues(&mut tracker, &issues, workspace, dry_run)?;
             }
             else
             {
-                println!();
-                println!("{} Run 'slopctl doctor --fix' to automatically fix issues", "→".blue());
+                self.ui.blank();
+                self.ui.info("Run 'slopctl doctor --fix' to automatically fix issues");
             }
         }
 
@@ -95,10 +96,10 @@ impl TemplateManager
     }
 
     /// Prints every issue and a summary line per issue kind
-    fn report_issues(issues: &[DoctorIssue], workspace: &Path)
+    fn report_issues(&self, issues: &[DoctorIssue], workspace: &Path)
     {
-        println!("{}", "Issues found:".bold());
-        println!();
+        self.ui.heading("Issues found:");
+        self.ui.blank();
 
         for issue in issues
         {
@@ -107,15 +108,15 @@ impl TemplateManager
             {
                 | IssueKind::MissingFile =>
                 {
-                    println!("  {} {} {} {}", "✗".red(), "Missing:".red(), rel.display().to_string().red(), "(tracked but deleted)".dimmed());
+                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Missing:".red(), rel.display().to_string().red(), "(tracked but deleted)".dimmed()));
                 }
                 | IssueKind::UnmergedTemplate =>
                 {
-                    println!("  {} {} {} {}", "✗".red(), "Unmerged:".red(), rel.display().to_string().red(), "(template marker still present)".dimmed());
+                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Unmerged:".red(), rel.display().to_string().red(), "(template marker still present)".dimmed()));
                 }
                 | IssueKind::ModifiedFile =>
                 {
-                    println!("  {} {} {} {}", "!".yellow(), "Modified:".yellow(), rel.display().to_string().yellow(), "(changed since install)".dimmed());
+                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Modified:".yellow(), rel.display().to_string().yellow(), "(changed since install)".dimmed()));
                 }
                 | IssueKind::OrphanedFile(origin) =>
                 {
@@ -124,7 +125,7 @@ impl TemplateManager
                         | Some(origin) => format!("(from template system '{}', which is not configured here)", origin),
                         | None => "(no longer provided by the templates)".to_string()
                     };
-                    println!("  {} {} {} {}", "!".yellow(), "Orphaned:".yellow(), rel.display().to_string().yellow(), note.dimmed());
+                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Orphaned:".yellow(), rel.display().to_string().yellow(), note.dimmed()));
                 }
             }
         }
@@ -145,10 +146,10 @@ impl TemplateManager
             )
         ];
 
-        println!();
+        self.ui.blank();
         for (count, icon, text) in summaries.iter().filter(|(count, ..)| *count > 0)
         {
-            println!("  {} {} {}", icon, count, text);
+            self.ui.line(&format!("  {} {} {}", icon, count, text));
         }
     }
 
@@ -157,52 +158,52 @@ impl TemplateManager
     /// # Errors
     ///
     /// Returns an error if the tracker cannot be saved or a file cannot be rewritten
-    fn fix_issues(tracker: &mut FileTracker, issues: &[DoctorIssue], workspace: &Path, dry_run: bool) -> Result<()>
+    fn fix_issues(&self, tracker: &mut FileTracker, issues: &[DoctorIssue], workspace: &Path, dry_run: bool) -> Result<()>
     {
         let rel = |issue: &DoctorIssue| issue.path.strip_prefix(workspace).unwrap_or(&issue.path).display().to_string().yellow().to_string();
         let missing: Vec<&DoctorIssue> = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::MissingFile)).collect();
         let unmerged: Vec<&DoctorIssue> = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::UnmergedTemplate)).collect();
         let modified = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::ModifiedFile)).count();
 
-        println!();
+        self.ui.blank();
         if dry_run == true
         {
-            println!("{}", "Dry run - no changes applied:".bold());
-            println!();
+            self.ui.heading("Dry run - no changes applied:");
+            self.ui.blank();
             for issue in &missing
             {
-                println!("  {} Would prune stale tracker entry: {}", "→".blue(), rel(issue));
+                self.ui.item(Mark::Info, &format!("Would prune stale tracker entry: {}", rel(issue)));
             }
             for issue in &unmerged
             {
-                println!("  {} Would strip template marker from: {}", "→".blue(), rel(issue));
+                self.ui.item(Mark::Info, &format!("Would strip template marker from: {}", rel(issue)));
             }
         }
         else
         {
-            println!("{}", "Applying fixes:".bold());
-            println!();
+            self.ui.heading("Applying fixes:");
+            self.ui.blank();
             for issue in &missing
             {
                 tracker.remove_entry(&issue.path);
-                println!("  {} Pruned stale tracker entry: {}", "✓".green(), rel(issue));
+                self.ui.item(Mark::Ok, &format!("Pruned stale tracker entry: {}", rel(issue)));
             }
             // Saving the tracker and rewriting a file both fail only in a read-only workspace; they share one error path.
             tracker.save().and_then(|()| {
                 unmerged.iter().try_for_each(|issue| {
-                    Self::fix_unmerged_template(&issue.path).map(|()| println!("  {} Stripped template marker from: {}", "✓".green(), rel(issue)))
+                    Self::fix_unmerged_template(&issue.path).map(|()| self.ui.item(Mark::Ok, &format!("Stripped template marker from: {}", rel(issue))))
                 })
             })?;
         }
 
         if modified > 0
         {
-            println!("  {} Skipped {} modified file{} - run 'slopctl init --force' to overwrite", "!".yellow(), modified, plural(modified, "", "s"));
+            self.ui.item(Mark::Warn, &format!("Skipped {} modified file{} - run 'slopctl init --force' to overwrite", modified, plural(modified, "", "s")));
         }
         if dry_run == false && unmerged.is_empty() == false
         {
-            println!();
-            println!("{} Run 'slopctl init' to re-merge language sections into AGENTS.md", "→".blue());
+            self.ui.blank();
+            self.ui.info("Run 'slopctl init' to re-merge language sections into AGENTS.md");
         }
         Ok(())
     }
@@ -210,9 +211,9 @@ impl TemplateManager
     /// Runs smart analysis and prints results in a dedicated section
     fn display_smart_analysis(&self)
     {
-        println!();
-        println!("{}", "Smart Analysis:".bold());
-        println!();
+        self.ui.blank();
+        self.ui.heading("Smart Analysis:");
+        self.ui.blank();
 
         match self.smart_doctor()
         {
@@ -220,7 +221,7 @@ impl TemplateManager
             {
                 if smart_issues.is_empty() == true
                 {
-                    println!("{} No issues detected by AI analysis", "✓".green());
+                    self.ui.ok("No issues detected by AI analysis");
                 }
                 else
                 {
@@ -230,15 +231,15 @@ impl TemplateManager
                         {
                             | SmartIssueKind::Contradiction =>
                             {
-                                println!("  {} {} {}", "!".red(), "Contradiction:    ".red(), issue.description.red());
+                                self.ui.line(&format!("  {} {} {}", "!".red(), "Contradiction:    ".red(), issue.description.red()));
                             }
                             | SmartIssueKind::StaleReference =>
                             {
-                                println!("  {} {} {}", "!".yellow(), "Stale reference:  ".yellow(), issue.description.yellow());
+                                self.ui.item(Mark::Warn, &format!("{} {}", "Stale reference:  ".yellow(), issue.description.yellow()));
                             }
                             | SmartIssueKind::UnclearInstruction =>
                             {
-                                println!("  {} {} {}", "→".blue(), "Unclear:          ".blue(), issue.description.blue());
+                                self.ui.item(Mark::Info, &format!("{} {}", "Unclear:          ".blue(), issue.description.blue()));
                             }
                         }
                     }
@@ -246,7 +247,7 @@ impl TemplateManager
             }
             | Err(e) =>
             {
-                println!("{} Smart analysis failed: {}", "!".yellow(), e);
+                self.ui.warn(&format!("Smart analysis failed: {}", e));
             }
         }
     }
@@ -271,7 +272,7 @@ impl TemplateManager
             | Ok(resolved) => resolved,
             | Err(e) =>
             {
-                println!("{} Skipping template catalog check: {}", "!".yellow(), e);
+                self.ui.warn(&format!("Skipping template catalog check: {}", e));
                 return Vec::new();
             }
         };
@@ -293,7 +294,7 @@ impl TemplateManager
     ///
     /// When `verbose` is true, prints each checked file and its check result
     /// as the scan progresses.
-    fn collect_issues(tracker: &FileTracker, workspace: &Path, verbose: bool) -> Result<Vec<DoctorIssue>>
+    fn collect_issues(&self, tracker: &FileTracker, workspace: &Path, verbose: bool) -> Result<Vec<DoctorIssue>>
     {
         let mut issues: Vec<DoctorIssue> = Vec::new();
         let entries = tracker.get_entries();
@@ -301,8 +302,8 @@ impl TemplateManager
 
         if verbose == true
         {
-            println!("{}", "Checking workspace files:".bold());
-            println!();
+            self.ui.heading("Checking workspace files:");
+            self.ui.blank();
         }
 
         for (rel_path, metadata) in entries
@@ -326,14 +327,14 @@ impl TemplateManager
             };
             if verbose == true
             {
-                println!("  {} {} {}", icon, label, rel_path.display());
+                self.ui.line(&format!("  {} {} {}", icon, label, rel_path.display()));
             }
             issues.extend(kind.map(|kind| DoctorIssue { kind, path }));
         }
 
         if verbose == true
         {
-            println!();
+            self.ui.blank();
         }
 
         Ok(issues)

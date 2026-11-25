@@ -4,7 +4,6 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
-    io::{self, Write},
     path::PathBuf
 };
 
@@ -13,7 +12,8 @@ use owo_colors::OwoColorize;
 use crate::{
     Result,
     bom::TemplateConfig,
-    github::{self, GitHub}
+    github::{self, GitHub},
+    ui::Ui
 };
 
 /// Skill names discovered per URL-based skill source, keyed by the source URL
@@ -26,7 +26,8 @@ pub type UrlSkillNames = BTreeMap<String, Vec<String>>;
 pub struct DownloadManager
 {
     config_dir: PathBuf,
-    github:     GitHub
+    github:     GitHub,
+    ui:         Ui
 }
 
 impl DownloadManager
@@ -36,9 +37,11 @@ impl DownloadManager
     /// # Arguments
     ///
     /// * `config_dir` - Path to the global template storage directory
-    pub fn new(config_dir: PathBuf, github: GitHub) -> Self
+    /// * `github` - GitHub endpoints for the skill downloads
+    /// * `ui` - Destination for progress messages
+    pub fn new(config_dir: PathBuf, github: GitHub, ui: Ui) -> Self
     {
-        Self { config_dir, github }
+        Self { config_dir, github, ui }
     }
 
     /// Caches every URL-based skill of `config` into `config_dir/skills/<name>/`
@@ -90,7 +93,7 @@ impl DownloadManager
     {
         let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL for skill cache: {}", source))?;
 
-        println!("{} Caching skills from {}...", "→".blue(), source.yellow());
+        self.ui.info(&format!("Caching skills from {}...", source.yellow()));
 
         let key = github::RepoTarballKey::from_github_url(&parsed);
         let repo_root = cache.repo_root(&self.github, &key)?;
@@ -106,7 +109,7 @@ impl DownloadManager
         let discovered = github::discover_skills_in_dir(&search_root);
         if discovered.is_empty() == true
         {
-            println!("{} No skills found (no SKILL.md) at {}", "!".yellow(), source.yellow());
+            self.ui.warn(&format!("No skills found (no SKILL.md) at {}", source.yellow()));
             return Ok(Vec::new());
         }
 
@@ -114,9 +117,9 @@ impl DownloadManager
         for (skill_name, skill_path) in discovered
         {
             let dest = self.config_dir.join("skills").join(&skill_name);
-            print!("{} Caching skill '{}'... ", "→".blue(), skill_name.green());
-            io::stdout().flush().map_err(anyhow::Error::from).and_then(|()| github::copy_skill_tree(&skill_path, &dest))?;
-            println!("{}", "✓".green());
+            self.ui.progress(&format!("Caching skill '{}'... ", skill_name.green()));
+            github::copy_skill_tree(&skill_path, &dest)?;
+            self.ui.done(true);
             names.push(skill_name);
         }
 

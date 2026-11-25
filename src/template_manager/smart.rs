@@ -2,8 +2,6 @@
 
 use std::fs;
 
-use owo_colors::OwoColorize;
-
 use super::TemplateManager;
 use crate::{Result, file_tracker::FileTracker, llm::ChatMessage};
 
@@ -83,7 +81,7 @@ impl TemplateManager
 
         let workspace = &self.workspace;
         let _ = self.try_migrate_tracker(workspace, false);
-        let tracker = FileTracker::new(workspace)?;
+        let tracker = FileTracker::open(workspace, &self.ui)?;
 
         // Find the installed AGENTS.md (category "main") or fall back to workspace root
         let agents_md_path = tracker
@@ -97,7 +95,7 @@ impl TemplateManager
 
         let content = fs::read_to_string(&agents_md_path)?;
 
-        println!("{} Analyzing AGENTS.md with AI...", "→".blue());
+        self.ui.info("Analyzing AGENTS.md with AI...");
 
         let messages = vec![
             ChatMessage {

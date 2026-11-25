@@ -12,7 +12,8 @@ use crate::{
     Result, agent_defaults,
     agent_overlay::{EffectiveCatalogs, load_effective_catalogs},
     file_tracker::{FileStatus, FileTracker},
-    template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions, normalize_path}
+    template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions, normalize_path},
+    ui::{Mark, Ui}
 };
 
 impl TemplateManager
@@ -57,7 +58,7 @@ impl TemplateManager
 
         // Resolve language scope: explicit override must exist; an auto-detected stale
         // language is quietly dropped so resolution still covers agent/top-level targets.
-        let mut tracker = FileTracker::new(workspace)?;
+        let mut tracker = FileTracker::open(workspace, &self.ui)?;
         let effective_lang = match lang
         {
             | Some(l) =>
@@ -211,13 +212,13 @@ impl TemplateManager
         let stale: Vec<&PathBuf> = stale.iter().collect();
         if dry_run == true
         {
-            report_dry_run(&to_refresh, &stale, workspace);
+            report_dry_run(&self.ui, &to_refresh, &stale, workspace);
             return Ok(());
         }
 
-        println!("{} Refreshing selected templates", "→".blue());
-        apply_refresh(&mut tracker, workspace, config.version, &to_refresh, &stale)?;
-        println!("{} Refresh complete.", "✓".green());
+        self.ui.info("Refreshing selected templates");
+        apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale)?;
+        self.ui.ok("Refresh complete.");
         Ok(())
     }
 
@@ -254,7 +255,7 @@ impl TemplateManager
 
         let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
         let config = &catalogs.templates;
-        let mut tracker = FileTracker::new(workspace)?;
+        let mut tracker = FileTracker::open(workspace, &self.ui)?;
 
         // An explicitly requested agent must already be tracker-installed: --agent narrows
         // scope, it never authorizes creating that agent's files (see the candidate-loop
@@ -389,43 +390,42 @@ impl TemplateManager
         let agent_skipped_total: usize = agent_skipped.values().sum();
         for switch in &origin_switches
         {
-            println!("{} {}", "→".blue(), switch);
+            self.ui.info(switch);
         }
 
         if to_refresh.is_empty() == true && stale_to_remove.is_empty() == true
         {
-            println!(
-                "{} Workspace is up to date ({} file(s) checked)",
-                "✓".green(),
+            self.ui.ok(&format!(
+                "Workspace is up to date ({} file(s) checked)",
                 up_to_date + skipped.len() + merged_skipped.len() + changelog_skipped.len() + agent_skipped_total
-            );
-            report_skipped(&skipped);
-            report_merged_skipped(&merged_skipped);
-            report_changelog_skipped(&changelog_skipped);
-            report_agent_skipped(&agent_skipped);
-            println!("{} AGENTS.md is not refreshed by update; use 'slopctl merge' to update it", "→".blue());
+            ));
+            report_skipped(&self.ui, &skipped);
+            report_merged_skipped(&self.ui, &merged_skipped);
+            report_changelog_skipped(&self.ui, &changelog_skipped);
+            report_agent_skipped(&self.ui, &agent_skipped);
+            self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
             return Ok(());
         }
 
         if dry_run == true
         {
-            report_skipped(&skipped);
-            report_merged_skipped(&merged_skipped);
-            report_changelog_skipped(&changelog_skipped);
-            report_agent_skipped(&agent_skipped);
-            report_dry_run(&to_refresh, &stale_to_remove, workspace);
+            report_skipped(&self.ui, &skipped);
+            report_merged_skipped(&self.ui, &merged_skipped);
+            report_changelog_skipped(&self.ui, &changelog_skipped);
+            report_agent_skipped(&self.ui, &agent_skipped);
+            report_dry_run(&self.ui, &to_refresh, &stale_to_remove, workspace);
             return Ok(());
         }
 
-        println!("{} Refreshing workspace templates", "→".blue());
-        apply_refresh(&mut tracker, workspace, config.version, &to_refresh, &stale_to_remove)?;
+        self.ui.info("Refreshing workspace templates");
+        apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale_to_remove)?;
 
-        report_skipped(&skipped);
-        report_merged_skipped(&merged_skipped);
-        report_changelog_skipped(&changelog_skipped);
-        report_agent_skipped(&agent_skipped);
-        println!("{} Refreshed {} file(s); {} already up to date", "✓".green(), to_refresh.len(), up_to_date);
-        println!("{} AGENTS.md is not refreshed by update; use 'slopctl merge' to update it", "→".blue());
+        report_skipped(&self.ui, &skipped);
+        report_merged_skipped(&self.ui, &merged_skipped);
+        report_changelog_skipped(&self.ui, &changelog_skipped);
+        report_agent_skipped(&self.ui, &agent_skipped);
+        self.ui.ok(&format!("Refreshed {} file(s); {} already up to date", to_refresh.len(), up_to_date));
+        self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
         Ok(())
     }
 
@@ -534,26 +534,26 @@ pub(super) fn effective_agent_scope(agent: Option<&str>, catalogs: &EffectiveCat
 }
 
 /// Prints what a refresh would write and delete, without touching the workspace
-fn report_dry_run(to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf], workspace: &Path)
+fn report_dry_run(ui: &Ui, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf], workspace: &Path)
 {
-    println!("{} Files that would be refreshed:", "→".blue());
+    ui.info("Files that would be refreshed:");
     for (target, _) in to_refresh
     {
         let display = display_path(target, workspace);
         if target.exists() == true
         {
-            println!("  {} {} (would be overwritten)", "●".yellow(), display.yellow());
+            ui.item(Mark::Overwrite, &format!("{} (would be overwritten)", display.yellow()));
         }
         else
         {
-            println!("  {} {} (would be created)", "●".green(), display.green());
+            ui.item(Mark::Create, &format!("{} (would be created)", display.green()));
         }
     }
     for target in stale
     {
-        println!("  {} {} (would be removed as stale)", "●".red(), display_path(target, workspace).red());
+        ui.item(Mark::Delete, &format!("{} (would be removed as stale)", display_path(target, workspace).red()));
     }
-    println!("\n{} Dry run complete. No files were modified.", "✓".green());
+    ui.dry_run_complete();
 }
 
 /// Copies refreshed targets, deletes stale ones, and records both in the tracker
@@ -562,14 +562,14 @@ fn report_dry_run(to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf], 
 ///
 /// Returns an error if a target cannot be written or hashed, a stale file cannot be deleted, or
 /// the tracker cannot be saved
-fn apply_refresh(tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]) -> Result<()>
+fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]) -> Result<()>
 {
     for (target, entry) in to_refresh
     {
         let sha = crate::utils::copy_file_with_mkdir(&entry.source, target).and_then(|()| FileTracker::calculate_sha256(target))?;
         tracker.record_installation_with_owners(target, sha, version, &entry.lang, &entry.agent, entry.category.clone());
         tracker.set_origin(target, entry.origin.as_deref());
-        println!("  {} {}", "✓".green(), display_path(target, workspace).yellow());
+        ui.item(Mark::Ok, &display_path(target, workspace).yellow().to_string());
     }
     for target in stale
     {
@@ -579,7 +579,7 @@ fn apply_refresh(tracker: &mut FileTracker, workspace: &Path, version: u32, to_r
             crate::utils::remove_file_and_cleanup_parents(target)?;
         }
         tracker.remove_entry(target);
-        println!("  {} {} (removed stale)", "✓".green(), display_path(target, workspace).red());
+        ui.item(Mark::Ok, &format!("{} (removed stale)", display_path(target, workspace).red()));
     }
     tracker.save()
 }
@@ -602,20 +602,20 @@ fn may_create_missing(entry: &ResolvedFile, target: &Path, tracker: &FileTracker
 ///
 /// Unlike `report_skipped`, `--force` does not override this: a marker directory is not
 /// an install record, so `init` is the command that adds an agent's files.
-fn report_agent_skipped(skipped: &BTreeMap<String, usize>)
+fn report_agent_skipped(ui: &Ui, skipped: &BTreeMap<String, usize>)
 {
     for (agent, count) in skipped
     {
-        println!("  {} agent '{}' not installed by slopctl; {} file(s) not created (use 'slopctl init --agent {}')", "○".yellow(), agent.yellow(), count, agent);
+        ui.item(Mark::Skip, &format!("agent '{}' not installed by slopctl; {} file(s) not created (use 'slopctl init --agent {}')", agent.yellow(), count, agent));
     }
 }
 
 /// Prints the skipped-files report shared by the up-to-date and refresh paths
-fn report_skipped(skipped: &[String])
+fn report_skipped(ui: &Ui, skipped: &[String])
 {
     for path in skipped
     {
-        println!("  {} {} (skipped - local modifications preserved; use 'slopctl merge' or --force)", "○".yellow(), path.yellow());
+        ui.item(Mark::Skip, &format!("{} (skipped - local modifications preserved; use 'slopctl merge' or --force)", path.yellow()));
     }
 }
 
@@ -623,11 +623,11 @@ fn report_skipped(skipped: &[String])
 ///
 /// The installed content is a merge of an older template; refreshing it would drop
 /// the merged changes, so `merge` is the update path and `--force` overwrites.
-fn report_merged_skipped(skipped: &[String])
+fn report_merged_skipped(ui: &Ui, skipped: &[String])
 {
     for path in skipped
     {
-        println!("  {} {} (skipped - merged file, template changed; use 'slopctl merge' or --force)", "○".yellow(), path.yellow());
+        ui.item(Mark::Skip, &format!("{} (skipped - merged file, template changed; use 'slopctl merge' or --force)", path.yellow()));
     }
 }
 
@@ -635,11 +635,11 @@ fn report_merged_skipped(skipped: &[String])
 ///
 /// Unlike `report_skipped`, `--force` does not override this: `merge` is the
 /// only command that may refresh a changelog-marker file's template half.
-fn report_changelog_skipped(skipped: &[String])
+fn report_changelog_skipped(ui: &Ui, skipped: &[String])
 {
     for path in skipped
     {
-        println!("  {} {} (skipped - changelog log preserved; use 'slopctl merge')", "○".yellow(), path.yellow());
+        ui.item(Mark::Skip, &format!("{} (skipped - changelog log preserved; use 'slopctl merge')", path.yellow()));
     }
 }
 

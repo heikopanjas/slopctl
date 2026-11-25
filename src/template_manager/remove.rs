@@ -16,6 +16,7 @@ use crate::{
     bom::BillOfMaterials,
     file_tracker::{FileStatus, FileTracker},
     template_engine,
+    ui::{Mark, Ui},
     utils::{Prompt, collect_files_recursive, plural, remove_file_and_cleanup_parents}
 };
 
@@ -86,11 +87,11 @@ fn split_user_owned(candidates: Vec<PathBuf>, tracker: &FileTracker, force: bool
 }
 
 /// Prints the files a removal keeps, with the reason for each
-fn report_kept(kept: &[(PathBuf, KeepReason)])
+fn report_kept(ui: &Ui, kept: &[(PathBuf, KeepReason)])
 {
     for (file, reason) in kept
     {
-        println!("  {} {} (kept - {})", "○".yellow(), file.display(), reason.describe());
+        ui.item(Mark::Skip, &format!("{} (kept - {})", file.display(), reason.describe()));
     }
 }
 
@@ -137,7 +138,7 @@ fn scan_skill_dirs(dir: &Path, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>
 }
 
 /// Deletes a file and drops its tracker entry; a failure is reported and keeps the entry
-fn delete_tracked_file(file: &Path, tracker: &mut FileTracker) -> bool
+fn delete_tracked_file(ui: &Ui, file: &Path, tracker: &mut FileTracker) -> bool
 {
     match remove_file_and_cleanup_parents(file)
     {
@@ -148,18 +149,18 @@ fn delete_tracked_file(file: &Path, tracker: &mut FileTracker) -> bool
         }
         | Err(e) =>
         {
-            eprintln!("{} Failed to remove {}: {}", "✗".red(), file.display(), e);
+            ui.error(&format!("Failed to remove {}: {}", file.display(), e));
             false
         }
     }
 }
 
 /// Removes the directories that are empty, deepest first as given
-fn remove_empty_dirs(dirs: &[PathBuf])
+fn remove_empty_dirs(ui: &Ui, dirs: &[PathBuf])
 {
     for dir in dirs.iter().filter(|dir| fs::remove_dir(dir).is_ok() == true)
     {
-        println!("{} Removed empty directory {}", "✓".green(), dir.display());
+        ui.ok(&format!("Removed empty directory {}", dir.display()));
     }
 }
 
@@ -188,13 +189,14 @@ impl TemplateManager
         let current_dir = &self.workspace;
         let _ = self.try_migrate_tracker(current_dir, dry_run == false);
         let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
+        self.ui.warnings(&catalogs.warnings);
         // A catalog mismatch must not block removal: tracker records still identify the agent's files.
         if let Some(agent_name) = agent &&
             let Err(mismatch) = catalogs.require_agent_consistent(agent_name)
         {
-            eprintln!("{} {}", "!".yellow(), mismatch);
+            self.ui.warnings(&[mismatch.to_string()]);
         }
-        let mut file_tracker = FileTracker::new(current_dir)?;
+        let mut file_tracker = FileTracker::open(current_dir, &self.ui)?;
         let remove_all = agent.is_none() && lang.is_none();
 
         let mut removal = Removal::default();
@@ -230,41 +232,43 @@ impl TemplateManager
 
         if files_to_remove.is_empty() == true && dirs.is_empty() == true && changelog_kept.is_empty() == true && kept.is_empty() == true
         {
-            println!("{} No files found for {} in current directory", "→".blue(), description);
+            self.ui.info(&format!("No files found for {} in current directory", description));
             return Ok(());
         }
 
         if dry_run == true
         {
-            println!("\n{} Files that would be deleted for {}:", "→".blue(), description);
+            self.ui.blank();
+            self.ui.info(&format!("Files that would be deleted for {}:", description));
             for file in &files_to_remove
             {
-                println!("  {} {}", "●".red(), file.display());
+                self.ui.item(Mark::Delete, &file.display().to_string());
             }
             for file in &changelog_kept
             {
-                println!("  {} {} (kept - log entries preserved)", "○".yellow(), file.display());
+                self.ui.item(Mark::Skip, &format!("{} (kept - log entries preserved)", file.display()));
             }
-            report_kept(&kept);
+            report_kept(&self.ui, &kept);
             for dir in &dirs
             {
-                println!("  {} {} (removed if empty)", "○".yellow(), dir.display());
+                self.ui.item(Mark::Skip, &format!("{} (removed if empty)", dir.display()));
             }
-            println!("\n{} Dry run complete. No files were modified.", "✓".green());
+            self.ui.dry_run_complete();
             return Ok(());
         }
 
-        println!("\n{} Files to be removed for {}:", "→".blue(), description);
+        self.ui.blank();
+        self.ui.info(&format!("Files to be removed for {}:", description));
         for file in &files_to_remove
         {
-            println!("  • {}", file.display().to_string().yellow());
+            self.ui.line(&format!("  • {}", file.display().to_string().yellow()));
         }
-        report_kept(&kept);
-        println!();
+        report_kept(&self.ui, &kept);
+        self.ui.blank();
 
         if force == false && prompt.confirm(&format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
-            println!("{} Operation cancelled", "✗".red());
+            self.ui.cancelled();
             return Ok(());
         }
 
@@ -291,18 +295,18 @@ impl TemplateManager
 
             if should_remove == false
             {
-                println!("{} Kept {} (still referenced)", "→".blue(), file.display().to_string().yellow());
+                self.ui.info(&format!("Kept {} (still referenced)", file.display().to_string().yellow()));
             }
-            else if delete_tracked_file(file, &mut file_tracker) == true
+            else if delete_tracked_file(&self.ui, file, &mut file_tracker) == true
             {
-                println!("{} Removed {}", "✓".green(), file.display());
+                self.ui.ok(&format!("Removed {}", file.display()));
                 removed_count += 1;
             }
         }
 
         for file in &changelog_kept
         {
-            println!("{} Kept {} (log entries preserved)", "→".blue(), file.display().to_string().yellow());
+            self.ui.info(&format!("Kept {} (log entries preserved)", file.display().to_string().yellow()));
         }
 
         // Main AGENTS.md stays on disk during normal remove operations, so release
@@ -317,12 +321,13 @@ impl TemplateManager
         }
 
         file_tracker.save()?;
-        remove_empty_dirs(&dirs);
+        remove_empty_dirs(&self.ui, &dirs);
 
-        println!("\n{} Removed {} file(s) for {}", "✓".green(), removed_count, description);
+        self.ui.blank();
+        self.ui.ok(&format!("Removed {} file(s) for {}", removed_count, description));
         if kept.is_empty() == false
         {
-            println!("{} Kept {} file(s) that are not slopctl's to delete", "→".blue(), kept.len());
+            self.ui.info(&format!("Kept {} file(s) that are not slopctl's to delete", kept.len()));
         }
 
         Ok(())
@@ -355,7 +360,7 @@ impl TemplateManager
             .collect();
         if bom.has_agent(agent_name) == false && owned.is_empty() == false
         {
-            println!("{} Agent '{}' not in templates.yml, using installation records", "→".blue(), agent_name.yellow());
+            self.ui.info(&format!("Agent '{}' not in templates.yml, using installation records", agent_name.yellow()));
         }
         removal.files.extend(owned);
 
@@ -394,7 +399,7 @@ impl TemplateManager
             }
             else
             {
-                println!("{} Keeping {} (still in use by: {})", "→".blue(), agent_defaults::CROSS_CLIENT_SKILL_DIR, other_cross_client.join(", ").yellow());
+                self.ui.info(&format!("Keeping {} (still in use by: {})", agent_defaults::CROSS_CLIENT_SKILL_DIR, other_cross_client.join(", ").yellow()));
             }
         }
 
@@ -459,7 +464,7 @@ impl TemplateManager
         }
         else
         {
-            println!("{} Language '{}' not in templates.yml, using installation records", "→".blue(), lang_name.yellow());
+            self.ui.info(&format!("Language '{}' not in templates.yml, using installation records", lang_name.yellow()));
         }
 
         for (rel_path, meta) in tracker.get_entries()
@@ -498,7 +503,7 @@ impl TemplateManager
     pub fn remove_source(&self, source: &str, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
         let current_dir = &self.workspace;
-        let mut file_tracker = FileTracker::new(current_dir)?;
+        let mut file_tracker = FileTracker::open(current_dir, &self.ui)?;
         let tracked: Vec<PathBuf> = file_tracker
             .get_entries()
             .into_iter()
@@ -512,44 +517,46 @@ impl TemplateManager
 
         if files_to_remove.is_empty() == true && missing.is_empty() == true && kept.is_empty() == true
         {
-            println!("{} No files from template system '{}' are tracked in this workspace", "→".blue(), source.yellow());
+            self.ui.info(&format!("No files from template system '{}' are tracked in this workspace", source.yellow()));
             return Ok(());
         }
 
-        println!("\n{} Files from template system '{}':", "→".blue(), source.yellow());
+        self.ui.blank();
+        self.ui.info(&format!("Files from template system '{}':", source.yellow()));
         for file in &files_to_remove
         {
-            println!("  {} {}", "●".red(), file.display());
+            self.ui.item(Mark::Delete, &file.display().to_string());
         }
         for file in &changelog_kept
         {
-            println!("  {} {} (kept - log entries preserved)", "○".yellow(), file.display());
+            self.ui.item(Mark::Skip, &format!("{} (kept - log entries preserved)", file.display()));
         }
-        report_kept(&kept);
+        report_kept(&self.ui, &kept);
         if missing.is_empty() == false
         {
-            println!("  {} {} tracker {} for files already deleted", "○".yellow(), missing.len(), plural(missing.len(), "entry", "entries"));
+            self.ui.item(Mark::Skip, &format!("{} tracker {} for files already deleted", missing.len(), plural(missing.len(), "entry", "entries")));
         }
 
         if dry_run == true
         {
-            println!("\n{} Dry run complete. No files were modified.", "✓".green());
+            self.ui.dry_run_complete();
             return Ok(());
         }
         if force == false && prompt.confirm(&format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
-            println!("{} Operation cancelled", "✗".red());
+            self.ui.cancelled();
             return Ok(());
         }
 
-        let removed_count = files_to_remove.iter().filter(|file| delete_tracked_file(file, &mut file_tracker) == true).count();
+        let removed_count = files_to_remove.iter().filter(|file| delete_tracked_file(&self.ui, file, &mut file_tracker) == true).count();
         for file in &missing
         {
             file_tracker.remove_entry(file);
         }
         file_tracker.save()?;
 
-        println!("\n{} Removed {} file(s) from template system '{}'", "✓".green(), removed_count, source.yellow());
+        self.ui.blank();
+        self.ui.ok(&format!("Removed {} file(s) from template system '{}'", removed_count, source.yellow()));
         Ok(())
     }
 
@@ -574,50 +581,53 @@ impl TemplateManager
         let _ = self.try_migrate_tracker(current_dir, dry_run == false);
 
         let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
-        let mut file_tracker = FileTracker::new(current_dir)?;
+        self.ui.warnings(&catalogs.warnings);
+
+        let mut file_tracker = FileTracker::open(current_dir, &self.ui)?;
         let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } =
             self.collect_purge_targets(&catalogs, &file_tracker, force)?;
 
         if files_to_purge.is_empty() == true && agents_md_skipped == false && changelog_skipped.is_empty() == true && kept.is_empty() == true
         {
-            println!("{} No slopctl files found to purge", "→".blue());
+            self.ui.info("No slopctl files found to purge");
             return Ok(());
         }
 
         if dry_run == true
         {
-            println!("\n{} Files that would be deleted:", "→".blue());
+            self.ui.blank();
+            self.ui.info("Files that would be deleted:");
 
             for file in &files_to_purge
             {
-                println!("  {} {}", "●".red(), file.display());
+                self.ui.item(Mark::Delete, &file.display().to_string());
             }
 
             if agents_md_skipped == true
             {
-                println!("  {} {} (skipped - customized, use --force)", "○".yellow(), agents_md_path.display());
+                self.ui.item(Mark::Skip, &format!("{} (skipped - customized, use --force)", agents_md_path.display()));
             }
 
             for file in &changelog_skipped
             {
-                println!("  {} {} (skipped - log entries preserved, use --force)", "○".yellow(), file.display());
+                self.ui.item(Mark::Skip, &format!("{} (skipped - log entries preserved, use --force)", file.display()));
             }
-            report_kept(&kept);
+            report_kept(&self.ui, &kept);
 
-            println!("\n{} Dry run complete. No files were modified.", "✓".green());
+            self.ui.dry_run_complete();
             return Ok(());
         }
 
         if force == false && prompt.confirm(&format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
         {
-            println!("{} Operation cancelled", "→".blue());
+            self.ui.cancelled();
             return Ok(());
         }
 
         let purged_count = files_to_purge
             .iter()
-            .inspect(|file| println!("{} Removing {}", "→".blue(), file.display().to_string().yellow()))
-            .filter(|file| delete_tracked_file(file, &mut file_tracker) == true)
+            .inspect(|file| self.ui.info(&format!("Removing {}", file.display().to_string().yellow())))
+            .filter(|file| delete_tracked_file(&self.ui, file, &mut file_tracker) == true)
             .count();
         file_tracker.save()?;
 
@@ -625,27 +635,27 @@ impl TemplateManager
             .into_iter()
             .flat_map(|name| agent_defaults::get_workspace_marker_dirs_from_catalog(&catalogs.agents, name, current_dir))
             .collect();
-        remove_empty_dirs(&marker_dirs);
+        remove_empty_dirs(&self.ui, &marker_dirs);
 
         if agents_md_skipped == true
         {
-            println!("{} AGENTS.md has been customized and was not deleted", "→".yellow());
-            println!("{} Use --force to delete it anyway", "→".yellow());
+            self.ui.line(&format!("{} AGENTS.md has been customized and was not deleted", "→".yellow()));
+            self.ui.line(&format!("{} Use --force to delete it anyway", "→".yellow()));
         }
 
         for file in &changelog_skipped
         {
-            println!("{} {} contains user log entries and was not deleted; use --force to delete it anyway", "→".yellow(), file.display());
+            self.ui.line(&format!("{} {} contains user log entries and was not deleted; use --force to delete it anyway", "→".yellow(), file.display()));
         }
-        report_kept(&kept);
+        report_kept(&self.ui, &kept);
 
         if purged_count == 0
         {
-            println!("{} No slopctl files found to purge", "→".blue());
+            self.ui.info("No slopctl files found to purge");
         }
         else
         {
-            println!("{} Purged {} file(s) successfully", "✓".green(), purged_count);
+            self.ui.ok(&format!("Purged {} file(s) successfully", purged_count));
         }
 
         Ok(())

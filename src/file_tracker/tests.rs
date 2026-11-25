@@ -208,8 +208,12 @@ fn test_unparseable_tracker_backed_up_on_save() -> anyhow::Result<()>
     let corrupt = "AGENTS.md: [not, a, mapping\n";
     fs::write(slopctl_dir.join(TRACKER_FILE), corrupt)?;
 
-    let tracker = FileTracker::new(workspace)?;
+    let (ui, captured) = crate::test_support::capturing_ui();
+    let tracker = FileTracker::open(workspace, &ui)?;
     assert_eq!(fs::read_to_string(slopctl_dir.join(TRACKER_FILE))?, corrupt, "loading must not touch the file");
+    assert_eq!(tracker.warnings.len(), 1);
+    assert!(tracker.warnings[0].starts_with("Ignoring unreadable tracker ") == true && tracker.warnings[0].ends_with("tracker.yml.bak on the next write") == true);
+    assert_eq!(captured.err.text(), format!("! {}\n", tracker.warnings[0]), "open shows the load warning");
 
     tracker.save()?;
     tracker.save()?;
@@ -217,6 +221,7 @@ fn test_unparseable_tracker_backed_up_on_save() -> anyhow::Result<()>
     assert_eq!(fs::read_to_string(slopctl_dir.join("tracker.yml.bak"))?, corrupt);
     assert!(FileTracker::new(workspace)?.get_entries().is_empty() == true);
     assert_ne!(fs::read_to_string(slopctl_dir.join(TRACKER_FILE))?, corrupt);
+    assert!(captured.out.raw().is_empty() == true, "saving no longer announces the backup; the load warning named it");
     Ok(())
 }
 
@@ -623,7 +628,8 @@ fn test_save_reports_unwritable_tracker_locations() -> anyhow::Result<()>
         workspace:     blocked_file.clone(),
         metadata_path: blocked_file.join(SLOPCTL_DIR).join(TRACKER_FILE),
         metadata:      HashMap::new(),
-        unparseable:   Cell::new(false)
+        unparseable:   Cell::new(false),
+        warnings:      Vec::new()
     };
     assert!(tracker.save().is_err() == true, "tracker.yml is a directory");
     Ok(())

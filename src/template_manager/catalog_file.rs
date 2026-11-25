@@ -9,7 +9,8 @@ use owo_colors::OwoColorize;
 
 use crate::{
     Result,
-    github::{self, GitHub}
+    github::{self, GitHub},
+    ui::{Mark, Ui}
 };
 
 /// A YAML catalog stored as one file in the config directory and refreshed from a source
@@ -56,9 +57,9 @@ impl CatalogFile
     /// # Errors
     ///
     /// Returns an error if the source cannot be fetched, is invalid, or cannot be written
-    pub fn install(&self, github: &GitHub, config_dir: &Path, source: &str) -> Result<()>
+    pub fn install(&self, ui: &Ui, github: &GitHub, config_dir: &Path, source: &str) -> Result<()>
     {
-        println!("{} Fetching {} from {}", "→".blue(), self.file_name.yellow(), source.yellow());
+        ui.info(&format!("Fetching {} from {}", self.file_name.yellow(), source.yellow()));
         let content = self.fetch(github, source)?;
         (self.validate)(&content)?;
         fs::create_dir_all(config_dir).and_then(|()| fs::write(config_dir.join(self.file_name), content))?;
@@ -70,36 +71,37 @@ impl CatalogFile
     /// # Errors
     ///
     /// Returns an error naming the first issue found
-    pub fn verify(&self, github: &GitHub, config_dir: &Path, source: &str) -> Result<()>
+    pub fn verify(&self, ui: &Ui, github: &GitHub, config_dir: &Path, source: &str) -> Result<()>
     {
-        match self.check(github, config_dir, source)
+        match self.check(ui, github, config_dir, source)
         {
             | Ok(()) =>
             {
-                println!("\n{} All checks passed", "✓".green());
+                ui.blank();
+                ui.ok("All checks passed");
                 Ok(())
             }
             | Err(issue) =>
             {
-                println!("  {} {}", "✗".red(), issue);
+                ui.item(Mark::Fail, &issue);
                 Err(anyhow::anyhow!("Verification failed: {}", issue))
             }
         }
     }
 
     /// Runs the verification steps, stopping at the first issue
-    fn check(&self, github: &GitHub, config_dir: &Path, source: &str) -> std::result::Result<(), String>
+    fn check(&self, ui: &Ui, github: &GitHub, config_dir: &Path, source: &str) -> std::result::Result<(), String>
     {
-        println!("{} {} YAML", "→".blue(), self.file_name);
+        ui.info(&format!("{} YAML", self.file_name));
         let local = fs::read_to_string(config_dir.join(self.file_name)).map_err(|e| format!("cannot read local {}: {}", self.file_name, e))?;
         let summary = (self.validate)(&local).map_err(|e| format!("local {} is invalid: {}", self.file_name, e))?;
-        println!("  {} {}", "✓".green(), summary);
+        ui.item(Mark::Ok, &summary);
 
-        println!("{} Source freshness", "→".blue());
+        ui.info("Source freshness");
         let remote = self.fetch(github, source).map_err(|e| format!("cannot fetch source {}: {}", self.file_name, e))?;
         (self.validate)(&remote).map_err(|e| format!("source {} is invalid: {}", self.file_name, e))?;
         require!(local == remote, Err(format!("local {} differs from source; run slopctl {} --update", self.file_name, self.command)));
-        println!("  {} local catalog matches source", "✓".green());
+        ui.item(Mark::Ok, "local catalog matches source");
         Ok(())
     }
 }

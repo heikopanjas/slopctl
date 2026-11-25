@@ -31,6 +31,7 @@ use crate::{
     github::{self, GitHub, RepoTarballCache, RepoTarballKey},
     model_defaults::MODEL_DEFAULTS_FILE,
     template_layer::{self, SourceManifest},
+    ui::Ui,
     utils::copy_dir_all
 };
 
@@ -50,7 +51,9 @@ pub struct TemplateManager
     /// Workspace the commands operate on (the working directory at startup)
     pub(crate) workspace:  PathBuf,
     /// The user's home directory, the target of `$userprofile` placeholders
-    pub(crate) home:       PathBuf
+    pub(crate) home:       PathBuf,
+    /// Destination for every user-facing line
+    pub(crate) ui:         Ui
 }
 
 impl TemplateManager
@@ -61,10 +64,14 @@ impl TemplateManager
     /// everything else receives them through the manager. A missing home directory
     /// resolves to an empty path, as `dirs` gives no further fallback.
     ///
+    /// # Arguments
+    ///
+    /// * `ui` - Destination for user-facing output
+    ///
     /// # Errors
     ///
     /// Returns an error if the current working directory cannot be read (e.g. it was deleted)
-    pub fn new() -> Result<Self>
+    pub fn new(ui: Ui) -> Result<Self>
     {
         let home = dirs::home_dir().unwrap_or_default();
         let workspace = std::env::current_dir()?;
@@ -73,7 +80,8 @@ impl TemplateManager
             global_dir: Some(crate::config::Config::get_global_dir(&home)),
             github: crate::github::GitHub::default(),
             workspace,
-            home
+            home,
+            ui
         })
     }
 
@@ -110,7 +118,7 @@ impl TemplateManager
     /// Returns an error if the fetch fails or the source holds no valid `templates.yml`
     pub fn download_or_copy_templates_from(&self, source: &CatalogSource) -> Result<()>
     {
-        fetch_catalog(source, &self.config_dir, &self.github)
+        fetch_catalog(&self.ui, source, &self.config_dir, &self.github)
     }
 
     /// Fetches the template layers configured for a workspace
@@ -134,11 +142,11 @@ impl TemplateManager
             let current = SourceManifest::read(&dir).ok().flatten().is_some_and(|manifest| manifest.matches(&spec) == true);
             if only_missing == true && current == true
             {
-                println!("{} Template layer '{}' is cached", "✓".green(), spec.id.green());
+                self.ui.ok(&format!("Template layer '{}' is cached", spec.id.green()));
             }
             else if dry_run == true
             {
-                println!("{} Dry run: would fetch template layer '{}' ({}) from {}", "→".blue(), spec.id.green(), scope, spec.uri.yellow());
+                self.ui.info(&format!("Dry run: would fetch template layer '{}' ({}) from {}", spec.id.green(), scope, spec.uri.yellow()));
             }
             else
             {
@@ -155,8 +163,8 @@ impl TemplateManager
     /// Returns an error if the fetch fails or the layer's `templates.yml` declares another id
     pub fn fetch_layer(&self, spec: &LayerSpec) -> Result<()>
     {
-        println!("{} Fetching template layer '{}'...", "→".blue(), spec.id.green());
-        fetch_catalog(&CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id), &self.github)
+        self.ui.info(&format!("Fetching template layer '{}'...", spec.id.green()));
+        fetch_catalog(&self.ui, &CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id), &self.github)
     }
 
     /// Returns the path to the workspace-local `.slopctl/` directory
@@ -193,15 +201,14 @@ impl TemplateManager
         let migrated = FileTracker::new(workspace).and_then(|mut tracker| tracker.migrate_from_global(&global_path, apply))?;
         if migrated > 0 && apply == true
         {
-            println!("{} Migrated {} tracked file(s) from global tracker", "→".blue(), migrated);
+            self.ui.info(&format!("Migrated {} tracked file(s) from global tracker", migrated));
         }
         else if migrated > 0
         {
-            println!(
-                "{} {} tracked file(s) in the legacy global tracker belong to this workspace; the next command that writes files migrates them",
-                "→".blue(),
+            self.ui.info(&format!(
+                "{} tracked file(s) in the legacy global tracker belong to this workspace; the next command that writes files migrates them",
                 migrated
-            );
+            ));
         }
 
         Ok(migrated)
@@ -272,12 +279,12 @@ impl<'a> CatalogSource<'a>
 ///
 /// Returns an error if the source is invalid, the fetch fails, the catalog declares the wrong id,
 /// or the cache cannot be replaced
-pub(crate) fn fetch_catalog(source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<()>
+pub(crate) fn fetch_catalog(ui: &Ui, source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<()>
 {
     // Staging and the retired copy live next to the cache, so the swap is a rename on one file system.
     let parent = dest.with_file_name("");
     let staging = fs::create_dir_all(&parent).and_then(|()| tempfile::Builder::new().prefix(".slopctl-staging-").tempdir_in(&parent))?;
-    let config = fetch_catalog_into(source, staging.path(), github)?;
+    let config = fetch_catalog_into(ui, source, staging.path(), github)?;
 
     if let Some(expected) = source.expected_id
     {
@@ -326,7 +333,7 @@ fn swap_dirs(staging: &Path, dest: &Path, retired: &Path, rename: fn(&Path, &Pat
 ///
 /// Git URLs are cloned with the user's `git`, other `http(s)` URLs are GitHub tree URLs downloaded
 /// over HTTP, and anything else is a local directory. URL-based skills are cached in every case.
-fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<crate::bom::TemplateConfig>
+fn fetch_catalog_into(ui: &Ui, source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<crate::bom::TemplateConfig>
 {
     let mut tarballs = RepoTarballCache::new();
     // The clone lives until the catalog is copied out of it.
@@ -334,7 +341,7 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &GitHub) -> R
     let parsed: github::GitHubUrl;
     let (commit, root, path) = if git::is_git_url(source.uri) == true
     {
-        println!("{} Cloning {}...", "→".blue(), source.uri.yellow());
+        ui.info(&format!("Cloning {}...", source.uri.yellow()));
         // Creating the checkout directory cannot fail on its own; it shares the clone's error path.
         let commit;
         (checkout, commit) = tempfile::TempDir::new()
@@ -350,7 +357,7 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &GitHub) -> R
         );
         parsed = github::parse_github_url(source.uri)
             .ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))?;
-        println!("{} Downloading {}/{} (branch: {})...", "→".blue(), parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow());
+        ui.info(&format!("Downloading {}/{} (branch: {})...", parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow()));
         // URL skills from the same repository reuse the tarball the catalog came from.
         (None, tarballs.repo_root(github, &RepoTarballKey::from_github_url(&parsed))?.to_path_buf(), Some(parsed.path.as_str()))
     }
@@ -359,8 +366,8 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path, github: &GitHub) -> R
         require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to the local path '{}'", source.uri)));
         (None, PathBuf::from(source.uri), source.path)
     };
-    let config = copy_validated_catalog(&catalog_root(&root, path)?, dest, source.uri)?;
-    let url_skills = DownloadManager::new(dest.to_path_buf(), github.clone()).cache_url_skills(&mut tarballs, &config)?;
+    let config = copy_validated_catalog(ui, &catalog_root(&root, path)?, dest, source.uri)?;
+    let url_skills = DownloadManager::new(dest.to_path_buf(), github.clone(), ui.clone()).cache_url_skills(&mut tarballs, &config)?;
 
     SourceManifest {
         uri: source.uri.to_string(),
@@ -387,7 +394,7 @@ fn catalog_root(root: &Path, path: Option<&str>) -> Result<PathBuf>
 }
 
 /// Validates the `templates.yml` in `source_path` and copies the catalog into `dest`
-fn copy_validated_catalog(source_path: &Path, dest: &Path, uri: &str) -> Result<crate::bom::TemplateConfig>
+fn copy_validated_catalog(ui: &Ui, source_path: &Path, dest: &Path, uri: &str) -> Result<crate::bom::TemplateConfig>
 {
     require!(source_path.exists() == true, Err(anyhow::anyhow!("Source path does not exist: {}", source_path.display())));
     let source_config = source_path.join("templates.yml");
@@ -402,9 +409,9 @@ fn copy_validated_catalog(source_path: &Path, dest: &Path, uri: &str) -> Result<
     let config = serde_yaml::from_str::<crate::bom::TemplateConfig>(&fs::read_to_string(&source_config)?)
         .map_err(|e| anyhow::anyhow!("Invalid templates.yml in source '{}': {}", uri, e))?;
 
-    println!("{} Copying templates from {}...", "→".blue(), uri.yellow());
+    ui.info(&format!("Copying templates from {}...", uri.yellow()));
     let copied = copy_dir_all(source_path, dest)?;
-    println!("{} Copied {} template file(s)", "✓".green(), copied);
+    ui.ok(&format!("Copied {} template file(s)", copied));
     Ok(config)
 }
 

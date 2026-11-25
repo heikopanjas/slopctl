@@ -32,7 +32,7 @@ fn test_download_url_skill_to_cache_uses_no_list_hook() -> anyhow::Result<()>
     let mut server = mockito::Server::new();
     let api = server.mock("GET", "/repos/user/repo/tarball/main").with_body(tarball).expect(1).create();
 
-    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server), crate::test_support::silent_ui());
     let mut cache = github::RepoTarballCache::new();
     dm.download_url_skill_to_cache(&mut cache, "https://github.com/user/repo/tree/main")?;
     api.assert();
@@ -59,7 +59,7 @@ fn test_cache_url_skills_downloads_each_url_once_and_records_its_skills() -> any
         .with_body(crate::test_support::github_tarball_at("skills/fake-skill/SKILL.md", b"# Fake skill\n"))
         .expect(1)
         .create();
-    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server), crate::test_support::silent_ui());
     let url = "https://github.com/user/repo/tree/main/skills";
 
     let names = dm.cache_url_skills(&mut github::RepoTarballCache::new(), &config_with_url_skills(&[url, url]))?;
@@ -75,7 +75,7 @@ fn test_cache_url_skills_records_urls_without_skills() -> anyhow::Result<()>
     let config_dir = tempfile::TempDir::new()?;
     let mut server = mockito::Server::new();
     let _tarball = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("README.md", b"# Repo\n")).create();
-    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
+    let dm = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server), crate::test_support::silent_ui());
 
     let names = dm.cache_url_skills(&mut github::RepoTarballCache::new(), &config_with_url_skills(&["https://github.com/user/repo"]))?;
     assert_eq!(names.get("https://github.com/user/repo"), Some(&Vec::new()));
@@ -86,7 +86,7 @@ fn test_cache_url_skills_records_urls_without_skills() -> anyhow::Result<()>
 fn test_cache_url_skills_reports_invalid_urls_and_failed_downloads_and_copies() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
-    let offline = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::offline_github());
+    let offline = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::offline_github(), crate::test_support::silent_ui());
     let cache = |dm: &DownloadManager, url: &str| dm.cache_url_skills(&mut github::RepoTarballCache::new(), &config_with_url_skills(&[url]));
 
     assert!(cache(&offline, "https://example.com/skills").is_err_and(|e| e.to_string().contains("Invalid GitHub URL")) == true);
@@ -96,7 +96,7 @@ fn test_cache_url_skills_reports_invalid_urls_and_failed_downloads_and_copies() 
     let _tarball =
         server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
     fs::write(config_dir.path().join("skills"), "a file where the skills directory belongs")?;
-    let online = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server));
+    let online = DownloadManager::new(config_dir.path().to_path_buf(), crate::test_support::mock_github(&server), crate::test_support::silent_ui());
     assert!(cache(&online, "https://github.com/user/repo").is_err() == true, "the skill cannot be copied");
     Ok(())
 }

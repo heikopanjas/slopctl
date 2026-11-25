@@ -92,11 +92,104 @@ pub(crate) fn mock_github(server: &mockito::Server) -> crate::github::GitHub
     crate::github::GitHub { api_base: server.url(), raw_base: server.url(), sleep: |_| {} }
 }
 
+/// In-memory output stream that several writers share; clones see the same bytes
+#[derive(Clone, Default)]
+pub(crate) struct SharedBuffer(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl SharedBuffer
+{
+    /// Everything written so far, with ANSI color codes removed
+    pub fn text(&self) -> String
+    {
+        strip_ansi(&String::from_utf8_lossy(&self.0.borrow()))
+    }
+
+    /// Everything written so far, color codes included
+    pub fn raw(&self) -> String
+    {
+        String::from_utf8_lossy(&self.0.borrow()).into_owned()
+    }
+
+    /// Everything written so far without color codes, emptying the buffer
+    pub fn take(&self) -> String
+    {
+        strip_ansi(&String::from_utf8_lossy(&self.0.take()))
+    }
+}
+
+impl std::io::Write for SharedBuffer
+{
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize>
+    {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()>
+    {
+        Ok(())
+    }
+}
+
+/// The two streams behind a capturing [`crate::ui::Ui`]
+pub(crate) struct Captured
+{
+    pub out: SharedBuffer,
+    pub err: SharedBuffer
+}
+
+/// A sink that records its output, and the buffers to read it back from
+pub(crate) fn capturing_ui() -> (crate::ui::Ui, Captured)
+{
+    let captured = Captured { out: SharedBuffer::default(), err: SharedBuffer::default() };
+    (crate::ui::Ui::new(Box::new(captured.out.clone()), Box::new(captured.err.clone())), captured)
+}
+
+/// Swaps a capturing sink into `manager` and returns its buffers
+pub(crate) fn capture(manager: &mut crate::TemplateManager) -> Captured
+{
+    let (ui, captured) = capturing_ui();
+    manager.ui = ui;
+    captured
+}
+
+/// A sink that discards everything, so tests keep the terminal clean (libtest only captures the print macros)
+pub(crate) fn silent_ui() -> crate::ui::Ui
+{
+    crate::ui::Ui::new(Box::new(std::io::sink()), Box::new(std::io::sink()))
+}
+
+/// Removes ANSI escape sequences (`ESC [ ... <letter>`) from `text`
+pub(crate) fn strip_ansi(text: &str) -> String
+{
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next()
+    {
+        if c == '\x1b'
+        {
+            chars.by_ref().find(|c| c.is_ascii_alphabetic() == true);
+        }
+        else
+        {
+            plain.push(c);
+        }
+    }
+    plain
+}
+
 /// Template manager on `config_dir` for `workspace`: no global configuration, offline GitHub access,
-/// and a temporary home directory, so tests never touch the developer's real files
+/// a temporary home directory and a silent sink, so tests never touch the developer's real files
 pub(crate) fn manager_in(config_dir: impl Into<std::path::PathBuf>, workspace: impl Into<std::path::PathBuf>) -> crate::TemplateManager
 {
-    crate::TemplateManager { config_dir: config_dir.into(), global_dir: None, github: offline_github(), workspace: workspace.into(), home: test_home() }
+    crate::TemplateManager {
+        config_dir: config_dir.into(),
+        global_dir: None,
+        github:     offline_github(),
+        workspace:  workspace.into(),
+        home:       test_home(),
+        ui:         silent_ui()
+    }
 }
 
 /// Template manager on `config_dir` whose workspace is `<config_dir>/workspace` (see [`manager_in`])

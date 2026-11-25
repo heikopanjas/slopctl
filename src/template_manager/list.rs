@@ -14,7 +14,8 @@ use crate::{
     agent_overlay::{EffectiveCatalogs, load_effective_catalogs, load_effective_catalogs_lenient},
     bom::{self, BillOfMaterials, TemplateConfig},
     file_tracker::FileTracker,
-    template_engine
+    template_engine,
+    ui::{Mark, Ui}
 };
 
 impl TemplateManager
@@ -23,6 +24,7 @@ impl TemplateManager
     {
         // Detection only needs the agent catalog, so a missing templates.yml is tolerated.
         let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), workspace)?;
+        self.ui.warnings(&catalogs.warnings);
         Ok(agent_defaults::detect_all_installed_agents_from_catalog(&catalogs.agents, workspace))
     }
 
@@ -93,64 +95,64 @@ impl TemplateManager
         let current_dir = &self.workspace;
         let _ = self.try_migrate_tracker(current_dir, false);
 
-        println!("{}", "slopctl status".bold());
-        println!();
+        self.ui.heading("slopctl status");
+        self.ui.blank();
 
         // Global templates status
-        println!("{}", "Global Templates:".bold());
+        self.ui.heading("Global Templates:");
         if self.has_global_templates() == true
         {
-            println!("  {} Installed at: {}", "✓".green(), self.config_dir.display().to_string().yellow());
+            self.ui.item(Mark::Ok, &format!("Installed at: {}", self.config_dir.display().to_string().yellow()));
 
             if let Ok(catalogs) = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), current_dir)
             {
                 let config = &catalogs.templates;
-                println!("  {} Template version: {}", "→".blue(), config.version.to_string().green());
+                self.ui.item(Mark::Info, &format!("Template version: {}", config.version.to_string().green()));
 
                 if config.agents.is_empty() == false
                 {
                     let mut agents: Vec<&String> = config.agents.keys().collect();
                     agents.sort();
-                    println!("  {} Available agents: {}", "→".blue(), agents.iter().map(|s| catalogs.agent_label(s)).collect::<Vec<_>>().join(", ").green());
+                    self.ui.item(Mark::Info, &format!("Available agents: {}", agents.iter().map(|s| catalogs.agent_label(s)).collect::<Vec<_>>().join(", ").green()));
                 }
 
                 let mut languages: Vec<&String> = config.languages.keys().collect();
                 languages.sort();
                 if languages.is_empty() == false
                 {
-                    println!("  {} Available languages: {}", "→".blue(), languages.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ").green());
+                    self.ui.item(Mark::Info, &format!("Available languages: {}", languages.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ").green()));
                 }
             }
         }
         else
         {
-            println!("  {} Not installed", "✗".red());
-            println!("  {} Run 'slopctl templates --update' to download templates", "→".blue());
+            self.ui.item(Mark::Fail, "Not installed");
+            self.ui.item(Mark::Info, "Run 'slopctl templates --update' to download templates");
         }
 
-        println!();
+        self.ui.blank();
 
         // AGENTS.md status
-        println!("{}", "Project Status:".bold());
+        self.ui.heading("Project Status:");
         let agents_md_path = current_dir.join("AGENTS.md");
         if agents_md_path.exists() == true
         {
             let customized = template_engine::is_file_customized(&agents_md_path).unwrap_or(false);
             if customized == true
             {
-                println!("  {} AGENTS.md: {} (customized)", "✓".green(), "exists".green());
+                self.ui.item(Mark::Ok, &format!("AGENTS.md: {} (customized)", "exists".green()));
             }
             else
             {
-                println!("  {} AGENTS.md: {} (from template)", "✓".green(), "exists".yellow());
+                self.ui.item(Mark::Ok, &format!("AGENTS.md: {} (from template)", "exists".yellow()));
             }
         }
         else
         {
-            println!("  {} AGENTS.md: {}", "○".yellow(), "not found".yellow());
+            self.ui.item(Mark::Skip, &format!("AGENTS.md: {}", "not found".yellow()));
         }
 
-        let file_tracker = FileTracker::new(current_dir)?;
+        let file_tracker = FileTracker::open(current_dir, &self.ui)?;
 
         // Detect installed agents via AgentDefaults markers. Some agents install
         // only marker directories and skills, so BoM file checks are insufficient.
@@ -158,37 +160,37 @@ impl TemplateManager
 
         if installed_agents.is_empty() == false
         {
-            println!("  {} Installed agents: {}", "✓".green(), installed_agents.join(", ").green());
+            self.ui.item(Mark::Ok, &format!("Installed agents: {}", installed_agents.join(", ").green()));
         }
         else
         {
-            println!("  {} No agents installed", "○".yellow());
+            self.ui.item(Mark::Skip, "No agents installed");
         }
 
         // Installed languages (from FileTracker ownership metadata)
         let installed_languages = file_tracker.get_installed_languages();
         if installed_languages.is_empty() == false
         {
-            println!("  {} Installed languages: {}", "✓".green(), installed_languages.join(", ").green());
+            self.ui.item(Mark::Ok, &format!("Installed languages: {}", installed_languages.join(", ").green()));
         }
         else
         {
-            println!("  {} No languages installed", "○".yellow());
+            self.ui.item(Mark::Skip, "No languages installed");
         }
 
         let skill_names = Self::tracked_skill_names(&file_tracker, current_dir);
 
         if skill_names.is_empty() == false
         {
-            println!("  {} Installed skills: {}", "✓".green(), skill_names.len().to_string().green());
+            self.ui.item(Mark::Ok, &format!("Installed skills: {}", skill_names.len().to_string().green()));
             for name in &skill_names
             {
-                println!("    {} {}", "•".blue(), name.yellow());
+                self.ui.line(&format!("    {} {}", "•".blue(), name.yellow()));
             }
         }
         else
         {
-            println!("  {} No skills installed", "○".yellow());
+            self.ui.item(Mark::Skip, "No skills installed");
         }
 
         if verbose == true
@@ -196,24 +198,24 @@ impl TemplateManager
             let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), current_dir).ok();
             let managed_files = Self::collect_managed_files(current_dir, catalogs.as_ref().map(|c| &c.templates), &file_tracker, &agents_md_path);
 
-            println!();
+            self.ui.blank();
 
             let canonical_dir = fs::canonicalize(current_dir).unwrap_or(current_dir.clone());
 
             if managed_files.is_empty() == false
             {
-                println!("{}", "Managed Files:".bold());
+                self.ui.heading("Managed Files:");
                 for file in &managed_files
                 {
                     let display_path = file.strip_prefix(&canonical_dir).unwrap_or(file);
-                    println!("  • {}", display_path.display().to_string().yellow());
+                    self.ui.line(&format!("  • {}", display_path.display().to_string().yellow()));
                 }
             }
             else
             {
-                println!("{}", "Managed Files:".bold());
-                println!("  {} No slopctl files found in current directory", "○".yellow());
-                println!("  {} Run 'slopctl init --lang <lang> --agent <agent>' to set up", "→".blue());
+                self.ui.heading("Managed Files:");
+                self.ui.item(Mark::Skip, "No slopctl files found in current directory");
+                self.ui.item(Mark::Info, "Run 'slopctl init --lang <lang> --agent <agent>' to set up");
             }
         }
 
@@ -233,13 +235,13 @@ impl TemplateManager
     /// Returns an error if global templates are not installed or templates.yml cannot be loaded
     pub fn list_global(&self) -> Result<()>
     {
-        println!("{}", "slopctl templates --list".bold());
-        println!();
+        self.ui.heading("slopctl templates --list");
+        self.ui.blank();
 
         if self.has_global_templates() == false
         {
-            println!("{} Global templates not installed", "✗".red());
-            println!("{} Run 'slopctl templates --update' to download templates", "→".blue());
+            self.ui.fail("Global templates not installed");
+            self.ui.info("Run 'slopctl templates --update' to download templates");
             return Ok(());
         }
 
@@ -249,14 +251,14 @@ impl TemplateManager
 
         if layered == true
         {
-            print_template_systems(&catalogs);
+            print_template_systems(&self.ui, &catalogs);
         }
 
-        println!("{}", "Available Agents:".bold());
+        self.ui.heading("Available Agents:");
         if config.agents.is_empty() == true
         {
-            println!("  {} agents.md standard - no agent-specific files", "→".blue());
-            println!("  {} Single AGENTS.md works with all agents", "→".blue());
+            self.ui.item(Mark::Info, "agents.md standard - no agent-specific files");
+            self.ui.item(Mark::Info, "Single AGENTS.md works with all agents");
         }
         else
         {
@@ -282,21 +284,21 @@ impl TemplateManager
                 let label = catalogs.agent_label(agent_name);
                 if is_installed == true
                 {
-                    println!("  {} {} (installed{})", "✓".green(), label.green(), skill_info);
+                    self.ui.item(Mark::Ok, &format!("{} (installed{})", label.green(), skill_info));
                 }
                 else if skill_count > 0
                 {
-                    println!("  {} {} ({} skill(s))", "○".blue(), label, skill_count);
+                    self.ui.line(&format!("  {} {} ({} skill(s))", "○".blue(), label, skill_count));
                 }
                 else
                 {
-                    println!("  {} {}", "○".blue(), label);
+                    self.ui.line(&format!("  {} {}", "○".blue(), label));
                 }
             }
         }
-        println!();
+        self.ui.blank();
 
-        println!("{}", "Available Languages:".bold());
+        self.ui.heading("Available Languages:");
         let mut languages: Vec<&String> = config.languages.keys().collect();
         languages.sort();
 
@@ -325,16 +327,16 @@ impl TemplateManager
 
             if annotations.is_empty() == true
             {
-                println!("  • {}", lang_name);
+                self.ui.line(&format!("  • {}", lang_name));
             }
             else
             {
-                println!("  • {} ({})", lang_name, annotations.join(", ").dimmed());
+                self.ui.line(&format!("  • {} ({})", lang_name, annotations.join(", ").dimmed()));
             }
 
             for skill in &resolved_skills
             {
-                println!("    {} {} {}", "•".blue(), skill.derive_name(), skill_source_label(skill, &catalogs).dimmed());
+                self.ui.line(&format!("    {} {} {}", "•".blue(), skill.derive_name(), skill_source_label(skill, &catalogs).dimmed()));
             }
         }
 
@@ -344,18 +346,18 @@ impl TemplateManager
 
         if config.skills.is_empty() == false
         {
-            println!();
-            println!("{}", "Available Skills:".bold());
+            self.ui.blank();
+            self.ui.heading("Available Skills:");
             for skill in &config.skills
             {
                 template_skill_names.insert(skill.derive_name().to_string());
-                println!("  • {} {}", skill.derive_name(), skill_source_label(skill, &catalogs).dimmed());
+                self.ui.line(&format!("  • {} {}", skill.derive_name(), skill_source_label(skill, &catalogs).dimmed()));
             }
         }
 
         // Show installed skills not in the current template config.
         {
-            let file_tracker = FileTracker::new(&self.workspace)?;
+            let file_tracker = FileTracker::open(&self.workspace, &self.ui)?;
             let skill_entries = file_tracker.get_entries_by_category("skill");
 
             let external_names: BTreeSet<String> = skill_entries
@@ -368,37 +370,37 @@ impl TemplateManager
             {
                 if template_skill_names.is_empty() == true
                 {
-                    println!();
-                    println!("{}", "Installed Skills:".bold());
+                    self.ui.blank();
+                    self.ui.heading("Installed Skills:");
                 }
                 for name in &external_names
                 {
-                    println!("  • {} {}", name, "(installed)".dimmed());
+                    self.ui.line(&format!("  • {} {}", name, "(installed)".dimmed()));
                 }
             }
         }
 
         if catalogs.systems.overrides.is_empty() == false
         {
-            println!();
-            println!("{}", "Overrides:".bold());
+            self.ui.blank();
+            self.ui.heading("Overrides:");
             for item in &catalogs.systems.overrides
             {
-                println!("  {} {} from {} {}", "→".blue(), item.item, item.winner.green(), format!("(replaces {})", item.shadowed).dimmed());
+                self.ui.item(Mark::Info, &format!("{} from {} {}", item.item, item.winner.green(), format!("(replaces {})", item.shadowed).dimmed()));
             }
         }
 
-        println!();
-        println!("{} Use 'slopctl init --lang <lang> --agent <agent>' to install", "→".blue());
+        self.ui.blank();
+        self.ui.info("Use 'slopctl init --lang <lang> --agent <agent>' to install");
 
         Ok(())
     }
 }
 
 /// Prints the template systems (baseline and layers) that make up the effective catalog
-fn print_template_systems(catalogs: &EffectiveCatalogs)
+fn print_template_systems(ui: &Ui, catalogs: &EffectiveCatalogs)
 {
-    println!("{}", "Template Systems:".bold());
+    ui.heading("Template Systems:");
     for system in &catalogs.systems.systems
     {
         let role = match system.scope
@@ -410,9 +412,9 @@ fn print_template_systems(catalogs: &EffectiveCatalogs)
             let commit = manifest.commit.as_deref().map(|commit| format!(" @ {}", &commit[..commit.len().min(12)])).unwrap_or_default();
             format!("{}{}", manifest.uri, commit)
         });
-        println!("  • {} {} {}", system.id.green(), format!("[{}]", role).dimmed(), source.unwrap_or_default().dimmed());
+        ui.line(&format!("  • {} {} {}", system.id.green(), format!("[{}]", role).dimmed(), source.unwrap_or_default().dimmed()));
     }
-    println!();
+    ui.blank();
 }
 
 /// Display label for a skill's source: its template system (when layers exist) or GitHub/local

@@ -1,11 +1,6 @@
 //! Command-line entry point: parses arguments, runs a command, and reports the outcome
 
-use std::{
-    ffi::OsString,
-    fs,
-    io::{self, Write},
-    process::ExitCode
-};
+use std::{ffi::OsString, fs, io, process::ExitCode};
 
 use clap::Parser;
 use clap_complete::generate;
@@ -16,6 +11,7 @@ use crate::{
     agent_defaults::AGENT_DEFAULTS_FILE,
     cli::{Cli, Commands},
     model_defaults::MODEL_DEFAULTS_FILE,
+    ui::Ui,
     utils::{LinePrompt, Prompt}
 };
 
@@ -105,8 +101,8 @@ fn download_with_fallback(manager: &TemplateManager, source: &TemplateSource) ->
         {
             if let Some(fallback_url) = &source.fallback
             {
-                println!("{} Primary source failed: {}", "!".yellow(), e);
-                println!("{} Trying fallback source: {}", "→".blue(), fallback_url.yellow());
+                manager.ui.warn(&format!("Primary source failed: {}", e));
+                manager.ui.info(&format!("Trying fallback source: {}", fallback_url.yellow()));
                 manager.download_or_copy_templates(fallback_url)
             }
             else
@@ -190,8 +186,8 @@ fn install_defaults_with_fallback(manager: &TemplateManager, defaults: &Defaults
     {
         | Some(fallback_url) =>
         {
-            println!("{} Primary {} source failed: {}", "!".yellow(), defaults.label, e);
-            println!("{} Trying fallback source: {}", "→".blue(), fallback_url.yellow());
+            manager.ui.warn(&format!("Primary {} source failed: {}", defaults.label, e));
+            manager.ui.info(&format!("Trying fallback source: {}", fallback_url.yellow()));
             (defaults.install)(manager, fallback_url)
         }
         | None => Err(e)
@@ -220,7 +216,7 @@ fn bootstrap_defaults_if_missing(manager: &TemplateManager, defaults: &DefaultsC
 
     if dry_run == true
     {
-        println!("{} Missing {}; would bootstrap from {}", "→".blue(), defaults.file.yellow(), candidates.join(", ").yellow());
+        manager.ui.info(&format!("Missing {}; would bootstrap from {}", defaults.file.yellow(), candidates.join(", ").yellow()));
         return Ok(());
     }
 
@@ -229,7 +225,7 @@ fn bootstrap_defaults_if_missing(manager: &TemplateManager, defaults: &DefaultsC
         match (defaults.install)(manager, &source)
         {
             | Ok(()) => return Ok(()),
-            | Err(e) => println!("{} Could not bootstrap {} from {}: {}", "!".yellow(), defaults.file.yellow(), source.yellow(), e)
+            | Err(e) => manager.ui.warn(&format!("Could not bootstrap {} from {}: {}", defaults.file.yellow(), source.yellow(), e))
         }
     }
 
@@ -241,20 +237,20 @@ fn bootstrap_defaults_if_missing(manager: &TemplateManager, defaults: &DefaultsC
 /// # Errors
 ///
 /// Returns an already reported error when no action is given or `--from` lacks `--update`/`--verify`
-fn require_catalog_action(command: &str, update: bool, list: bool, verify: bool, from: Option<&String>) -> Result<()>
+fn require_catalog_action(ui: &Ui, command: &str, update: bool, list: bool, verify: bool, from: Option<&String>) -> Result<()>
 {
     if update == false && list == false && verify == false
     {
-        eprintln!("{} Must specify --update, --list, or --verify", "✗".red());
-        eprintln!("{} Examples: slopctl {} --update", "→".blue(), command);
-        eprintln!("{}          slopctl {} --list", "→".blue(), command);
-        eprintln!("{}          slopctl {} --verify", "→".blue(), command);
-        eprintln!("{}          slopctl {} --update --list", "→".blue(), command);
+        ui.error("Must specify --update, --list, or --verify");
+        ui.hint(&format!("Examples: slopctl {} --update", command));
+        ui.hint(&format!("         slopctl {} --list", command));
+        ui.hint(&format!("         slopctl {} --verify", command));
+        ui.hint(&format!("         slopctl {} --update --list", command));
         return Err(Reported.into());
     }
     if from.is_some() == true && update == false && verify == false
     {
-        eprintln!("{} --from requires --update or --verify", "✗".red());
+        ui.error("--from requires --update or --verify");
         return Err(Reported.into());
     }
     Ok(())
@@ -269,28 +265,28 @@ fn run_defaults_command(
     manager: &TemplateManager, defaults: &DefaultsCommand, update: bool, list: bool, verify: bool, from: Option<String>, dry_run: bool
 ) -> Result<()>
 {
-    require_catalog_action(defaults.command, update, list, verify, from.as_ref())?;
+    require_catalog_action(&manager.ui, defaults.command, update, list, verify, from.as_ref())?;
     let source = resolve_defaults_source(manager, defaults, from);
 
     if update == true
     {
         if source.is_configured == true
         {
-            println!("{} Using configured {} source", "→".blue(), defaults.label);
+            manager.ui.info(&format!("Using configured {} source", defaults.label));
         }
         if dry_run == true
         {
-            println!("{} Dry run: would update {} from {}", "→".blue(), defaults.label, source.uri.yellow());
+            manager.ui.info(&format!("Dry run: would update {} from {}", defaults.label, source.uri.yellow()));
             if let Some(fallback_url) = &source.fallback
             {
-                println!("{} Fallback source configured: {}", "→".blue(), fallback_url.yellow());
+                manager.ui.info(&format!("Fallback source configured: {}", fallback_url.yellow()));
             }
-            println!("{} {} would be downloaded to: {}", "→".blue(), defaults.file, manager.config_dir.join(defaults.file).display().to_string().yellow());
-            println!("\n{} Dry run complete. No files were modified.", "✓".green());
+            manager.ui.info(&format!("{} would be downloaded to: {}", defaults.file, manager.config_dir.join(defaults.file).display().to_string().yellow()));
+            manager.ui.dry_run_complete();
         }
         else
         {
-            println!("{} Updating {} from {}", "→".blue(), defaults.label, source.uri.yellow());
+            manager.ui.info(&format!("Updating {} from {}", defaults.label, source.uri.yellow()));
             install_defaults_with_fallback(manager, defaults, &source)?;
         }
     }
@@ -383,17 +379,17 @@ fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String
         entries.sort();
         if entries.is_empty() == true
         {
-            println!("{} No {} values set", "→".blue(), listing.to_lowercase());
-            println!("{} Use 'slopctl config --set <key> <value>' to set a workspace value", "→".blue());
-            println!("{} Use 'slopctl config --global --set <key> <value>' to set a global value", "→".blue());
-            println!("{} Valid keys: {}", "→".blue(), Config::valid_keys().join(", ").yellow());
+            manager.ui.info(&format!("No {} values set", listing.to_lowercase()));
+            manager.ui.info("Use 'slopctl config --set <key> <value>' to set a workspace value");
+            manager.ui.info("Use 'slopctl config --global --set <key> <value>' to set a global value");
+            manager.ui.info(&format!("Valid keys: {}", Config::valid_keys().join(", ").yellow()));
         }
         else
         {
-            println!("{}", format!("{}:", listing).bold());
+            manager.ui.heading(&format!("{}:", listing));
             for (k, v) in &entries
             {
-                println!("  {} = {}", k.green(), v);
+                manager.ui.line(&format!("  {} = {}", k.green(), v));
             }
         }
         return Ok(());
@@ -402,7 +398,7 @@ fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String
     if set.len() == 2
     {
         load().and_then(|mut config| config.set(&set[0], &set[1]).and_then(|()| save(&config)))?;
-        println!("{} Set {} = {} {}", "✓".green(), set[0].yellow(), set[1].green(), format!("[{}]", scope).dimmed());
+        manager.ui.ok(&format!("Set {} = {} {}", set[0].yellow(), set[1].green(), format!("[{}]", scope).dimmed()));
         return Ok(());
     }
 
@@ -412,15 +408,15 @@ fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String
         if config.get(&delete_key).is_some() == true
         {
             config.unset(&delete_key).and_then(|()| save(&config))?;
-            println!("{} Deleted {} {}", "✓".green(), delete_key.yellow(), format!("[{}]", scope).dimmed());
+            manager.ui.ok(&format!("Deleted {} {}", delete_key.yellow(), format!("[{}]", scope).dimmed()));
         }
         else if EffectiveConfig::load(global_dir, cwd)?.get(&delete_key).is_some() == true
         {
-            println!("{} Key '{}' is not set in {} config; it exists in {} config — {}", "→".blue(), delete_key.yellow(), scope, other_scope, other_hint);
+            manager.ui.info(&format!("Key '{}' is not set in {} config; it exists in {} config — {}", delete_key.yellow(), scope, other_scope, other_hint));
         }
         else
         {
-            println!("{} Key '{}' is not set in {} config", "→".blue(), delete_key.yellow(), scope);
+            manager.ui.info(&format!("Key '{}' is not set in {} config", delete_key.yellow(), scope));
         }
         return Ok(());
     }
@@ -435,34 +431,34 @@ fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String
         };
         match value
         {
-            | Some(v) => println!("{}", v),
-            | None => println!("{} Key '{}' is not set", "→".blue(), k.yellow())
+            | Some(v) => manager.ui.line(&v),
+            | None => manager.ui.info(&format!("Key '{}' is not set", k.yellow()))
         }
         return Ok(());
     }
 
     // No flags or args: show help
-    println!("{}", "slopctl config".bold());
-    println!();
-    println!("Usage:");
-    println!("  slopctl config --set <key> <value>    Set a workspace configuration value");
-    println!("  slopctl config --global --set <k> <v> Set a global configuration value");
-    println!("  slopctl config <key>                  Get effective value (workspace > global)");
-    println!("  slopctl config --list                 List effective configuration");
-    println!("  slopctl config --global --list        List global configuration only");
-    println!("  slopctl config --delete <key>         Delete from workspace configuration");
-    println!("  slopctl config --global --delete <k>  Delete from global configuration");
-    println!();
-    println!("Workspace config: {}", Config::get_workspace_path(cwd).display().to_string().yellow());
+    manager.ui.heading("slopctl config");
+    manager.ui.blank();
+    manager.ui.line("Usage:");
+    manager.ui.line("  slopctl config --set <key> <value>    Set a workspace configuration value");
+    manager.ui.line("  slopctl config --global --set <k> <v> Set a global configuration value");
+    manager.ui.line("  slopctl config <key>                  Get effective value (workspace > global)");
+    manager.ui.line("  slopctl config --list                 List effective configuration");
+    manager.ui.line("  slopctl config --global --list        List global configuration only");
+    manager.ui.line("  slopctl config --delete <key>         Delete from workspace configuration");
+    manager.ui.line("  slopctl config --global --delete <k>  Delete from global configuration");
+    manager.ui.blank();
+    manager.ui.line(&format!("Workspace config: {}", Config::get_workspace_path(cwd).display().to_string().yellow()));
     if let Some(dir) = global_dir
     {
-        println!("Global config:    {}", Config::global_path_in(dir).display().to_string().yellow());
+        manager.ui.line(&format!("Global config:    {}", Config::global_path_in(dir).display().to_string().yellow()));
     }
-    println!();
-    println!("Valid keys:");
+    manager.ui.blank();
+    manager.ui.line("Valid keys:");
     for key in Config::valid_keys()
     {
-        println!("  • {}", key.yellow());
+        manager.ui.line(&format!("  • {}", key.yellow()));
     }
     Ok(())
 }
@@ -500,13 +496,13 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone
 {
-    run_with_manager(args.into_iter().map(Into::into).collect(), &TemplateManager::new)
+    run_with_manager(args.into_iter().map(Into::into).collect(), &TemplateManager::new, Ui::stdio())
 }
 
-/// Like `run_from_args`, with the template manager created by `make_manager`
+/// Like `run_from_args`, with the template manager created by `make_manager` on the sink `ui`
 ///
 /// Not generic, so the command flow compiles once whatever the argument and factory types are.
-fn run_with_manager(args: Vec<OsString>, make_manager: &dyn Fn() -> Result<TemplateManager>) -> ExitCode
+fn run_with_manager(args: Vec<OsString>, make_manager: &dyn Fn(Ui) -> Result<TemplateManager>, ui: Ui) -> ExitCode
 {
     let cli = match Cli::try_parse_from(args)
     {
@@ -517,14 +513,14 @@ fn run_with_manager(args: Vec<OsString>, make_manager: &dyn Fn() -> Result<Templ
             return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(1));
         }
     };
-    let result = make_manager()
+    let result = make_manager(ui.clone())
         .map_err(|e| anyhow::anyhow!("Failed to initialize template manager: {}", e))
-        .and_then(|manager| run(cli, &manager, &mut LinePrompt::new(Box::new(io::BufReader::new(io::stdin())), Box::new(io::stdout())), &mut io::stdout()));
-    report(result)
+        .and_then(|manager| run(cli, &manager, &mut LinePrompt::new(Box::new(io::BufReader::new(io::stdin())), Box::new(io::stdout()))));
+    report(result, &ui)
 }
 
-/// Prints a failed command's error unless it was already reported, and maps the outcome to an exit code
-fn report(result: Result<()>) -> ExitCode
+/// Prints a failed command's error to `ui` unless it was already reported, and maps the outcome to an exit code
+fn report(result: Result<()>, ui: &Ui) -> ExitCode
 {
     match result
     {
@@ -533,7 +529,7 @@ fn report(result: Result<()>) -> ExitCode
         {
             if e.is::<Reported>() == false
             {
-                eprintln!("{} {}", "✗".red(), e.to_string().red());
+                ui.error(&e.to_string().red().to_string());
             }
             ExitCode::FAILURE
         }
@@ -547,12 +543,11 @@ fn report(result: Result<()>) -> ExitCode
 /// * `cli` - Parsed command line
 /// * `manager` - Template manager for the global template cache
 /// * `prompt` - Asks for confirmations (the terminal in production)
-/// * `completions_out` - Destination for `completions` output
 ///
 /// # Errors
 ///
 /// Returns an error if the command fails; usage errors are printed here and returned as already reported
-pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, completions_out: &mut dyn Write) -> Result<()>
+pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Result<()>
 {
     match cli.command
     {
@@ -560,10 +555,10 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
         {
             if lang.is_none() == true && agent.is_none() == true
             {
-                eprintln!("{} Must specify at least one of --lang or --agent", "✗".red());
-                eprintln!("{} Examples: slopctl init --lang <language>", "→".blue());
-                eprintln!("{}          slopctl init --agent <agent>", "→".blue());
-                eprintln!("{}          slopctl init --lang <language> --agent <agent>", "→".blue());
+                manager.ui.error("Must specify at least one of --lang or --agent");
+                manager.ui.hint("Examples: slopctl init --lang <language>");
+                manager.ui.hint("         slopctl init --agent <agent>");
+                manager.ui.hint("         slopctl init --lang <language> --agent <agent>");
                 return Err(Reported.into());
             }
 
@@ -584,7 +579,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                 {
                     if dry_run == true
                     {
-                        println!("{} Global templates not found (would download in non-dry-run mode)", "→".yellow());
+                        manager.ui.line(&format!("{} Global templates not found (would download in non-dry-run mode)", "→".yellow()));
                         return Ok(());
                     }
 
@@ -592,9 +587,9 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
 
                     if source.is_configured == true
                     {
-                        println!("{} Using configured source", "→".blue());
+                        manager.ui.info("Using configured source");
                     }
-                    println!("{} Global templates not found, downloading from {}", "→".blue(), source.display().yellow());
+                    manager.ui.info(&format!("Global templates not found, downloading from {}", source.display().yellow()));
 
                     download_with_fallback(manager, &source).map_err(|e| anyhow::anyhow!("Failed to download global templates: {}", e))?;
                     for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
@@ -612,38 +607,38 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
                     "Installing"
                 };
                 let targets: Vec<String> = lang.iter().chain(agent.iter()).map(|target| target.green().to_string()).collect();
-                println!("{} {} {}", "→".blue(), prefix, targets.join(" with "));
+                manager.ui.info(&format!("{} {}", prefix, targets.join(" with ")));
 
                 manager.fetch_layers(true, dry_run).and_then(|()| manager.update(&options))
             }
         }
         | Commands::Templates { update, list, verify, from, dry_run } =>
         {
-            require_catalog_action("templates", update, list, verify, from.as_ref())?;
+            require_catalog_action(&manager.ui, "templates", update, list, verify, from.as_ref())?;
             let source = resolve_source(manager, from);
 
             if update == true
             {
                 if source.is_configured == true
                 {
-                    println!("{} Using configured source", "→".blue());
+                    manager.ui.info("Using configured source");
                 }
                 if dry_run == true
                 {
-                    println!("{} Dry run: would update global templates from {}", "→".blue(), source.display().yellow());
+                    manager.ui.info(&format!("Dry run: would update global templates from {}", source.display().yellow()));
                     if let Some(fallback_url) = &source.fallback
                     {
-                        println!("{} Fallback source configured: {}", "→".blue(), fallback_url.yellow());
+                        manager.ui.info(&format!("Fallback source configured: {}", fallback_url.yellow()));
                     }
-                    println!("{} Templates would be downloaded to: {}", "→".blue(), manager.config_dir.display().to_string().yellow());
+                    manager.ui.info(&format!("Templates would be downloaded to: {}", manager.config_dir.display().to_string().yellow()));
                     bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, true)
                         .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, true))
                         .and_then(|()| manager.fetch_layers(false, true))?;
-                    println!("\n{} Dry run complete. No files were modified.", "✓".green());
+                    manager.ui.dry_run_complete();
                 }
                 else
                 {
-                    println!("{} Updating global templates from {}", "→".blue(), source.display().yellow());
+                    manager.ui.info(&format!("Updating global templates from {}", source.display().yellow()));
                     download_with_fallback(manager, &source)
                         .and_then(|()| bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, false))
                         .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, false))
@@ -678,11 +673,11 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
 
             if dry_run == true
             {
-                println!("{} Dry run: previewing merge candidates", "→".blue());
+                manager.ui.info("Dry run: previewing merge candidates");
             }
             else
             {
-                println!("{} AI-assisted merge of customized files", "→".blue());
+                manager.ui.info("AI-assisted merge of customized files");
             }
             manager.merge(&merge_options, dry_run, preview, verbose)
         }
@@ -701,7 +696,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt, complet
         | Commands::Completions { shell } =>
         {
             let shell: clap_complete::Shell = shell.into();
-            generate(shell, &mut Cli::command(), "slopctl", completions_out);
+            generate(shell, &mut Cli::command(), "slopctl", &mut *manager.ui.stdout());
             Ok(())
         }
         | Commands::Doctor { fix, dry_run, verbose, smart } => manager.doctor(fix, dry_run, verbose, smart),
