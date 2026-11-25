@@ -11,12 +11,11 @@ use owo_colors::OwoColorize;
 
 use super::TemplateManager;
 use crate::{
-    EffectiveConfig, Result,
-    agent_overlay::load_effective_catalogs,
+    Result,
     file_tracker::{FileStatus, FileTracker, Provenance},
     llm::{ChatMessage, ChatResponse, LlmClient, Provider},
     model_defaults::{self, ModelCatalog},
-    template_engine::{self, AGENTS_MD, CHANGELOG_MARKER, ResolvedContent, TemplateEngine, UpdateOptions},
+    template_engine::{AGENTS_MD, ResolvedContent, TemplateEngine, UpdateOptions, join_at_changelog, split_at_changelog},
     ui::{Mark, Ui},
     utils::{display_path, plural}
 };
@@ -60,6 +59,18 @@ enum FileClass
         is_main:          bool,
         /// SHA-256 of the full template content, recorded so a later update can tell the merge is current
         template_sha:     String
+    }
+}
+
+impl FileClass
+{
+    /// The workspace-relative path shown for this file
+    fn display(&self) -> &str
+    {
+        match self
+        {
+            | Self::New { display, .. } | Self::Unchanged { display } | Self::Diverged { display, .. } => display
+        }
     }
 }
 
@@ -116,11 +127,10 @@ impl TemplateManager
         };
 
         let workspace = &self.workspace;
-        let _ = self.try_migrate_tracker(workspace, dry_run == false);
 
         // Without --agent, union the resolved content across all detected agents so
         // every agent's instruction and prompt files participate in the merge.
-        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
+        let catalogs = self.catalogs()?;
         let mut content_map = HashMap::new();
         for agent_opt in super::partial_update::effective_agent_scope(options.agent, &catalogs, workspace)?
         {
@@ -130,7 +140,7 @@ impl TemplateManager
                 content_map.entry(target).or_insert(resolved);
             }
         }
-        let mut file_tracker = FileTracker::open(workspace, &self.ui, self.now)?;
+        let mut file_tracker = self.open_tracker(dry_run == false)?;
         let classified = settle_current_merges(classify_files(&content_map, workspace)?, &file_tracker);
         let skills = collect_skills(&content_map);
 
@@ -168,7 +178,7 @@ impl TemplateManager
             None
         };
 
-        let template_version = template_engine::load_template_config(&self.config_dir).map(|c| c.version).unwrap_or(0);
+        let template_version = crate::bom::TemplateConfig::load(&self.config_dir).map(|c| c.version).unwrap_or(0);
 
         let mut total_input: u64 = 0;
         let mut total_output: u64 = 0;
@@ -211,13 +221,13 @@ impl TemplateManager
                     let llm = client.as_ref().expect("LlmClient required for diverged files");
                     let output_path = if preview == true
                     {
-                        sidecar_path(target)
+                        with_suffix(target, ".merged")
                     }
                     else
                     {
                         target.clone()
                     };
-                    let partial = partial_path(target);
+                    let partial = with_suffix(target, ".partial");
 
                     // Leftovers of an earlier run are never overwritten.
                     let leftover = if preview == true && output_path.exists() == true
@@ -291,7 +301,7 @@ impl TemplateManager
                     // `None` is a response cut off at the token limit; its partial file stays for inspection.
                     let written = response.and_then(|response| {
                         let truncated = accumulate_usage(&response, &mut total_input, &mut total_output, &mut truncated_count);
-                        let content = reassemble(&response.content, user_changelog);
+                        let content = join_at_changelog(&response.content, user_changelog.as_deref());
                         if truncated == true
                         {
                             Ok(None)
@@ -387,7 +397,7 @@ impl TemplateManager
     /// Model: config `merge.model` > None (provider default used later).
     pub(super) fn resolve_provider_and_model(&self, catalog: &ModelCatalog) -> Result<(String, Option<String>)>
     {
-        let config = EffectiveConfig::load(self.global_dir.as_deref(), &self.workspace).ok();
+        let config = self.effective_config();
         let provider = config
             .as_ref()
             .and_then(|c| c.get("merge.provider"))
@@ -402,17 +412,6 @@ impl TemplateManager
 
         Ok((provider, model))
     }
-}
-
-/// Splits content at the changelog marker, returning (template_half, changelog_half).
-/// If the marker is absent, returns None.
-fn split_at_changelog(content: &str) -> Option<(&str, &str)>
-{
-    content.find(CHANGELOG_MARKER).map(|pos| {
-        let template_half = &content[..pos];
-        let changelog_half = &content[pos + CHANGELOG_MARKER.len()..];
-        (template_half, changelog_half)
-    })
 }
 
 /// Classifies every entry in the content map as New, Unchanged, or Diverged.
@@ -462,17 +461,7 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
         });
     }
 
-    classified.sort_by(|a, b| {
-        let display_a = match a
-        {
-            | FileClass::New { display, .. } | FileClass::Unchanged { display } | FileClass::Diverged { display, .. } => display
-        };
-        let display_b = match b
-        {
-            | FileClass::New { display, .. } | FileClass::Unchanged { display } | FileClass::Diverged { display, .. } => display
-        };
-        display_a.cmp(display_b)
-    });
+    classified.sort_by(|a, b| a.display().cmp(b.display()));
 
     Ok(classified)
 }
@@ -490,8 +479,7 @@ fn settle_current_merges(classified: Vec<FileClass>, tracker: &FileTracker) -> V
         let is_current_merge = match &class
         {
             | FileClass::Diverged { target, template_sha, .. } =>
-                tracker.check_modification(target).is_ok_and(|status| status == FileStatus::Merged) == true &&
-                    tracker.get_metadata(target).is_some_and(|metadata| metadata.template_sha() == template_sha) == true,
+                tracker.check_modification(target).is_ok_and(|status| status == FileStatus::Merged) == true && tracker.is_current(target, template_sha) == true,
             | FileClass::New { .. } | FileClass::Unchanged { .. } => false
         };
         match class
@@ -586,31 +574,12 @@ fn collect_skills(content_map: &HashMap<PathBuf, ResolvedContent>) -> Vec<(Strin
     skills
 }
 
-/// Reassembles a merged template half with the user's original changelog.
-/// If `user_changelog` is None (no marker was present), returns the merged content as-is.
-fn reassemble(merged_template_half: &str, user_changelog: &Option<String>) -> String
+/// Returns `path` with `suffix` appended to its file name, e.g. the `.merged` sidecar or `.partial` recovery file
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf
 {
-    match user_changelog
-    {
-        | Some(changelog) => format!("{}{}{}", merged_template_half, CHANGELOG_MARKER, changelog),
-        | None => merged_template_half.to_string()
-    }
-}
-
-/// Returns the `.merged` sidecar path for a given file
-fn sidecar_path(path: &Path) -> PathBuf
-{
-    let mut sidecar = path.as_os_str().to_owned();
-    sidecar.push(".merged");
-    PathBuf::from(sidecar)
-}
-
-/// Returns the `.partial` recovery path for a given file
-fn partial_path(path: &Path) -> PathBuf
-{
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".partial");
-    PathBuf::from(partial)
+    let mut extended = path.as_os_str().to_owned();
+    extended.push(suffix);
+    PathBuf::from(extended)
 }
 
 /// Accumulates token counts and detects truncation from a chat response; returns true when it was truncated

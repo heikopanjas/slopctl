@@ -14,10 +14,11 @@ use std::{
 };
 
 use flate2::read::GzDecoder;
+use owo_colors::OwoColorize;
 use reqwest::header::{ACCEPT, USER_AGENT};
 use tar::Archive;
 
-use crate::{Result, utils::copy_dir_all};
+use crate::{Result, ui::Ui, utils::copy_dir_all};
 
 const MAX_HTTP_RETRIES: u32 = 5;
 const RAW_DOWNLOAD_MIN_GAP: Duration = Duration::from_millis(150);
@@ -84,12 +85,18 @@ impl GitHub
     {
         if url.path.is_empty() == true
         {
-            format!("{}/{}/{}/{}/{}", self.raw_base, url.owner, url.repo, url.branch, file_path)
+            format!("{}/{}", self.raw_repo_url(url), file_path)
         }
         else
         {
-            format!("{}/{}/{}/{}/{}/{}", self.raw_base, url.owner, url.repo, url.branch, url.path, file_path)
+            format!("{}/{}/{}", self.raw_repo_url(url), url.path, file_path)
         }
+    }
+
+    /// Raw content URL of a repository ref, without a path
+    fn raw_repo_url(&self, url: &GitHubUrl) -> String
+    {
+        format!("{}/{}/{}/{}", self.raw_base, url.owner, url.repo, url.branch)
     }
 
     /// Builds the tarball API URL for a repository ref
@@ -200,8 +207,7 @@ impl GitHub
     /// Returns an error if the download fails
     pub fn download_github_file(&self, url: &GitHubUrl, dest_path: &Path) -> Result<()>
     {
-        let raw_url = format!("{}/{}/{}/{}/{}", self.raw_base, url.owner, url.repo, url.branch, url.path);
-        self.download_file(&raw_url, dest_path)
+        self.download_file(&format!("{}/{}", self.raw_repo_url(url), url.path), dest_path)
     }
 }
 
@@ -320,6 +326,28 @@ pub fn repo_relative_template_path(parsed: &GitHubUrl, source: &str) -> PathBuf
     {
         Path::new(&parsed.path).join(source)
     }
+}
+
+/// Discovers the skills a GitHub URL points at inside its extracted repository
+///
+/// The URL's path selects a subdirectory of `repo_root`. Warns on `ui`, naming `source`, when no
+/// directory there holds a `SKILL.md`.
+pub fn discover_skills_at(repo_root: &Path, url: &GitHubUrl, source: &str, ui: &Ui) -> Vec<(String, PathBuf)>
+{
+    let search_root = if url.path.is_empty() == true
+    {
+        repo_root.to_path_buf()
+    }
+    else
+    {
+        repo_root.join(&url.path)
+    };
+    let discovered = discover_skills_in_dir(&search_root);
+    if discovered.is_empty() == true
+    {
+        ui.warn(&format!("No skills found (no SKILL.md) at {}", source.yellow()));
+    }
+    discovered
 }
 
 /// Discovers skills by scanning a local directory tree for `SKILL.md` files

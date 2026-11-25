@@ -24,8 +24,10 @@ const DEFAULT_AGENTS_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-
 /// Default model defaults source URL
 const DEFAULT_MODELS_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/defaults";
 
-/// Baseline template source resolved from the CLI, config, or default
-struct TemplateSource
+/// A catalog source resolved from the CLI, config, or default, with its configured fallback
+///
+/// `git_ref` and `path` only apply to the template baseline; defaults catalogs leave them unset.
+struct SourceChoice
 {
     uri:           String,
     git_ref:       Option<String>,
@@ -34,7 +36,7 @@ struct TemplateSource
     fallback:      Option<String>
 }
 
-impl TemplateSource
+impl SourceChoice
 {
     fn catalog(&self) -> CatalogSource<'_>
     {
@@ -63,19 +65,19 @@ impl TemplateSource
 ///
 /// Priority: CLI `from` argument > effective config `templates.uri` (with `templates.ref` and
 /// `templates.path` from the same scope) > default URL. The fallback is `templates.fallbackUri`.
-fn resolve_source(manager: &TemplateManager, from: Option<String>) -> TemplateSource
+fn resolve_source(manager: &TemplateManager, from: Option<String>) -> SourceChoice
 {
-    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
+    let effective = manager.effective_config();
     let fallback = effective.as_ref().and_then(|c| c.get("templates.fallbackUri"));
 
     if let Some(uri) = from
     {
-        return TemplateSource { uri, git_ref: None, path: None, is_configured: false, fallback };
+        return SourceChoice { uri, git_ref: None, path: None, is_configured: false, fallback };
     }
     match effective.as_ref().and_then(EffectiveConfig::baseline_source)
     {
-        | Some(baseline) => TemplateSource { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path, is_configured: true, fallback },
-        | None => TemplateSource { uri: DEFAULT_SOURCE_URL.to_string(), git_ref: None, path: None, is_configured: false, fallback }
+        | Some(baseline) => SourceChoice { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path, is_configured: true, fallback },
+        | None => SourceChoice { uri: DEFAULT_SOURCE_URL.to_string(), git_ref: None, path: None, is_configured: false, fallback }
     }
 }
 
@@ -92,25 +94,30 @@ fn resolve_source(manager: &TemplateManager, from: Option<String>) -> TemplateSo
 /// # Errors
 ///
 /// Returns an error if both primary and fallback sources fail
-fn download_with_fallback(manager: &TemplateManager, source: &TemplateSource) -> Result<()>
+fn download_with_fallback(manager: &TemplateManager, source: &SourceChoice) -> Result<()>
 {
-    match manager.download_or_copy_templates_from(&source.catalog())
+    with_fallback(manager, source, "Primary source", manager.download_or_copy_templates_from(&source.catalog()), &|uri| manager.download_or_copy_templates(uri))
+}
+
+/// Returns the outcome of the primary install, or retries with the configured fallback when it failed
+///
+/// `what` names the primary source in the warning, e.g. `Primary agent defaults source`.
+///
+/// # Errors
+///
+/// Returns the primary error without a fallback, otherwise the fallback's error
+fn with_fallback(manager: &TemplateManager, source: &SourceChoice, what: &str, primary: Result<()>, fallback: &dyn Fn(&str) -> Result<()>) -> Result<()>
+{
+    primary.or_else(|e| match &source.fallback
     {
-        | Ok(()) => Ok(()),
-        | Err(e) =>
+        | Some(fallback_url) =>
         {
-            if let Some(fallback_url) = &source.fallback
-            {
-                manager.ui.warn(&format!("Primary source failed: {}", e));
-                manager.ui.info(&format!("Trying fallback source: {}", fallback_url.yellow()));
-                manager.download_or_copy_templates(fallback_url)
-            }
-            else
-            {
-                Err(e)
-            }
+            manager.ui.warn(&format!("{} failed: {}", what, e));
+            manager.ui.info(&format!("Trying fallback source: {}", fallback_url.yellow()));
+            fallback(fallback_url)
         }
-    }
+        | None => Err(e)
+    })
 }
 
 /// A defaults catalog with its own `--update`/`--verify`/`--list` command (`agents`, `models`)
@@ -151,28 +158,21 @@ const MODELS_COMMAND: DefaultsCommand = DefaultsCommand {
     list:        TemplateManager::list_models_catalog
 };
 
-/// A defaults catalog source resolved from the CLI, config, or default
-struct DefaultsSource
-{
-    uri:           String,
-    is_configured: bool,
-    fallback:      Option<String>
-}
-
 /// Resolves a defaults catalog source: CLI `from` > config `<command>.uri` > default URL
 ///
 /// The fallback is `<command>.fallbackUri`.
-fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand, from: Option<String>) -> DefaultsSource
+fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand, from: Option<String>) -> SourceChoice
 {
-    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
+    let effective = manager.effective_config();
     let configured = effective.as_ref().and_then(|c| c.get(&format!("{}.uri", defaults.command)));
     let fallback = effective.as_ref().and_then(|c| c.get(&format!("{}.fallbackUri", defaults.command)));
-    match (from, configured)
+    let (uri, is_configured) = match (from, configured)
     {
-        | (Some(uri), _) => DefaultsSource { uri, is_configured: false, fallback },
-        | (None, Some(uri)) => DefaultsSource { uri, is_configured: true, fallback },
-        | (None, None) => DefaultsSource { uri: defaults.default_uri.to_string(), is_configured: false, fallback }
-    }
+        | (Some(uri), _) => (uri, false),
+        | (None, Some(uri)) => (uri, true),
+        | (None, None) => (defaults.default_uri.to_string(), false)
+    };
+    SourceChoice { uri, git_ref: None, path: None, is_configured, fallback }
 }
 
 /// Installs a defaults catalog from its source, retrying with the fallback when the source fails
@@ -180,18 +180,10 @@ fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand
 /// # Errors
 ///
 /// Returns an error if both the primary and the fallback source fail
-fn install_defaults_with_fallback(manager: &TemplateManager, defaults: &DefaultsCommand, source: &DefaultsSource) -> Result<()>
+fn install_defaults_with_fallback(manager: &TemplateManager, defaults: &DefaultsCommand, source: &SourceChoice) -> Result<()>
 {
-    (defaults.install)(manager, &source.uri).or_else(|e| match &source.fallback
-    {
-        | Some(fallback_url) =>
-        {
-            manager.ui.warn(&format!("Primary {} source failed: {}", defaults.label, e));
-            manager.ui.info(&format!("Trying fallback source: {}", fallback_url.yellow()));
-            (defaults.install)(manager, fallback_url)
-        }
-        | None => Err(e)
-    })
+    let what = format!("Primary {} source", defaults.label);
+    with_fallback(manager, source, &what, (defaults.install)(manager, &source.uri), &|uri| (defaults.install)(manager, uri))
 }
 
 /// Installs a missing defaults catalog after a template download
@@ -205,7 +197,7 @@ fn bootstrap_defaults_if_missing(manager: &TemplateManager, defaults: &DefaultsC
 {
     require!((defaults.installed)(manager) == false, Ok(()));
 
-    let effective = EffectiveConfig::load(manager.global_dir.as_deref(), &manager.workspace).ok();
+    let effective = manager.effective_config();
     let mut candidates: Vec<String> = ["uri", "fallbackUri"]
         .into_iter()
         .filter_map(|key| effective.as_ref().and_then(|c| c.get(&format!("{}.{}", defaults.command, key))))
@@ -241,19 +233,33 @@ fn require_catalog_action(ui: &Ui, command: &str, update: bool, list: bool, veri
 {
     if update == false && list == false && verify == false
     {
-        ui.error("Must specify --update, --list, or --verify");
-        ui.hint(&format!("Examples: slopctl {} --update", command));
-        ui.hint(&format!("         slopctl {} --list", command));
-        ui.hint(&format!("         slopctl {} --verify", command));
-        ui.hint(&format!("         slopctl {} --update --list", command));
-        return Err(Reported.into());
+        let examples = ["--update", "--list", "--verify", "--update --list"].map(|flags| format!("slopctl {} {}", command, flags));
+        return Err(usage_error(ui, "Must specify --update, --list, or --verify", &examples));
     }
     if from.is_some() == true && update == false && verify == false
     {
-        ui.error("--from requires --update or --verify");
-        return Err(Reported.into());
+        return Err(usage_error(ui, "--from requires --update or --verify", &[]));
     }
     Ok(())
+}
+
+/// Prints a usage error and its example command lines to stderr, returning the already reported error
+fn usage_error(ui: &Ui, message: &str, examples: &[String]) -> anyhow::Error
+{
+    ui.error(message);
+    for (index, example) in examples.iter().enumerate()
+    {
+        let lead = if index == 0
+        {
+            "Examples:"
+        }
+        else
+        {
+            "        "
+        };
+        ui.hint(&format!("{} {}", lead, example));
+    }
+    Reported.into()
 }
 
 /// Runs `slopctl agents` or `slopctl models`: update, then verify, then list, as requested
@@ -327,12 +333,51 @@ fn resolve_mission_content(value: &str) -> Result<String>
     }
 }
 
+/// Resolves an optional `--mission` argument (see [`resolve_mission_content`])
+///
+/// # Errors
+///
+/// Returns an error if a mission file cannot be read
+fn mission_content(mission: Option<&str>) -> Result<Option<String>>
+{
+    mission.map(resolve_mission_content).transpose()
+}
+
+/// What `slopctl config` was asked to do, decided from its flags alone
+#[derive(Debug, PartialEq, Eq)]
+enum ConfigAction
+{
+    List,
+    Set(String, String),
+    Delete(String),
+    Get(String),
+    Help
+}
+
+impl ConfigAction
+{
+    /// Picks the action: `--list` wins over `--set`, `--set` over `--delete`, `--delete` over a key
+    ///
+    /// `set` holds the `--set <KEY> <VALUE>` pair; clap gives it exactly two values or none.
+    fn from_flags(key: Option<String>, set: Vec<String>, list: bool, delete: Option<String>) -> Self
+    {
+        match (list, <[String; 2]>::try_from(set), delete, key)
+        {
+            | (true, ..) => Self::List,
+            | (false, Ok([key, value]), ..) => Self::Set(key, value),
+            | (false, Err(_), Some(key), _) => Self::Delete(key),
+            | (false, Err(_), None, Some(key)) => Self::Get(key),
+            | (false, Err(_), None, None) => Self::Help
+        }
+    }
+}
+
 /// Handle config command operations
 ///
 /// Without `--global`, writes target the workspace config (`.slopctl/config.yml`)
 /// and reads show the merged effective view (workspace wins over global).
 /// With `--global`, all operations target the global config only.
-fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String>, list: bool, delete: Option<String>, global: bool) -> Result<()>
+fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) -> Result<()>
 {
     let cwd = &manager.workspace;
     let global_dir = manager.global_dir.as_deref();
@@ -364,80 +409,83 @@ fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String
         | None => config.save_workspace(cwd)
     };
 
-    if list == true
+    match action
     {
-        // Without --global the merged view is listed, each value with the scope it comes from.
-        let mut entries: Vec<(String, String)> = match scope_dir
+        | ConfigAction::List =>
         {
-            | Some(dir) => Config::load_global(dir)?.list().into_iter().map(|(k, v)| (k, v.yellow().to_string())).collect(),
-            | None => EffectiveConfig::load(global_dir, cwd)?
-                .list_with_origin()
-                .into_iter()
-                .map(|(k, (v, origin))| (k, format!("{} {}", v.yellow(), format!("[{}]", origin).dimmed())))
-                .collect()
-        };
-        entries.sort();
-        if entries.is_empty() == true
-        {
-            manager.ui.info(&format!("No {} values set", listing.to_lowercase()));
-            manager.ui.info("Use 'slopctl config --set <key> <value>' to set a workspace value");
-            manager.ui.info("Use 'slopctl config --global --set <key> <value>' to set a global value");
-            manager.ui.info(&format!("Valid keys: {}", Config::valid_keys().join(", ").yellow()));
-        }
-        else
-        {
-            manager.ui.heading(&format!("{}:", listing));
-            for (k, v) in &entries
+            // Without --global the merged view is listed, each value with the scope it comes from.
+            let mut entries: Vec<(String, String)> = match scope_dir
             {
-                manager.ui.line(&format!("  {} = {}", k.green(), v));
+                | Some(dir) => Config::load_global(dir)?.list().into_iter().map(|(k, v)| (k, v.yellow().to_string())).collect(),
+                | None => EffectiveConfig::load(global_dir, cwd)?
+                    .list_with_origin()
+                    .into_iter()
+                    .map(|(k, (v, origin))| (k, format!("{} {}", v.yellow(), format!("[{}]", origin).dimmed())))
+                    .collect()
+            };
+            entries.sort();
+            if entries.is_empty() == true
+            {
+                manager.ui.info(&format!("No {} values set", listing.to_lowercase()));
+                manager.ui.info("Use 'slopctl config --set <key> <value>' to set a workspace value");
+                manager.ui.info("Use 'slopctl config --global --set <key> <value>' to set a global value");
+                manager.ui.info(&format!("Valid keys: {}", Config::valid_keys().join(", ").yellow()));
+            }
+            else
+            {
+                manager.ui.heading(&format!("{}:", listing));
+                for (k, v) in &entries
+                {
+                    manager.ui.line(&format!("  {} = {}", k.green(), v));
+                }
             }
         }
-        return Ok(());
-    }
-
-    if set.len() == 2
-    {
-        load().and_then(|mut config| config.set(&set[0], &set[1]).and_then(|()| save(&config)))?;
-        manager.ui.ok(&format!("Set {} = {} {}", set[0].yellow(), set[1].green(), format!("[{}]", scope).dimmed()));
-        return Ok(());
-    }
-
-    if let Some(delete_key) = delete
-    {
-        let mut config = load()?;
-        if config.get(&delete_key).is_some() == true
+        | ConfigAction::Set(key, value) =>
         {
-            config.unset(&delete_key).and_then(|()| save(&config))?;
-            manager.ui.ok(&format!("Deleted {} {}", delete_key.yellow(), format!("[{}]", scope).dimmed()));
+            load().and_then(|mut config| config.set(&key, &value).and_then(|()| save(&config)))?;
+            manager.ui.ok(&format!("Set {} = {} {}", key.yellow(), value.green(), format!("[{}]", scope).dimmed()));
         }
-        else if EffectiveConfig::load(global_dir, cwd)?.get(&delete_key).is_some() == true
+        | ConfigAction::Delete(delete_key) =>
         {
-            manager.ui.info(&format!("Key '{}' is not set in {} config; it exists in {} config — {}", delete_key.yellow(), scope, other_scope, other_hint));
+            let mut config = load()?;
+            if config.get(&delete_key).is_some() == true
+            {
+                config.unset(&delete_key).and_then(|()| save(&config))?;
+                manager.ui.ok(&format!("Deleted {} {}", delete_key.yellow(), format!("[{}]", scope).dimmed()));
+            }
+            else if EffectiveConfig::load(global_dir, cwd)?.get(&delete_key).is_some() == true
+            {
+                manager.ui.info(&format!("Key '{}' is not set in {} config; it exists in {} config — {}", delete_key.yellow(), scope, other_scope, other_hint));
+            }
+            else
+            {
+                manager.ui.info(&format!("Key '{}' is not set in {} config", delete_key.yellow(), scope));
+            }
         }
-        else
+        | ConfigAction::Get(k) =>
         {
-            manager.ui.info(&format!("Key '{}' is not set in {} config", delete_key.yellow(), scope));
+            // Without --global the effective value is shown (workspace over global).
+            let value = match scope_dir
+            {
+                | Some(_) => load()?.get(&k),
+                | None => EffectiveConfig::load(global_dir, cwd)?.get(&k)
+            };
+            match value
+            {
+                | Some(v) => manager.ui.line(&v),
+                | None => manager.ui.info(&format!("Key '{}' is not set", k.yellow()))
+            }
         }
-        return Ok(());
+        | ConfigAction::Help => print_config_help(manager)
     }
+    Ok(())
+}
 
-    if let Some(k) = key
-    {
-        // Without --global the effective value is shown (workspace over global).
-        let value = match scope_dir
-        {
-            | Some(_) => load()?.get(&k),
-            | None => EffectiveConfig::load(global_dir, cwd)?.get(&k)
-        };
-        match value
-        {
-            | Some(v) => manager.ui.line(&v),
-            | None => manager.ui.info(&format!("Key '{}' is not set", k.yellow()))
-        }
-        return Ok(());
-    }
-
-    // No flags or args: show help
+/// Prints the usage of `slopctl config`, the config file locations and the valid keys
+fn print_config_help(manager: &TemplateManager)
+{
+    let cwd = &manager.workspace;
+    let global_dir = manager.global_dir.as_deref();
     manager.ui.heading("slopctl config");
     manager.ui.blank();
     manager.ui.line("Usage:");
@@ -460,7 +508,6 @@ fn handle_config(manager: &TemplateManager, key: Option<String>, set: Vec<String
     {
         manager.ui.line(&format!("  • {}", key.yellow()));
     }
-    Ok(())
 }
 
 /// Marker for a failure whose message was already printed to stderr
@@ -536,6 +583,107 @@ fn report(result: Result<()>, ui: &Ui) -> ExitCode
     }
 }
 
+/// Runs `slopctl init`: downloads missing templates and defaults, fetches missing layers, then installs
+///
+/// # Errors
+///
+/// Returns an already reported usage error without `--lang` and `--agent`, or the error of a failed step
+fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, mission: Option<&str>, force: bool, dry_run: bool) -> Result<()>
+{
+    if lang.is_none() == true && agent.is_none() == true
+    {
+        let examples = ["--lang <language>", "--agent <agent>", "--lang <language> --agent <agent>"].map(|flags| format!("slopctl init {}", flags));
+        return Err(usage_error(&manager.ui, "Must specify at least one of --lang or --agent", &examples));
+    }
+
+    let mission = mission_content(mission)?;
+    let options = UpdateOptions { lang, agent, mission: mission.as_deref(), force, dry_run, ..Default::default() };
+
+    if manager.has_global_templates() == false
+    {
+        if dry_run == true
+        {
+            manager.ui.line(&format!("{} Global templates not found (would download in non-dry-run mode)", "→".yellow()));
+            return Ok(());
+        }
+
+        let source = resolve_source(manager, None);
+        if source.is_configured == true
+        {
+            manager.ui.info("Using configured source");
+        }
+        manager.ui.info(&format!("Global templates not found, downloading from {}", source.display().yellow()));
+
+        download_with_fallback(manager, &source).map_err(|e| anyhow::anyhow!("Failed to download global templates: {}", e))?;
+        for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
+        {
+            bootstrap_defaults_if_missing(manager, defaults, false).map_err(|e| anyhow::anyhow!("Failed to bootstrap {}: {}", defaults.label, e))?;
+        }
+    }
+
+    let prefix = if dry_run == true
+    {
+        "Dry run: previewing"
+    }
+    else
+    {
+        "Installing"
+    };
+    let targets: Vec<String> = lang.iter().chain(agent.iter()).map(|target| target.green().to_string()).collect();
+    manager.ui.info(&format!("{} {}", prefix, targets.join(" with ")));
+
+    manager.fetch_layers(true, dry_run).and_then(|()| manager.update(&options))
+}
+
+/// Runs `slopctl templates`: update (with defaults bootstrap and layers), then verify, then list, as requested
+///
+/// # Errors
+///
+/// Returns an error if a usage check or a requested step fails
+fn run_templates(manager: &TemplateManager, update: bool, list: bool, verify: bool, from: Option<String>, dry_run: bool) -> Result<()>
+{
+    require_catalog_action(&manager.ui, "templates", update, list, verify, from.as_ref())?;
+    let source = resolve_source(manager, from);
+
+    if update == true
+    {
+        if source.is_configured == true
+        {
+            manager.ui.info("Using configured source");
+        }
+        if dry_run == true
+        {
+            manager.ui.info(&format!("Dry run: would update global templates from {}", source.display().yellow()));
+            if let Some(fallback_url) = &source.fallback
+            {
+                manager.ui.info(&format!("Fallback source configured: {}", fallback_url.yellow()));
+            }
+            manager.ui.info(&format!("Templates would be downloaded to: {}", manager.config_dir.display().to_string().yellow()));
+            bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, true)
+                .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, true))
+                .and_then(|()| manager.fetch_layers(false, true))?;
+            manager.ui.dry_run_complete();
+        }
+        else
+        {
+            manager.ui.info(&format!("Updating global templates from {}", source.display().yellow()));
+            download_with_fallback(manager, &source)
+                .and_then(|()| bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, false))
+                .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, false))
+                .and_then(|()| manager.fetch_layers(false, false))?;
+        }
+    }
+    if verify == true
+    {
+        manager.verify_from(&source.catalog())?;
+    }
+    if list == true
+    {
+        manager.list_global()?;
+    }
+    Ok(())
+}
+
 /// Runs a parsed command against a template manager
 ///
 /// # Arguments
@@ -551,110 +699,8 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
 {
     match cli.command
     {
-        | Commands::Init { lang, agent, mission, force, dry_run } =>
-        {
-            if lang.is_none() == true && agent.is_none() == true
-            {
-                manager.ui.error("Must specify at least one of --lang or --agent");
-                manager.ui.hint("Examples: slopctl init --lang <language>");
-                manager.ui.hint("         slopctl init --agent <agent>");
-                manager.ui.hint("         slopctl init --lang <language> --agent <agent>");
-                return Err(Reported.into());
-            }
-
-            let resolved_mission = mission.as_deref().map(resolve_mission_content).transpose()?;
-
-            let options = UpdateOptions {
-                lang: lang.as_deref(),
-                agent: agent.as_deref(),
-                mission: resolved_mission.as_deref(),
-                force,
-                dry_run,
-                partial: None,
-                local_cache_only: false
-            };
-
-            {
-                if manager.has_global_templates() == false
-                {
-                    if dry_run == true
-                    {
-                        manager.ui.line(&format!("{} Global templates not found (would download in non-dry-run mode)", "→".yellow()));
-                        return Ok(());
-                    }
-
-                    let source = resolve_source(manager, None);
-
-                    if source.is_configured == true
-                    {
-                        manager.ui.info("Using configured source");
-                    }
-                    manager.ui.info(&format!("Global templates not found, downloading from {}", source.display().yellow()));
-
-                    download_with_fallback(manager, &source).map_err(|e| anyhow::anyhow!("Failed to download global templates: {}", e))?;
-                    for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
-                    {
-                        bootstrap_defaults_if_missing(manager, defaults, false).map_err(|e| anyhow::anyhow!("Failed to bootstrap {}: {}", defaults.label, e))?;
-                    }
-                }
-
-                let prefix = if dry_run == true
-                {
-                    "Dry run: previewing"
-                }
-                else
-                {
-                    "Installing"
-                };
-                let targets: Vec<String> = lang.iter().chain(agent.iter()).map(|target| target.green().to_string()).collect();
-                manager.ui.info(&format!("{} {}", prefix, targets.join(" with ")));
-
-                manager.fetch_layers(true, dry_run).and_then(|()| manager.update(&options))
-            }
-        }
-        | Commands::Templates { update, list, verify, from, dry_run } =>
-        {
-            require_catalog_action(&manager.ui, "templates", update, list, verify, from.as_ref())?;
-            let source = resolve_source(manager, from);
-
-            if update == true
-            {
-                if source.is_configured == true
-                {
-                    manager.ui.info("Using configured source");
-                }
-                if dry_run == true
-                {
-                    manager.ui.info(&format!("Dry run: would update global templates from {}", source.display().yellow()));
-                    if let Some(fallback_url) = &source.fallback
-                    {
-                        manager.ui.info(&format!("Fallback source configured: {}", fallback_url.yellow()));
-                    }
-                    manager.ui.info(&format!("Templates would be downloaded to: {}", manager.config_dir.display().to_string().yellow()));
-                    bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, true)
-                        .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, true))
-                        .and_then(|()| manager.fetch_layers(false, true))?;
-                    manager.ui.dry_run_complete();
-                }
-                else
-                {
-                    manager.ui.info(&format!("Updating global templates from {}", source.display().yellow()));
-                    download_with_fallback(manager, &source)
-                        .and_then(|()| bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, false))
-                        .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, false))
-                        .and_then(|()| manager.fetch_layers(false, false))?;
-                }
-            }
-            if verify == true
-            {
-                manager.verify_from(&source.catalog())?;
-            }
-            if list == true
-            {
-                manager.list_global()?;
-            }
-            Ok(())
-        }
+        | Commands::Init { lang, agent, mission, force, dry_run } => run_init(manager, lang.as_deref(), agent.as_deref(), mission.as_deref(), force, dry_run),
+        | Commands::Templates { update, list, verify, from, dry_run } => run_templates(manager, update, list, verify, from, dry_run),
         | Commands::Agents { update, list, verify, from, dry_run } => run_defaults_command(manager, &AGENTS_COMMAND, update, list, verify, from, dry_run),
         | Commands::Remove { agent, lang, source, all, purge, force, dry_run } => match (purge, source, all, agent.as_deref(), lang.as_deref())
         {
@@ -667,7 +713,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
         },
         | Commands::Merge { lang, agent, mission, preview, dry_run, verbose } =>
         {
-            let resolved_mission = mission.as_deref().map(resolve_mission_content).transpose()?;
+            let resolved_mission = mission_content(mission.as_deref())?;
 
             let merge_options = MergeOptions { lang: lang.as_deref(), agent: agent.as_deref(), mission: resolved_mission.as_deref() };
 
@@ -701,7 +747,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
         }
         | Commands::Doctor { fix, dry_run, verbose, smart } => manager.doctor(fix, dry_run, verbose, smart),
         | Commands::Status { verbose } => manager.status(verbose),
-        | Commands::Config { key, set, list, delete, global } => handle_config(manager, key, set, list, delete, global)
+        | Commands::Config { key, set, list, delete, global } => handle_config(manager, ConfigAction::from_flags(key, set, list, delete), global)
     }
 }
 

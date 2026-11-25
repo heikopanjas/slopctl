@@ -6,7 +6,6 @@ use super::{TemplateManager, catalog_file::CatalogFile};
 use crate::{
     Result,
     agent_defaults::{self, AGENT_DEFAULTS_FILE},
-    agent_overlay::load_effective_catalogs_lenient,
     ui::Mark
 };
 
@@ -47,8 +46,7 @@ impl TemplateManager
     /// Returns an error if the effective catalog cannot be loaded.
     pub fn list_agents(&self) -> Result<()>
     {
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &self.workspace)?;
-        self.ui.warnings(&catalogs.warnings);
+        let catalogs = self.catalogs_lenient()?;
         let catalog = &catalogs.agents;
         let source = self.config_dir.join(AGENT_DEFAULTS_FILE).display().to_string();
 

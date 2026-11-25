@@ -231,18 +231,18 @@ fn test_try_migrate_tracker_counts_migrates_and_reports_broken_legacy_files() ->
     };
 
     fs::write(&legacy, serde_json::json!({ "/elsewhere/AGENTS.md": entry(Path::new("/elsewhere")) }).to_string())?;
-    assert_eq!(manager.try_migrate_tracker(workspace, true)?, 0, "entries of other workspaces stay");
+    assert_eq!(manager.try_migrate_tracker(true)?, 0, "entries of other workspaces stay");
 
     fs::write(&legacy, serde_json::json!({ canonical.join("AGENTS.md").to_string_lossy(): entry(&canonical) }).to_string())?;
-    assert_eq!(manager.try_migrate_tracker(workspace, false)?, 1, "a dry run only reports");
+    assert_eq!(manager.try_migrate_tracker(false)?, 1, "a dry run only reports");
     assert!(TemplateManager::is_workspace_initialized(workspace) == false);
-    assert_eq!(manager.try_migrate_tracker(workspace, true)?, 1);
+    assert_eq!(manager.try_migrate_tracker(true)?, 1);
     assert!(TemplateManager::is_workspace_initialized(workspace) == true);
 
     let other = crate::test_support::manager_in(config_dir.path().to_path_buf(), config_dir.path().join("other"));
     assert!(legacy.exists() == false, "the emptied legacy file is removed");
     fs::create_dir_all(&legacy)?;
-    assert!(other.try_migrate_tracker(&other.workspace, true).is_err() == true, "an unreadable legacy file is reported");
+    assert!(other.try_migrate_tracker(true).is_err() == true, "an unreadable legacy file is reported");
     Ok(())
 }
 

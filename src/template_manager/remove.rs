@@ -11,7 +11,7 @@ use super::TemplateManager;
 use crate::{
     Result, agent_defaults,
     agent_defaults::resolve_placeholder_path,
-    agent_overlay::{EffectiveCatalogs, load_effective_catalogs_lenient},
+    agent_overlay::EffectiveCatalogs,
     bom,
     bom::BillOfMaterials,
     file_tracker::{FileStatus, FileTracker, Owner},
@@ -121,10 +121,48 @@ fn existing_canonical(files: Option<&[PathBuf]>) -> impl Iterator<Item = PathBuf
     files.into_iter().flatten().filter_map(|file| fs::canonicalize(file).ok())
 }
 
-/// Absolute paths of the tracked files of `category` that exist
-fn tracked_existing(tracker: &FileTracker, category: &str, workspace: &Path) -> Vec<PathBuf>
+/// The existing files every agent of a bill of materials provides, canonicalized
+fn all_bom_files(bom: &BillOfMaterials) -> Vec<PathBuf>
 {
-    tracker.get_entries_by_category(category).into_iter().map(|(rel_path, _)| workspace.join(rel_path)).filter(|path| path.exists() == true).collect()
+    bom.get_agent_names().iter().flat_map(|agent| existing_canonical(bom.get_agent_files(agent))).collect()
+}
+
+/// Prints the deletion preview shared by `remove` and `remove --source`: deleted, log-preserving and kept files
+fn print_preview(ui: &Ui, files: &[PathBuf], changelog_kept: &[PathBuf], kept: &[(PathBuf, KeepReason)])
+{
+    for file in files
+    {
+        ui.item(Mark::Delete, &file.display().to_string());
+    }
+    for file in changelog_kept
+    {
+        ui.item(Mark::Skip, &format!("{} (kept - log entries preserved)", file.display()));
+    }
+    report_kept(ui, kept);
+}
+
+/// Asks `question` unless `force` is set; prints the cancel line when the answer is no
+///
+/// Returns true when the removal should go ahead.
+///
+/// # Errors
+///
+/// Returns an error if the question cannot be asked or answered
+fn confirm_or_cancel(prompt: &mut dyn Prompt, ui: &Ui, force: bool, question: &str) -> Result<bool>
+{
+    require!(force == false, Ok(true));
+    let proceed = prompt.confirm(question)?;
+    if proceed == false
+    {
+        ui.cancelled();
+    }
+    Ok(proceed)
+}
+
+/// Absolute paths of the tracked files of `category` that exist
+fn tracked_existing(tracker: &FileTracker, category: &str) -> Vec<PathBuf>
+{
+    tracker.absolute_entries_by_category(category).map(|(path, _)| path).filter(|path| path.exists() == true).collect()
 }
 
 /// Adds every skill directory below `dir` and all their files; a missing directory adds nothing
@@ -186,17 +224,14 @@ impl TemplateManager
     /// Returns an error if file deletion fails or the current directory cannot be determined
     pub fn remove(&self, agent: Option<&str>, lang: Option<&str>, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
-        let current_dir = &self.workspace;
-        let _ = self.try_migrate_tracker(current_dir, dry_run == false);
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
-        self.ui.warnings(&catalogs.warnings);
+        let catalogs = self.catalogs_lenient()?;
+        let mut file_tracker = self.open_tracker(dry_run == false)?;
         // A catalog mismatch must not block removal: tracker records still identify the agent's files.
         if let Some(agent_name) = agent &&
             let Err(mismatch) = catalogs.require_agent_consistent(agent_name)
         {
             self.ui.warnings(&[mismatch.to_string()]);
         }
-        let mut file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         let remove_all = agent.is_none() && lang.is_none();
 
         let mut removal = Removal::default();
@@ -240,15 +275,7 @@ impl TemplateManager
         {
             self.ui.blank();
             self.ui.info(&format!("Files that would be deleted for {}:", description));
-            for file in &files_to_remove
-            {
-                self.ui.item(Mark::Delete, &file.display().to_string());
-            }
-            for file in &changelog_kept
-            {
-                self.ui.item(Mark::Skip, &format!("{} (kept - log entries preserved)", file.display()));
-            }
-            report_kept(&self.ui, &kept);
+            print_preview(&self.ui, &files_to_remove, &changelog_kept, &kept);
             for dir in &dirs
             {
                 self.ui.item(Mark::Skip, &format!("{} (removed if empty)", dir.display()));
@@ -266,9 +293,8 @@ impl TemplateManager
         report_kept(&self.ui, &kept);
         self.ui.blank();
 
-        if force == false && prompt.confirm(&format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, force, &format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
-            self.ui.cancelled();
             return Ok(());
         }
 
@@ -345,11 +371,9 @@ impl TemplateManager
         // (other owners remain) are not deletion candidates; their ownership is released
         // tracker-wide after the removal loop.
         let owned: Vec<PathBuf> = tracker
-            .get_entries()
-            .into_iter()
-            .filter(|(_, meta)| meta.agent == [agent_name] && meta.lang.is_empty() == true && meta.category != "main")
-            .map(|(rel_path, _)| current_dir.join(rel_path))
-            .filter(|path| path.exists() == true)
+            .absolute_entries()
+            .filter(|(path, meta)| meta.agent == [agent_name] && meta.lang.is_empty() == true && meta.category != "main" && path.exists() == true)
+            .map(|(path, _)| path)
             .collect();
         if bom.has_agent(agent_name) == false && owned.is_empty() == false
         {
@@ -366,7 +390,7 @@ impl TemplateManager
         }
 
         // Tracked skill files of this agent outside the standard skill directory tree
-        for path in tracked_existing(tracker, "skill", current_dir).into_iter().filter(|path| Self::path_belongs_to_agent(path, &agent_dirs) == true)
+        for path in tracked_existing(tracker, "skill").into_iter().filter(|path| Self::path_belongs_to_agent(path, &agent_dirs) == true)
         {
             removal.dirs.extend(Self::skill_root_from_path(&path));
             removal.files.push(path);
@@ -406,28 +430,27 @@ impl TemplateManager
     {
         let current_dir = &self.workspace;
         let agent_catalog = &catalogs.agents;
-        let bom = BillOfMaterials::from_template_config(&catalogs.templates);
-        for name in bom.get_agent_names()
-        {
-            removal.files.extend(existing_canonical(bom.get_agent_files(&name)));
-        }
-        removal.files.extend(tracked_existing(tracker, "agent", current_dir));
-
-        // Workspace skill directories catch untracked skills; `$userprofile` ones are left alone.
-        for dir in agent_defaults::get_workspace_skill_search_dirs_from_catalog(agent_catalog, current_dir, &self.home)
-        {
-            scan_skill_dirs(&dir, &mut removal.dirs, &mut removal.files);
-        }
-        for path in tracked_existing(tracker, "skill", current_dir)
+        removal.files.extend(all_bom_files(&BillOfMaterials::from_template_config(&catalogs.templates)));
+        removal.files.extend(tracked_existing(tracker, "agent"));
+        self.scan_all_skill_dirs(catalogs, &mut removal.dirs, &mut removal.files);
+        for path in tracked_existing(tracker, "skill")
         {
             removal.dirs.extend(Self::skill_root_from_path(&path));
             removal.files.push(path);
         }
 
         removal.description.push("all agents and skills".to_string());
-        for name in agent_defaults::list_agent_names_from_catalog(agent_catalog)
+        removal.dirs.extend(agent_defaults::all_workspace_marker_dirs(agent_catalog, current_dir));
+    }
+
+    /// Adds every skill below the workspace skill directories, `$userprofile` ones excluded
+    ///
+    /// Catches untracked, manually placed skills that the catalog and tracker do not know.
+    fn scan_all_skill_dirs(&self, catalogs: &EffectiveCatalogs, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>)
+    {
+        for dir in agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, &self.workspace, &self.home)
         {
-            removal.dirs.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, name, current_dir));
+            scan_skill_dirs(&dir, dirs, files);
         }
     }
 
@@ -460,9 +483,8 @@ impl TemplateManager
             self.ui.info(&format!("Language '{}' not in templates.yml, using installation records", lang_name.yellow()));
         }
 
-        for (rel_path, meta) in tracker.get_entries()
+        for (abs_path, meta) in tracker.absolute_entries()
         {
-            let abs_path = current_dir.join(&rel_path);
             if meta.has_lang(lang_name) == true && meta.category != "main" && abs_path.exists() == true
             {
                 if meta.category == "skill"
@@ -497,12 +519,7 @@ impl TemplateManager
     {
         let current_dir = &self.workspace;
         let mut file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
-        let tracked: Vec<PathBuf> = file_tracker
-            .get_entries()
-            .into_iter()
-            .filter(|(_, metadata)| metadata.origin.as_deref() == Some(source))
-            .map(|(rel_path, _)| current_dir.join(rel_path))
-            .collect();
+        let tracked: Vec<PathBuf> = file_tracker.absolute_entries().filter(|(_, metadata)| metadata.origin.as_deref() == Some(source)).map(|(path, _)| path).collect();
         let (present, missing): (Vec<PathBuf>, Vec<PathBuf>) = tracked.into_iter().partition(|path| path.exists() == true);
         let (changelog_kept, deletable) = split_changelog_preserved(present);
         let (mut files_to_remove, kept) = split_user_owned(deletable, &file_tracker, force)?;
@@ -516,15 +533,7 @@ impl TemplateManager
 
         self.ui.blank();
         self.ui.info(&format!("Files from template system '{}':", source.yellow()));
-        for file in &files_to_remove
-        {
-            self.ui.item(Mark::Delete, &file.display().to_string());
-        }
-        for file in &changelog_kept
-        {
-            self.ui.item(Mark::Skip, &format!("{} (kept - log entries preserved)", file.display()));
-        }
-        report_kept(&self.ui, &kept);
+        print_preview(&self.ui, &files_to_remove, &changelog_kept, &kept);
         if missing.is_empty() == false
         {
             self.ui.item(Mark::Skip, &format!("{} tracker {} for files already deleted", missing.len(), plural(missing.len(), "entry", "entries")));
@@ -535,9 +544,8 @@ impl TemplateManager
             self.ui.dry_run_complete();
             return Ok(());
         }
-        if force == false && prompt.confirm(&format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, force, &format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
-            self.ui.cancelled();
             return Ok(());
         }
 
@@ -571,12 +579,10 @@ impl TemplateManager
     pub fn remove_purge(&self, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
         let current_dir = &self.workspace;
-        let _ = self.try_migrate_tracker(current_dir, dry_run == false);
+        let catalogs = self.catalogs_lenient()?;
 
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
-        self.ui.warnings(&catalogs.warnings);
+        let mut file_tracker = self.open_tracker(dry_run == false)?;
 
-        let mut file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } =
             self.collect_purge_targets(&catalogs, &file_tracker, force)?;
 
@@ -611,9 +617,8 @@ impl TemplateManager
             return Ok(());
         }
 
-        if force == false && prompt.confirm(&format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, force, &format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
         {
-            self.ui.cancelled();
             return Ok(());
         }
 
@@ -624,11 +629,7 @@ impl TemplateManager
             .count();
         file_tracker.save()?;
 
-        let marker_dirs: Vec<PathBuf> = agent_defaults::list_agent_names_from_catalog(&catalogs.agents)
-            .into_iter()
-            .flat_map(|name| agent_defaults::get_workspace_marker_dirs_from_catalog(&catalogs.agents, name, current_dir))
-            .collect();
-        remove_empty_dirs(&self.ui, &marker_dirs);
+        remove_empty_dirs(&self.ui, &agent_defaults::all_workspace_marker_dirs(&catalogs.agents, current_dir));
 
         if agents_md_skipped == true
         {
@@ -672,18 +673,13 @@ impl TemplateManager
     {
         let current_dir = &self.workspace;
         // BoM files are canonicalized so they dedup against tracker entries.
-        let bom = BillOfMaterials::from_template_config(&catalogs.templates);
-        let mut files_to_purge: Vec<PathBuf> = bom.get_agent_names().iter().flat_map(|agent| existing_canonical(bom.get_agent_files(agent))).collect();
+        let mut files_to_purge = all_bom_files(&BillOfMaterials::from_template_config(&catalogs.templates));
 
         // Every tracked file of the workspace (catches top-level skills and files from older slopctl versions)
-        files_to_purge.extend(file_tracker.get_entries().into_iter().map(|(rel_path, _)| current_dir.join(rel_path)).filter(|path| path.exists() == true));
+        files_to_purge.extend(file_tracker.absolute_entries().map(|(path, _)| path).filter(|path| path.exists() == true));
 
         // Workspace skill directories catch untracked, manually placed skills; `$userprofile` ones are left alone.
-        let mut skill_dirs = Vec::new();
-        for dir in agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, &self.home)
-        {
-            scan_skill_dirs(&dir, &mut skill_dirs, &mut files_to_purge);
-        }
+        self.scan_all_skill_dirs(catalogs, &mut Vec::new(), &mut files_to_purge);
 
         files_to_purge.sort();
         files_to_purge.dedup();

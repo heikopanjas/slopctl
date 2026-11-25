@@ -31,8 +31,7 @@ fn test_collect_managed_files_dedups_across_sources() -> anyhow::Result<()>
     tracker.record_installation(&agent_file, "sha2".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
 
     // agents_md_path is passed as an absolute path, matching list_workspace.
-    let collected =
-        TemplateManager::collect_managed_files(workspace.path(), crate::template_engine::load_template_config(config_dir.path()).ok().as_ref(), &tracker, &agents_md);
+    let collected = TemplateManager::collect_managed_files(workspace.path(), crate::bom::TemplateConfig::load(config_dir.path()).ok().as_ref(), &tracker, &agents_md);
 
     let canonical_dir = std::fs::canonicalize(workspace.path())?;
     let relative: Vec<PathBuf> = collected.iter().map(|p| p.strip_prefix(&canonical_dir).unwrap_or(p).to_path_buf()).collect();

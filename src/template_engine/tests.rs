@@ -10,7 +10,7 @@ use crate::{
 /// Loads the effective catalogs for the engine's workspace without global configuration, as a command would
 fn catalogs_for(engine: &TemplateEngine) -> Result<EffectiveCatalogs>
 {
-    engine.require_templates_present()?;
+    crate::template_manager::require_global_templates(engine.config_dir())?;
     load_effective_catalogs(engine.config_dir(), None, &engine.workspace)
 }
 
@@ -135,7 +135,7 @@ fn test_load_template_config_valid() -> anyhow::Result<()>
     let dir = tempfile::TempDir::new()?;
     fs::write(dir.path().join("templates.yml"), "version: 5\nlanguages: {}")?;
 
-    let config = load_template_config(dir.path())?;
+    let config = crate::bom::TemplateConfig::load(dir.path())?;
     assert_eq!(config.version, 5);
     Ok(())
 }
@@ -144,7 +144,7 @@ fn test_load_template_config_valid() -> anyhow::Result<()>
 fn test_load_template_config_missing() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let err = load_template_config(dir.path()).unwrap_err();
+    let err = crate::bom::TemplateConfig::load(dir.path()).unwrap_err();
     assert!(err.to_string().contains("not found") == true);
     Ok(())
 }

@@ -156,6 +156,77 @@ pub struct TemplateConfig
     pub skills:      Vec<SkillDefinition>
 }
 
+impl TemplateConfig
+{
+    /// Loads `templates.yml` from a template cache directory
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if templates.yml is missing, cannot be read, or cannot be parsed
+    pub fn load(config_dir: &std::path::Path) -> Result<Self>
+    {
+        let config_path = config_dir.join("templates.yml");
+        require!(config_path.exists() == true, Err(anyhow::anyhow!("templates.yml not found in global template directory")));
+        // A templates.yml that exists but cannot be read is reported like an invalid one.
+        crate::utils::read_yaml(&config_path)
+    }
+
+    /// The skill lists that install into shared skill directories: top-level, languages, shared
+    pub fn shared_skill_lists(&self) -> impl Iterator<Item = &Vec<SkillDefinition>>
+    {
+        std::iter::once(&self.skills).chain(self.languages.values().map(|lang| &lang.skills)).chain(self.shared.values().map(|group| &group.skills))
+    }
+
+    /// Every skill list: the shared ones, then each agent's
+    pub fn skill_lists(&self) -> impl Iterator<Item = &Vec<SkillDefinition>>
+    {
+        self.shared_skill_lists().chain(self.agents.values().map(|agent| &agent.skills))
+    }
+
+    /// The shared skill lists, for changing them (see [`Self::shared_skill_lists`])
+    pub fn shared_skill_lists_mut(&mut self) -> Vec<&mut Vec<SkillDefinition>>
+    {
+        Self::lists_mut(&mut self.skills, &mut self.languages, &mut self.shared)
+    }
+
+    /// Every skill list, for changing them (see [`Self::skill_lists`])
+    pub fn skill_lists_mut(&mut self) -> Vec<&mut Vec<SkillDefinition>>
+    {
+        let mut lists = Self::lists_mut(&mut self.skills, &mut self.languages, &mut self.shared);
+        lists.extend(self.agents.values_mut().map(|agent| &mut agent.skills));
+        lists
+    }
+
+    /// The shared skill lists from the borrowed fields, so callers can borrow the agents alongside
+    fn lists_mut<'a>(
+        skills: &'a mut Vec<SkillDefinition>, languages: &'a mut HashMap<String, LanguageConfig>, shared: &'a mut HashMap<String, SharedConfig>
+    ) -> Vec<&'a mut Vec<SkillDefinition>>
+    {
+        let mut lists = vec![skills];
+        lists.extend(languages.values_mut().map(|lang| &mut lang.skills));
+        lists.extend(shared.values_mut().map(|group| &mut group.skills));
+        lists
+    }
+
+    /// Every file mapping except `main`: sections, language, shared, integration and agent files
+    pub fn file_mappings_mut(&mut self) -> Vec<&mut FileMapping>
+    {
+        let mut mappings: Vec<&mut FileMapping> = Vec::new();
+        mappings.extend(self.preamble.iter_mut().chain(self.principles.iter_mut()).chain(self.mission.iter_mut()));
+        mappings.extend(self.languages.values_mut().flat_map(|lang| lang.files.iter_mut()));
+        mappings.extend(self.shared.values_mut().flat_map(|group| group.files.iter_mut()));
+        mappings.extend(self.integration.values_mut().flat_map(|group| group.files.iter_mut()));
+        mappings.extend(self.agents.values_mut().flat_map(|agent| agent.instructions.iter_mut().chain(agent.prompts.iter_mut())));
+        mappings
+    }
+
+    /// URL-based skill sources of every skill list, deduplicated and sorted
+    pub fn url_skill_sources(&self) -> std::collections::BTreeSet<&str>
+    {
+        self.skill_lists().flatten().map(|skill| skill.source.as_str()).filter(|source| crate::github::is_url(source) == true).collect()
+    }
+}
+
 /// Resolves a language's complete file list by recursively expanding includes
 ///
 /// Looks up each include name in the `shared` section first, then in `languages`.

@@ -24,7 +24,6 @@ use crate::{
     bom::{self, AgentConfig, TemplateConfig},
     config::{ConfigScope, EffectiveConfig, LayerSpec},
     file_tracker::SLOPCTL_DIR,
-    template_engine::load_template_config,
     template_layer::{self, TemplateSystems}
 };
 
@@ -159,7 +158,7 @@ fn load_effective_catalogs_from(
     }
     else
     {
-        load_template_config(config_dir)?
+        TemplateConfig::load(config_dir)?
     };
     let mut agents = if lenient == true && config_dir.join(agent_defaults::AGENT_DEFAULTS_FILE).exists() == false
     {
@@ -360,6 +359,24 @@ impl EffectiveCatalogs
         require!(
             self.in_templates(agent) == true,
             Err(anyhow::anyhow!("Agent '{}' not found in templates.yml.\nAvailable agents: {}", agent, self.available_agents().join(", ")))
+        );
+        Ok(())
+    }
+
+    /// Fails unless the templates catalog defines `lang`
+    ///
+    /// # Errors
+    ///
+    /// Returns an error listing the available languages when the language is unknown
+    pub fn require_known_language(&self, lang: &str) -> Result<()>
+    {
+        require!(
+            self.templates.languages.contains_key(lang) == true,
+            Err(anyhow::anyhow!(
+                "Language '{}' not found in templates.yml.\nAvailable languages: {}",
+                lang,
+                crate::utils::sorted_keys(&self.templates.languages).join(", ")
+            ))
         );
         Ok(())
     }

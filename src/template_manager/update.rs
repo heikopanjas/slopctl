@@ -23,14 +23,10 @@ impl TemplateManager
     /// - Template generation fails
     pub fn update(&self, options: &template_engine::UpdateOptions) -> Result<()>
     {
-        require!(
-            self.has_global_templates() == true,
-            Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
-        );
-        require!(options.lang.is_some() == true || options.agent.is_some() == true, Err(anyhow::anyhow!("Specify at least one of --lang or --agent")));
+        self.require_global_templates()?;
 
         let workspace = &self.workspace;
-        let _ = self.try_migrate_tracker(workspace, options.dry_run == false);
+        let _ = self.try_migrate_tracker(options.dry_run == false);
 
         // No-op re-init guard: when everything requested is already installed (per the
         // tracker, not agent-created marker dirs), init has nothing new to do; the
@@ -52,7 +48,7 @@ impl TemplateManager
             }
         }
 
-        let config = template_engine::load_template_config(&self.config_dir)?;
+        let config = crate::bom::TemplateConfig::load(&self.config_dir)?;
         let version = config.version;
 
         match version
@@ -75,7 +71,7 @@ impl TemplateManager
                     self.ui.info("Installing agent-specific files");
                 }
 
-                let catalogs = crate::agent_overlay::load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
+                let catalogs = self.catalogs()?;
                 let engine = crate::template_engine::TemplateEngine::new(self);
                 engine.update(options, &catalogs)
             }

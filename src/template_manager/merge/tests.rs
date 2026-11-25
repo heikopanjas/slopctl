@@ -38,10 +38,10 @@ providers:
 }
 
 #[test]
-fn test_sidecar_path()
+fn test_with_suffix_names_the_merged_sidecar()
 {
-    assert_eq!(sidecar_path(Path::new("/project/AGENTS.md")), PathBuf::from("/project/AGENTS.md.merged"));
-    assert_eq!(sidecar_path(Path::new("relative.txt")), PathBuf::from("relative.txt.merged"));
+    assert_eq!(with_suffix(Path::new("/project/AGENTS.md"), ".merged"), PathBuf::from("/project/AGENTS.md.merged"));
+    assert_eq!(with_suffix(Path::new("relative.txt"), ".merged"), PathBuf::from("relative.txt.merged"));
 }
 
 #[test]
@@ -288,10 +288,10 @@ fn test_classify_files_sorted_by_display_name() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_partial_path()
+fn test_with_suffix_names_the_partial_recovery_file()
 {
-    assert_eq!(partial_path(Path::new("/project/AGENTS.md")), PathBuf::from("/project/AGENTS.md.partial"));
-    assert_eq!(partial_path(Path::new("relative.txt")), PathBuf::from("relative.txt.partial"));
+    assert_eq!(with_suffix(Path::new("/project/AGENTS.md"), ".partial"), PathBuf::from("/project/AGENTS.md.partial"));
+    assert_eq!(with_suffix(Path::new("relative.txt"), ".partial"), PathBuf::from("relative.txt.partial"));
 }
 
 #[test]
@@ -311,19 +311,30 @@ fn test_split_at_changelog_absent()
 }
 
 #[test]
-fn test_reassemble_with_changelog()
+fn test_split_at_changelog_ignores_the_marker_in_running_text()
+{
+    let content = "# Skill\nWrite <!-- {changelog} --> on its own line.\n\n  <!-- {changelog} -->\n\n### Entry\n";
+    let (upper, lower) = split_at_changelog(content).expect("a standalone marker line");
+    assert_eq!(upper, "# Skill\nWrite <!-- {changelog} --> on its own line.\n\n  ", "the split is at the standalone line, not the first mention");
+    assert_eq!(lower, "\n\n### Entry\n");
+    assert!(split_at_changelog("Mentions <!-- {changelog} --> only inline.\n").is_none() == true, "a mention alone is no marker");
+    assert_eq!(join_at_changelog(upper, Some(lower)), content, "joining restores the document");
+}
+
+#[test]
+fn test_join_at_changelog_with_changelog()
 {
     let merged = "merged template";
     let changelog = Some("\nuser changelog".to_string());
-    let result = reassemble(merged, &changelog);
+    let result = join_at_changelog(merged, changelog.as_deref());
     assert_eq!(result, "merged template<!-- {changelog} -->\nuser changelog");
 }
 
 #[test]
-fn test_reassemble_without_changelog()
+fn test_join_at_changelog_without_changelog()
 {
     let merged = "full merged content";
-    let result = reassemble(merged, &None);
+    let result = join_at_changelog(merged, None);
     assert_eq!(result, "full merged content");
 }
 

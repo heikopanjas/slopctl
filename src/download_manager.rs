@@ -2,10 +2,7 @@
 //!
 //! Caches URL-based skills from GitHub repository tarballs.
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::PathBuf
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use owo_colors::OwoColorize;
 
@@ -56,36 +53,12 @@ impl DownloadManager
     pub fn cache_url_skills(&self, tarball_cache: &mut github::RepoTarballCache, config: &TemplateConfig) -> Result<UrlSkillNames>
     {
         let mut url_skills = UrlSkillNames::new();
-        for source in Self::collect_url_skill_sources(config)
+        for source in config.url_skill_sources()
         {
-            let names = self.download_url_skill_to_cache(tarball_cache, &source)?;
-            url_skills.insert(source, names);
+            let names = self.download_url_skill_to_cache(tarball_cache, source)?;
+            url_skills.insert(source.to_string(), names);
         }
         Ok(url_skills)
-    }
-
-    /// Collects deduplicated URL-based skill sources from all config sections
-    fn collect_url_skill_sources(config: &TemplateConfig) -> Vec<String>
-    {
-        let mut seen = HashSet::new();
-        let mut sources = Vec::new();
-
-        let all_skills = config
-            .skills
-            .iter()
-            .chain(config.agents.values().flat_map(|a| &a.skills))
-            .chain(config.languages.values().flat_map(|l| &l.skills))
-            .chain(config.shared.values().flat_map(|s| &s.skills));
-
-        for skill in all_skills
-        {
-            if github::is_url(&skill.source) == true && seen.insert(skill.source.clone()) == true
-            {
-                sources.push(skill.source.clone());
-            }
-        }
-
-        sources
     }
 
     /// Downloads a URL-based skill repository into `config_dir/skills/<name>/` and returns the skill names
@@ -97,21 +70,7 @@ impl DownloadManager
 
         let key = github::RepoTarballKey::from_github_url(&parsed);
         let repo_root = cache.repo_root(&self.github, &key)?;
-        let search_root = if parsed.path.is_empty() == true
-        {
-            repo_root.to_path_buf()
-        }
-        else
-        {
-            repo_root.join(&parsed.path)
-        };
-
-        let discovered = github::discover_skills_in_dir(&search_root);
-        if discovered.is_empty() == true
-        {
-            self.ui.warn(&format!("No skills found (no SKILL.md) at {}", source.yellow()));
-            return Ok(Vec::new());
-        }
+        let discovered = github::discover_skills_at(repo_root, &parsed, source, &self.ui);
 
         let mut names = Vec::with_capacity(discovered.len());
         for (skill_name, skill_path) in discovered

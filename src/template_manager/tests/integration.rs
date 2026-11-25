@@ -467,6 +467,22 @@ fn test_init_agent_then_different_agent_coexist() -> anyhow::Result<()>
 // ── Multi-language installation ──────────────────────────────────────────────
 
 #[test]
+fn test_update_skill_resolves_every_installed_language() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.init(Some("fake"), Some("CppScript"))?;
+    let skill = workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md");
+    fs::remove_file(&skill)?;
+
+    // CppScript sorts first; the Rust++ skill is still found without --lang (SPEC-32).
+    fixture.manager().update_partial(&[], &["rpp-coding-conventions".to_string()], None, None, false, false)?;
+    assert!(skill.is_file() == true, "the skill of the second installed language is refreshed");
+    Ok(())
+}
+
+#[test]
 fn test_init_lang_then_different_lang_succeeds_when_targets_do_not_conflict() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
@@ -2106,7 +2122,7 @@ fn test_doctor_orphans_empty_after_multi_agent_init() -> anyhow::Result<()>
     fixture.init(None, Some("CppScript"))?;
 
     let cwd = workspace.path().to_path_buf();
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?);
     assert!(orphans.is_empty() == true, "a freshly initialized workspace has no orphans, got: {orphans:?}");
 
     Ok(())
@@ -2123,7 +2139,7 @@ fn test_doctor_reports_skill_dropped_from_catalog() -> anyhow::Result<()>
     fs::write(&templates, fs::read_to_string(&templates)?.replace("    skills:\n      - source: 'skills/rpp-coding-conventions'\n", ""))?;
 
     let cwd = workspace.path().to_path_buf();
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?);
     assert_eq!(orphans, vec![(crate::utils::normalize_path(&cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md")), None)]);
     fixture.doctor(false, false)?;
 
@@ -2253,13 +2269,13 @@ fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::R
     assert_eq!(origin_of(&cwd, ".agents/skills/rpp-coding-conventions/SKILL.md")?, Some("baseline".to_string()));
     assert!(cwd.join(".agents/skills/fake-review/SKILL.md").exists() == true, "update never deletes orphans");
 
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?);
     assert_eq!(orphans, vec![(crate::utils::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
 
     fixture.manager().remove_source("fake-layer", true, false, &mut crate::test_support::ScriptedPrompt::default())?;
     assert!(cwd.join(".agents/skills/fake-review").exists() == false, "remove --source deletes the layer's files");
     assert!(cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == true, "baseline files stay");
-    assert!(fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd).is_empty() == true);
+    assert!(fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?).is_empty() == true);
 
     Ok(())
 }

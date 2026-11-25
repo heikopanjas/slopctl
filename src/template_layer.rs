@@ -29,7 +29,6 @@ use crate::{
     config::{ConfigScope, LayerSpec, is_valid_system_id},
     download_manager::UrlSkillNames,
     github,
-    template_engine::load_template_config,
     utils::rebase_source
 };
 
@@ -236,7 +235,7 @@ fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(Te
         Err(anyhow::anyhow!("the configuration of template layer '{}' changed since it was fetched; run 'slopctl templates --update'", spec.id))
     );
 
-    let mut config = load_template_config(dir).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
+    let mut config = TemplateConfig::load(dir).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
     match config.id.as_deref()
     {
         | Some(id) if id == spec.id =>
@@ -269,13 +268,7 @@ fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(Te
 /// one definition per skill the URL yielded.
 fn rebase_layer(config: &mut TemplateConfig, dir: &Path, manifest: &SourceManifest) -> Result<()>
 {
-    let mut mappings: Vec<&mut FileMapping> = Vec::new();
-    mappings.extend(config.preamble.iter_mut().chain(config.principles.iter_mut()).chain(config.mission.iter_mut()));
-    mappings.extend(config.languages.values_mut().flat_map(|lang| lang.files.iter_mut()));
-    mappings.extend(config.shared.values_mut().flat_map(|group| group.files.iter_mut()));
-    mappings.extend(config.integration.values_mut().flat_map(|group| group.files.iter_mut()));
-    mappings.extend(config.agents.values_mut().flat_map(|agent| agent.instructions.iter_mut().chain(agent.prompts.iter_mut())));
-    for mapping in mappings
+    for mapping in config.file_mappings_mut()
     {
         mapping.source = rebase_file_source(&mapping.source, dir)?;
     }
@@ -284,11 +277,7 @@ fn rebase_layer(config: &mut TemplateConfig, dir: &Path, manifest: &SourceManife
         main.source = rebase_file_source(&main.source, dir)?;
     }
 
-    let mut skill_lists: Vec<&mut Vec<SkillDefinition>> = vec![&mut config.skills];
-    skill_lists.extend(config.languages.values_mut().map(|lang| &mut lang.skills));
-    skill_lists.extend(config.shared.values_mut().map(|group| &mut group.skills));
-    skill_lists.extend(config.agents.values_mut().map(|agent| &mut agent.skills));
-    for skills in skill_lists
+    for skills in config.skill_lists_mut()
     {
         let mut rebased = Vec::with_capacity(skills.len());
         for skill in skills.drain(..)
@@ -385,6 +374,8 @@ impl Merger<'_>
 
     fn merge(&mut self, base: &mut TemplateConfig, layer: TemplateConfig)
     {
+        // Computed before the layer's file lists are moved out below.
+        let winners: BTreeMap<String, SkillDefinition> = layer.shared_skill_lists().flatten().map(|skill| (skill.derive_name().to_string(), skill.clone())).collect();
         // Layer sources point into the layer's own cache, so a replaced definition always differs.
         if let Some(previous) = layer.main.and_then(|main| base.main.replace(main))
         {
@@ -396,17 +387,7 @@ impl Merger<'_>
 
         // Settle shared-list skills globally first: the layer's definition of a name replaces it in
         // every top-level, language and shared list of the base, keeping one source per install slot.
-        let winners: BTreeMap<String, SkillDefinition> = layer
-            .skills
-            .iter()
-            .chain(layer.languages.values().flat_map(|lang| &lang.skills))
-            .chain(layer.shared.values().flat_map(|group| &group.skills))
-            .map(|skill| (skill.derive_name().to_string(), skill.clone()))
-            .collect();
-        let mut base_lists: Vec<&mut Vec<SkillDefinition>> = vec![&mut base.skills];
-        base_lists.extend(base.languages.values_mut().map(|lang| &mut lang.skills));
-        base_lists.extend(base.shared.values_mut().map(|group| &mut group.skills));
-        for list in base_lists
+        for list in base.shared_skill_lists_mut()
         {
             for skill in list.iter_mut()
             {

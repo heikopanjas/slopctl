@@ -1,17 +1,15 @@
 //! Doctor command - checks for stale or broken managed files in the workspace
 
 use std::{
-    collections::HashSet,
     fs,
     path::{Path, PathBuf}
 };
 
 use owo_colors::OwoColorize;
 
-use super::{TemplateManager, smart::SmartIssueKind};
+use super::TemplateManager;
 use crate::{
     Result,
-    agent_overlay::load_effective_catalogs,
     file_tracker::{FileStatus, FileTracker},
     template_engine,
     ui::Mark,
@@ -31,6 +29,40 @@ enum IssueKind
     /// File is tracked and present, but the current catalog no longer provides it (informational);
     /// carries the recorded template system when that system is not configured here
     OrphanedFile(Option<String>)
+}
+
+impl IssueKind
+{
+    /// True for problems doctor can fix (missing files, leftover markers); the others are informational
+    fn is_error(&self) -> bool
+    {
+        matches!(self, Self::MissingFile | Self::UnmergedTemplate)
+    }
+
+    /// Report label, e.g. `Missing:`
+    fn label(&self) -> &'static str
+    {
+        match self
+        {
+            | Self::MissingFile => "Missing:",
+            | Self::UnmergedTemplate => "Unmerged:",
+            | Self::ModifiedFile => "Modified:",
+            | Self::OrphanedFile(_) => "Orphaned:"
+        }
+    }
+
+    /// Explanation after the path, e.g. `(tracked but deleted)`
+    fn note(&self) -> String
+    {
+        match self
+        {
+            | Self::MissingFile => "(tracked but deleted)".to_string(),
+            | Self::UnmergedTemplate => "(template marker still present)".to_string(),
+            | Self::ModifiedFile => "(changed since install)".to_string(),
+            | Self::OrphanedFile(Some(origin)) => format!("(from template system '{}', which is not configured here)", origin),
+            | Self::OrphanedFile(None) => "(no longer provided by the templates)".to_string()
+        }
+    }
 }
 
 /// A single detected issue in the workspace
@@ -63,11 +95,10 @@ impl TemplateManager
     pub fn doctor(&self, fix: bool, dry_run: bool, verbose: bool, smart: bool) -> Result<()>
     {
         let workspace = &self.workspace;
-        let _ = self.try_migrate_tracker(workspace, fix == true && dry_run == false);
-        let mut tracker = FileTracker::open(workspace, &self.ui, self.now)?;
+        let mut tracker = self.open_tracker(fix == true && dry_run == false)?;
 
         let mut issues = self.collect_issues(&tracker, workspace, verbose)?;
-        issues.extend(self.collect_orphans(&tracker, workspace).into_iter().map(|(path, origin)| DoctorIssue { kind: IssueKind::OrphanedFile(origin), path }));
+        issues.extend(self.collect_orphans(&tracker).into_iter().map(|(path, origin)| DoctorIssue { kind: IssueKind::OrphanedFile(origin), path }));
 
         if issues.is_empty() == true
         {
@@ -103,31 +134,16 @@ impl TemplateManager
 
         for issue in issues
         {
-            let rel = display_path(&issue.path, workspace);
-            match &issue.kind
+            let kind = &issue.kind;
+            let (mark, label, rel) = if kind.is_error() == true
             {
-                | IssueKind::MissingFile =>
-                {
-                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Missing:".red(), rel.red(), "(tracked but deleted)".dimmed()));
-                }
-                | IssueKind::UnmergedTemplate =>
-                {
-                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Unmerged:".red(), rel.red(), "(template marker still present)".dimmed()));
-                }
-                | IssueKind::ModifiedFile =>
-                {
-                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Modified:".yellow(), rel.yellow(), "(changed since install)".dimmed()));
-                }
-                | IssueKind::OrphanedFile(origin) =>
-                {
-                    let note = match origin
-                    {
-                        | Some(origin) => format!("(from template system '{}', which is not configured here)", origin),
-                        | None => "(no longer provided by the templates)".to_string()
-                    };
-                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Orphaned:".yellow(), rel.yellow(), note.dimmed()));
-                }
+                (Mark::Fail, kind.label().red().to_string(), display_path(&issue.path, workspace).red().to_string())
             }
+            else
+            {
+                (Mark::Warn, kind.label().yellow().to_string(), display_path(&issue.path, workspace).yellow().to_string())
+            };
+            self.ui.item(mark, &format!("{} {} {}", label, rel, kind.note().dimmed()));
         }
 
         let count = |kind: fn(&IssueKind) -> bool| issues.iter().filter(|issue| kind(&issue.kind) == true).count();
@@ -136,20 +152,20 @@ impl TemplateManager
         let modified = count(|kind| matches!(kind, IssueKind::ModifiedFile));
         let orphaned = count(|kind| matches!(kind, IssueKind::OrphanedFile(_)));
         let summaries = [
-            (missing, "✗".red().to_string(), format!("stale tracker entr{}", plural(missing, "y", "ies"))),
-            (unmerged, "✗".red().to_string(), format!("file{} with unmerged template marker", plural(unmerged, "", "s"))),
-            (modified, "!".yellow().to_string(), format!("modified file{} (no automatic fix available)", plural(modified, "", "s"))),
+            (missing, Mark::Fail, format!("stale tracker entr{}", plural(missing, "y", "ies"))),
+            (unmerged, Mark::Fail, format!("file{} with unmerged template marker", plural(unmerged, "", "s"))),
+            (modified, Mark::Warn, format!("modified file{} (no automatic fix available)", plural(modified, "", "s"))),
             (
                 orphaned,
-                "!".yellow().to_string(),
+                Mark::Warn,
                 format!("orphaned file{} (remove with 'slopctl remove --source <id>', '--lang' or '--agent', or delete manually)", plural(orphaned, "", "s"))
             )
         ];
 
         self.ui.blank();
-        for (count, icon, text) in summaries.iter().filter(|(count, ..)| *count > 0)
+        for (count, mark, text) in summaries.iter().filter(|(count, ..)| *count > 0)
         {
-            self.ui.line(&format!("  {} {} {}", icon, count, text));
+            self.ui.item(*mark, &format!("{} {}", count, text));
         }
     }
 
@@ -227,21 +243,7 @@ impl TemplateManager
                 {
                     for issue in &smart_issues
                     {
-                        match &issue.kind
-                        {
-                            | SmartIssueKind::Contradiction =>
-                            {
-                                self.ui.line(&format!("  {} {} {}", "!".red(), "Contradiction:    ".red(), issue.description.red()));
-                            }
-                            | SmartIssueKind::StaleReference =>
-                            {
-                                self.ui.item(Mark::Warn, &format!("{} {}", "Stale reference:  ".yellow(), issue.description.yellow()));
-                            }
-                            | SmartIssueKind::UnclearInstruction =>
-                            {
-                                self.ui.item(Mark::Info, &format!("{} {}", "Unclear:          ".blue(), issue.description.blue()));
-                            }
-                        }
+                        self.ui.line(&issue.kind.report_line(&issue.description));
                     }
                 }
             }
@@ -261,12 +263,11 @@ impl TemplateManager
     ///
     /// Each orphan carries its recorded template system id when that system is not part of the
     /// effective catalog, e.g. a teammate's private layer.
-    pub(super) fn collect_orphans(&self, tracker: &FileTracker, workspace: &Path) -> Vec<(PathBuf, Option<String>)>
+    pub(super) fn collect_orphans(&self, tracker: &FileTracker) -> Vec<(PathBuf, Option<String>)>
     {
         require!(self.has_global_templates() == true, Vec::new());
 
-        let resolved = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)
-            .and_then(|catalogs| self.resolve_workspace_sets(&catalogs, tracker, workspace, None, None, false, true).map(|sets| (catalogs, sets)));
+        let resolved = self.catalogs().and_then(|catalogs| self.resolve_workspace_sets(&catalogs, tracker, None, None, None).map(|sets| (catalogs, sets)));
         let (catalogs, sets) = match resolved
         {
             | Ok(resolved) => resolved,
@@ -276,13 +277,12 @@ impl TemplateManager
                 return Vec::new();
             }
         };
-        let provided: HashSet<PathBuf> = sets.iter().flat_map(|set| set.files.iter().map(|entry| normalize_path(&entry.target))).collect();
+        let provided = super::partial_update::target_set(&sets);
 
         let mut orphans: Vec<(PathBuf, Option<String>)> = tracker
-            .get_entries()
-            .into_iter()
+            .absolute_entries()
             .filter(|(_, metadata)| metadata.category != "main")
-            .map(|(rel_path, metadata)| (normalize_path(&workspace.join(rel_path)), metadata.origin.clone()))
+            .map(|(path, metadata)| (normalize_path(&path), metadata.origin.clone()))
             .filter(|(path, _)| path.exists() == true && provided.contains(path) == false)
             .map(|(path, origin)| (path, origin.filter(|id| catalogs.systems.contains(id) == false)))
             .collect();

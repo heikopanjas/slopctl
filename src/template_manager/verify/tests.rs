@@ -78,7 +78,7 @@ fn test_verify_local_integrity_present_files() -> anyhow::Result<()>
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
 
     let manager = crate::test_support::manager(data_dir.path().to_path_buf());
-    let config = crate::template_engine::load_template_config(data_dir.path())?;
+    let config = crate::bom::TemplateConfig::load(data_dir.path())?;
     let mut issues: Vec<String> = Vec::new();
 
     manager.verify_local_integrity(&config, &manager.config_dir.clone(), &mut issues);
@@ -97,7 +97,7 @@ fn test_verify_local_integrity_missing_file() -> anyhow::Result<()>
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
 
     let manager = crate::test_support::manager(data_dir.path().to_path_buf());
-    let config = crate::template_engine::load_template_config(data_dir.path())?;
+    let config = crate::bom::TemplateConfig::load(data_dir.path())?;
     let mut issues: Vec<String> = Vec::new();
 
     manager.verify_local_integrity(&config, &manager.config_dir.clone(), &mut issues);
@@ -152,7 +152,7 @@ fn test_collect_duplicate_target_issues_no_dups() -> anyhow::Result<()>
         "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus:\n    instructions:\n      - source: instructions.md\n        \
          target: '$workspace/.bogus/instructions.md'\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
-    let config = crate::template_engine::load_template_config(data_dir.path())?;
+    let config = crate::bom::TemplateConfig::load(data_dir.path())?;
 
     let issues = collect_duplicate_target_issues(&config, data_dir.path());
     assert!(issues.is_empty() == true);
@@ -170,7 +170,7 @@ fn test_collect_duplicate_target_issues_allows_cross_language_targets() -> anyho
         "      - source: cppscript-editor-config.ini\n        target: '$workspace/.editorconfig'\n"
     );
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
-    let config = crate::template_engine::load_template_config(data_dir.path())?;
+    let config = crate::bom::TemplateConfig::load(data_dir.path())?;
 
     let issues = collect_duplicate_target_issues(&config, data_dir.path());
 
@@ -189,7 +189,7 @@ fn test_collect_duplicate_target_issues_rejects_same_language_duplicate() -> any
         "      - source: rpp-editor-config-alt.ini\n        target: '$workspace/.editorconfig'\n"
     );
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
-    let config = crate::template_engine::load_template_config(data_dir.path())?;
+    let config = crate::bom::TemplateConfig::load(data_dir.path())?;
 
     let issues = collect_duplicate_target_issues(&config, data_dir.path());
 
@@ -209,7 +209,7 @@ fn test_collect_duplicate_target_issues_instructions_exempt() -> anyhow::Result<
         "      - source: rpp.md\n        target: '$instructions'\n", "      - source: rpp-style.md\n        target: '$instructions'\n"
     );
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
-    let config = crate::template_engine::load_template_config(data_dir.path())?;
+    let config = crate::bom::TemplateConfig::load(data_dir.path())?;
 
     let issues = collect_duplicate_target_issues(&config, data_dir.path());
     assert!(issues.is_empty() == true, "instructions targets must not be flagged: {:?}", issues);
@@ -235,7 +235,7 @@ fn catalogs_with_overlay(templates: &str, overlay: Option<&str>) -> anyhow::Resu
         fs::write(dir.join("agent.yml"), content)?;
         fs::write(dir.join("fake.md"), "x")?;
     }
-    let catalogs = load_effective_catalogs(data_dir.path(), None, workspace.path())?;
+    let catalogs = crate::agent_overlay::load_effective_catalogs(data_dir.path(), None, workspace.path())?;
     Ok((data_dir, workspace, catalogs))
 }
 

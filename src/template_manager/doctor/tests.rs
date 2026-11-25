@@ -255,16 +255,13 @@ fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow
     track(&mut tracker, &manager.workspace, "dropped.md", Some("# Dropped\n"), "language");
     tracker.save()?;
 
-    let orphans = manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?, &manager.workspace);
+    let orphans = manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?);
     let origins: Vec<Option<&str>> = orphans.iter().map(|(_, origin)| origin.as_deref()).collect();
     assert_eq!(origins, [None, Some("private-layer")]);
     manager.doctor(false, false, false, false)?;
 
     fs::write(config_dir.path().join("templates.yml"), "version: [broken")?;
-    assert!(
-        manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?, &manager.workspace).is_empty() == true,
-        "a broken catalog skips the check"
-    );
+    assert!(manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?).is_empty() == true, "a broken catalog skips the check");
     Ok(())
 }
 

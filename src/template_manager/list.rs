@@ -10,7 +10,7 @@ use owo_colors::OwoColorize;
 use super::TemplateManager;
 use crate::{
     Result, agent_defaults,
-    agent_overlay::{EffectiveCatalogs, load_effective_catalogs, load_effective_catalogs_lenient},
+    agent_overlay::EffectiveCatalogs,
     bom::{self, BillOfMaterials, TemplateConfig},
     file_tracker::FileTracker,
     template_engine::{self, AGENTS_MD},
@@ -23,8 +23,7 @@ impl TemplateManager
     pub(super) fn installed_agent_names(&self, workspace: &std::path::Path) -> Result<Vec<String>>
     {
         // Detection only needs the agent catalog, so a missing templates.yml is tolerated.
-        let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), workspace)?;
-        self.ui.warnings(&catalogs.warnings);
+        let catalogs = self.catalogs_lenient()?;
         Ok(agent_defaults::detect_all_installed_agents_from_catalog(&catalogs.agents, workspace))
     }
 
@@ -93,7 +92,7 @@ impl TemplateManager
     fn list_workspace(&self, verbose: bool) -> Result<()>
     {
         let current_dir = &self.workspace;
-        let _ = self.try_migrate_tracker(current_dir, false);
+        let _ = self.try_migrate_tracker(false);
 
         self.ui.heading("slopctl status");
         self.ui.blank();
@@ -104,7 +103,7 @@ impl TemplateManager
         {
             self.ui.item(Mark::Ok, &format!("Installed at: {}", self.config_dir.display().to_string().yellow()));
 
-            if let Ok(catalogs) = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), current_dir)
+            if let Ok(catalogs) = self.catalogs()
             {
                 let config = &catalogs.templates;
                 self.ui.item(Mark::Info, &format!("Template version: {}", config.version.to_string().green()));
@@ -193,7 +192,7 @@ impl TemplateManager
 
         if verbose == true
         {
-            let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), current_dir).ok();
+            let catalogs = self.catalogs().ok();
             let managed_files = Self::collect_managed_files(current_dir, catalogs.as_ref().map(|c| &c.templates), &file_tracker, &agents_md_path);
 
             self.ui.blank();
@@ -243,7 +242,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace)?;
+        let catalogs = self.catalogs()?;
         let config = &catalogs.templates;
         let layered = catalogs.systems.systems.len() > 1;
 

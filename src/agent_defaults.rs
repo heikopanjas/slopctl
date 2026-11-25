@@ -160,10 +160,10 @@ pub fn get_workspace_marker_dirs_from_catalog(catalog: &AgentCatalog, agent: &st
     get_catalog_entry(catalog, agent).map(|entry| entry.markers.iter().map(|marker| workspace.join(marker)).collect()).unwrap_or_default()
 }
 
-/// Return the names of all agents in a specific catalog
-pub fn list_agent_names_from_catalog(catalog: &AgentCatalog) -> Vec<&str>
+/// Return the workspace marker directories of every agent in a catalog
+pub fn all_workspace_marker_dirs(catalog: &AgentCatalog, workspace: &Path) -> Vec<PathBuf>
 {
-    catalog.agents.iter().map(|entry| entry.name.as_str()).collect()
+    catalog.agents.iter().flat_map(|entry| entry.markers.iter().map(|marker| workspace.join(marker))).collect()
 }
 
 /// Detect all agents installed in a workspace using a specific catalog

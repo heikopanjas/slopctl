@@ -59,10 +59,22 @@ fn test_resolve_defaults_source_returns_the_default() -> Result<()>
 }
 
 #[test]
+fn test_config_action_from_flags_picks_by_precedence()
+{
+    let pair = || vec!["merge.model".to_string(), "m".to_string()];
+    let key = || Some("merge.provider".to_string());
+    assert_eq!(ConfigAction::from_flags(key(), pair(), true, key()), ConfigAction::List, "--list wins");
+    assert_eq!(ConfigAction::from_flags(key(), pair(), false, key()), ConfigAction::Set("merge.model".into(), "m".into()), "--set wins over --delete");
+    assert_eq!(ConfigAction::from_flags(None, vec![], false, Some("merge.model".into())), ConfigAction::Delete("merge.model".into()));
+    assert_eq!(ConfigAction::from_flags(key(), vec![], false, None), ConfigAction::Get("merge.provider".into()));
+    assert_eq!(ConfigAction::from_flags(None, vec![], false, None), ConfigAction::Help);
+}
+
+#[test]
 fn test_handle_config_list_empty_workspace() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    handle_config(&temp_manager(&dir), None, vec![], true, None, false)
+    handle_config(&temp_manager(&dir), ConfigAction::from_flags(None, vec![], true, None), false)
 }
 
 #[test]
@@ -70,9 +82,9 @@ fn test_handle_config_set_and_get() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    handle_config(&manager, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, None), false)?;
     assert!(crate::config::Config::get_workspace_path(&manager.workspace).exists() == true, "--set writes the workspace config");
-    handle_config(&manager, Some("merge.provider".into()), vec![], false, None, false)
+    handle_config(&manager, ConfigAction::from_flags(Some("merge.provider".into()), vec![], false, None), false)
 }
 
 #[test]
@@ -80,8 +92,8 @@ fn test_handle_config_delete() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    handle_config(&manager, None, vec!["merge.provider".into(), "ollama".into()], false, None, false)?;
-    handle_config(&manager, None, vec![], false, Some("merge.provider".into()), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, None), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], false, Some("merge.provider".into())), false)?;
     assert!(crate::config::Config::load_workspace(&manager.workspace)?.get("merge.provider").is_none() == true);
     Ok(())
 }
@@ -92,7 +104,7 @@ fn test_handle_config_global_list() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     let global = tempfile::TempDir::new()?;
     let manager = TemplateManager { global_dir: Some(global.path().to_path_buf()), ..temp_manager(&dir) };
-    handle_config(&manager, None, vec![], true, None, true)
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], true, None), true)
 }
 
 /// Command-line arguments as `run_with_manager` takes them
@@ -498,7 +510,7 @@ fn test_remove_command_needs_a_target_and_accepts_each_kind() -> Result<()>
 #[test]
 fn test_template_source_display_names_ref_and_path() -> Result<()>
 {
-    let source = TemplateSource {
+    let source = SourceChoice {
         uri:           "git@host:org/repo.git".into(),
         git_ref:       Some("develop".into()),
         path:          Some("templates".into()),

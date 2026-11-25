@@ -4,6 +4,38 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-26 (v23.5.0, command-level DRY)
+
+- refactor phase 4: `TemplateManager` session helpers (`catalogs`,
+  `catalogs_lenient`, `effective_config`, `require_global_templates`,
+  `open_tracker`) replace the argument lists repeated at every command
+- `TemplateConfig::load` and its section walks replace hand-written
+  loops; `EffectiveCatalogs::require_known_language`, tracker absolute
+  entries, `is_current` and `has_local_changes` replace inline copies
+- `update` and `update --file`/`--skill` share `resolve_workspace_sets`;
+  a `SkipReport` prints what a full update left alone
+- `remove`, `verify` and `doctor` share preview, confirmation, section
+  and issue helpers; GitHub skill discovery and raw URLs exist once
+- LLM streams are parsed by functions that read any `BufRead`, tested
+  from byte slices; `app.rs` splits `run_init`/`run_templates` out of
+  `run`, shares fallback handling, and decides `config` actions in the
+  pure `ConfigAction::from_flags`
+- behavior: `update --file`/`--skill` now resolve every installed
+  language instead of only the alphabetically first (SPEC-32 resolved)
+- behavior: `merge` splits at a standalone changelog marker line, so a
+  mention of the marker in running text no longer cuts the document
+  (SPEC-17, merge part resolved)
+- not done from the plan: three catalog walks stay hand-written because
+  they need a fixed order or a subset; `templates` keeps its own runner
+  instead of one table with `agents`/`models`, whose messages differ;
+  `handle_config` stays in `app.rs`; `describe_origin_switch` is not
+  hoisted, which would have reported switches for files left alone
+- rationale: one copy of each command step; the parsers and the config
+  action logic are now testable without HTTP or a workspace
+- phase 3 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.4.12 to 23.5.0 (MINOR - partial update scope and
+  merge split behavior change, as the plan notes)
+
 ### 2026-11-26 (v23.4.12, core DRY)
 
 - refactor phase 3: config keys live in one table (`SCALAR_KEYS` with

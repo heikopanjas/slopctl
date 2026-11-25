@@ -421,6 +421,8 @@ Every assembled AGENTS.md lacks the marker, so it counts as customized from the 
 >
 >
 > **Proposal.** One function decides protection, line-based, on the target. `merge` splits with the same function. Skill files go through the same check.
+>
+> **Partly resolved in v23.5.0.** `merge` splits with `template_engine::split_at_changelog`, which cuts at the first line whose trimmed text is the marker, the rule `file_contains_changelog_marker` uses. A mention of the marker in running text no longer cuts the document. The `update --file` source check and the unchecked `update --skill` path are still open.
 
 ---
 
@@ -684,7 +686,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 |---|---|
 | `--file` | Workspace path to refresh. Repeatable. Selects partial mode. |
 | `-s`, `--skill` | Skill name to refresh. Repeatable. Selects partial mode. |
-| `-l`, `--lang` | Bare: replaces the installed languages. Partial: replaces the single installed language. Must exist in the catalog; need not be installed. |
+| `-l`, `--lang` | Replaces the installed languages, in bare and partial mode. Must exist in the catalog; need not be installed. |
 | `-a`, `--agent` | Bare: must be installed, else error. Partial: must exist in the catalog. |
 | `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection or the agent creation gate. |
 | `-n`, `--dry-run` | Show the plan, write nothing. |
@@ -705,7 +707,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 6. Write, prune stale copies (modified and merged ones only with `--force`), save the tracker.
 
 **Partial update** (`update_partial`, `partial_update.rs:45`):
-1. Same setup. Language is `--lang` or the first installed language. Agents are the effective agent scope.
+1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every detected agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
 2. `--file` matches language files, integration files, agent instructions and prompts. `--skill` matches agent, language and top-level skills. A missing cached source is a hard error.
 3. Errors: AGENTS.md selected; selected source contains the changelog marker; a file inside a skill directory (use `--skill`); no match (lists what exists).
 4. Any modified, merged or untracked target without `--force` fails the whole run.
@@ -722,6 +724,8 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 > **Problem.** Partial update uses `get_installed_language()`, which returns the alphabetically first installed language (`file_tracker.rs:411`). In a Rust and Swift workspace `update --skill swift-coding-conventions` fails with "No template match" unless `--lang swift` is given. Bare update iterates all languages.
 >
 > **Proposal.** Partial update resolves against every installed language, exactly like bare update, and filters by selector afterwards.
+>
+> **Resolved in v23.5.0.** `update_partial` calls `resolve_workspace_sets` with its selectors, the same resolution bare update uses, so every installed language takes part. `test_update_skill_resolves_every_installed_language` refreshes a Rust++ skill in a Rust++ and CppScript workspace without `--lang`.
 
 > <a id="spec-33"></a>**SPEC-33** · P2 · update
 >
@@ -1116,7 +1120,7 @@ All issues are open unless marked resolved.
 | [SPEC-14](#spec-14) | P1 | atomicity | tracker saved once; unrecord before delete | write then record |
 | [SPEC-15](#spec-15) | P1 | AGENTS.md | three definitions of customized; CRLF marker | two-hash status |
 | [SPEC-16](#spec-16) | P1 | AGENTS.md | assembled from flags only; languages and mission lost | assemble from installed state |
-| [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | one line-based check |
+| [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | **merge split resolved in v23.5.0**; one line-based check for the rest |
 | [SPEC-18](#spec-18) | P1 | terminology | "adopt" has three meanings | **resolved in v23.3.6** |
 | [SPEC-19](#spec-19) | P1 | installed | markers vs tracker; detected agents become installed via skills | tracker only (10.1) |
 | [SPEC-20](#spec-20) | P1 | skills | top-level skill owners taken from flags | workspace owner |
@@ -1125,7 +1129,7 @@ All issues are open unless marked resolved.
 | [SPEC-24](#spec-24) | P1 | skills | hydration covers one case, fails on dropped language | placement (10.2) |
 | [SPEC-26](#spec-26) | P1 | update | `--skill` matches through unrelated URL skills | fetch-time names |
 | [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | require installed |
-| [SPEC-32](#spec-32) | P1 | update | partial update sees one language | all installed languages |
+| [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
 | [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | duplicate-target check |
 | [SPEC-36](#spec-36) | P1 | merge | no language fallback | all installed languages |
 | [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | release in every mode |

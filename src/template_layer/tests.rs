@@ -56,7 +56,7 @@ impl Fixture
 
     fn apply(&self, specs: &[LayerSpec], lenient: bool) -> Result<(TemplateConfig, AgentCatalog, TemplateSystems)>
     {
-        let mut templates = load_template_config(&self.config_dir)?;
+        let mut templates = crate::bom::TemplateConfig::load(&self.config_dir)?;
         let mut agents = AgentCatalog::default();
         let layers: Vec<(LayerSpec, ConfigScope)> = specs.iter().map(|spec| (spec.clone(), ConfigScope::Global)).collect();
         let systems = apply_layers(&mut templates, &mut agents, &self.config_dir, &layers, lenient)?;
@@ -339,7 +339,7 @@ fn test_apply_layers_records_a_replaced_main_template_and_agent_defaults() -> an
                     $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
     fs::write(layer_cache_dir(&fixture.config_dir, "fake-layer").join(AGENT_DEFAULTS_FILE), defaults)?;
 
-    let mut templates = load_template_config(&fixture.config_dir)?;
+    let mut templates = crate::bom::TemplateConfig::load(&fixture.config_dir)?;
     let mut agents = agent_defaults::parse_agent_catalog(&defaults.replace("true", "false"))?;
     let systems = apply_layers(&mut templates, &mut agents, &fixture.config_dir, &[(spec, ConfigScope::Workspace)], false)?;
 

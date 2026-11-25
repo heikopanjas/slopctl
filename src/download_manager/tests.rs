@@ -19,7 +19,7 @@ fn test_collect_url_skill_sources_collects_urls()
     let mut config = empty_config();
     config.skills = vec![make_skill("local", "skills/local-skill"), make_skill("remote", "https://github.com/user/repo")];
 
-    let sources = DownloadManager::collect_url_skill_sources(&config);
+    let sources: Vec<&str> = config.url_skill_sources().into_iter().collect();
     assert_eq!(sources, vec!["https://github.com/user/repo"]);
 }
 

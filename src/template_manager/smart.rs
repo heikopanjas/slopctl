@@ -2,8 +2,10 @@
 
 use std::fs;
 
+use owo_colors::OwoColorize;
+
 use super::TemplateManager;
-use crate::{Result, file_tracker::FileTracker, llm::ChatMessage, template_engine::AGENTS_MD};
+use crate::{Result, llm::ChatMessage, template_engine::AGENTS_MD, ui::Mark};
 
 /// Kind of issue detected by the smart doctor analysis
 #[derive(Debug)]
@@ -15,6 +17,20 @@ pub enum SmartIssueKind
     StaleReference,
     /// An instruction that is ambiguous or difficult to follow correctly
     UnclearInstruction
+}
+
+impl SmartIssueKind
+{
+    /// The indented report line for an issue of this kind with `description`
+    pub fn report_line(&self, description: &str) -> String
+    {
+        match self
+        {
+            | Self::Contradiction => format!("  {} {} {}", "!".red(), "Contradiction:    ".red(), description.red()),
+            | Self::StaleReference => format!("  {} {} {}", Mark::Warn.render(), "Stale reference:  ".yellow(), description.yellow()),
+            | Self::UnclearInstruction => format!("  {} {} {}", Mark::Info.render(), "Unclear:          ".blue(), description.blue())
+        }
+    }
 }
 
 /// An issue detected by AI-assisted linting of instruction files
@@ -80,16 +96,10 @@ impl TemplateManager
         let client = self.llm_client()?;
 
         let workspace = &self.workspace;
-        let _ = self.try_migrate_tracker(workspace, false);
-        let tracker = FileTracker::open(workspace, &self.ui, self.now)?;
+        let tracker = self.open_tracker(false)?;
 
         // Find the installed AGENTS.md (category "main") or fall back to workspace root
-        let agents_md_path = tracker
-            .get_entries()
-            .into_iter()
-            .find(|(_, meta)| meta.category == "main")
-            .map(|(rel_path, _)| workspace.join(rel_path))
-            .unwrap_or_else(|| workspace.join(AGENTS_MD));
+        let agents_md_path = tracker.absolute_entries_by_category("main").next().map(|(path, _)| path).unwrap_or_else(|| workspace.join(AGENTS_MD));
 
         require!(agents_md_path.exists() == true, Err(anyhow::anyhow!("No AGENTS.md found in workspace. Run 'slopctl init' first.")));
 

@@ -258,82 +258,16 @@ impl LlmClient
             request = request.bearer_auth(key);
         }
 
-        let response = request.send()?;
-        let status = response.status();
-
-        if status.is_success() == false
-        {
-            let error_body = response.text().unwrap_or_default();
-            return Err(anyhow::anyhow!("{} API error ({}): {}", self.provider_name(), status, error_body));
-        }
-
-        let mut content = String::new();
-        let mut input_tokens: Option<u64> = None;
-        let mut output_tokens: Option<u64> = None;
-        let mut stop_reason: Option<String> = None;
-
+        let response = check_status(request.send()?, self.provider_name())?;
+        let mut reader = BufReader::new(response);
         if self.provider == Provider::Ollama
         {
-            let reader = BufReader::new(response);
-            for line in reader.lines()
-            {
-                let line = line?;
-                if line.is_empty() == true
-                {
-                    continue;
-                }
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&line)
-                {
-                    if let Some(text) = json["message"]["content"].as_str()
-                    {
-                        content.push_str(text);
-                        on_chunk(text);
-                    }
-                    if json["done"].as_bool() == Some(true)
-                    {
-                        input_tokens = json["prompt_eval_count"].as_u64();
-                        output_tokens = json["eval_count"].as_u64();
-                        stop_reason = json["done_reason"].as_str().map(|s| s.to_string());
-                    }
-                }
-            }
+            parse_ollama_stream(&mut reader, on_chunk)
         }
         else
         {
-            let reader = BufReader::new(response);
-            for line in reader.lines()
-            {
-                let line = line?;
-                if line.starts_with("data: ") == false
-                {
-                    continue;
-                }
-                let data = &line[6..];
-                if data == "[DONE]"
-                {
-                    break;
-                }
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
-                {
-                    if let Some(text) = json["choices"][0]["delta"]["content"].as_str()
-                    {
-                        content.push_str(text);
-                        on_chunk(text);
-                    }
-                    if let Some(reason) = json["choices"][0]["finish_reason"].as_str()
-                    {
-                        stop_reason = Some(reason.to_string());
-                    }
-                    if let Some(usage) = json["usage"].as_object()
-                    {
-                        input_tokens = usage.get("prompt_tokens").and_then(|v| v.as_u64());
-                        output_tokens = usage.get("completion_tokens").and_then(|v| v.as_u64());
-                    }
-                }
-            }
+            parse_openai_sse(&mut reader, on_chunk)
         }
-
-        Ok(ChatResponse { content, input_tokens, output_tokens, stop_reason })
     }
 
     /// Streaming Anthropic Messages API
@@ -362,58 +296,133 @@ impl LlmClient
             .json(&body)
             .send()?;
 
-        let status = response.status();
+        parse_anthropic_sse(&mut BufReader::new(check_status(response, "Anthropic")?), on_chunk)
+    }
+}
 
-        if status.is_success() == false
+/// Returns the response of a successful request, otherwise an error with the provider's error body
+///
+/// # Errors
+///
+/// Returns `<label> API error (<status>): <body>` for a non-success status
+fn check_status(response: reqwest::blocking::Response, label: &str) -> Result<reqwest::blocking::Response>
+{
+    let status = response.status();
+    require!(status.is_success() == true, Err(anyhow::anyhow!("{} API error ({}): {}", label, status, response.text().unwrap_or_default())));
+    Ok(response)
+}
+
+/// Calls `on_json` for every JSON payload of a server-sent event stream, up to a `[DONE]` event
+///
+/// Lines that are not `data:` events and payloads that are not JSON are skipped.
+///
+/// # Errors
+///
+/// Returns an error if a line cannot be read
+fn for_each_sse_json(reader: &mut dyn BufRead, on_json: &mut dyn FnMut(&serde_json::Value)) -> Result<()>
+{
+    for line in reader.lines()
+    {
+        let line = line?;
+        if let Some(data) = line.strip_prefix("data: ")
         {
-            let error_body = response.text().unwrap_or_default();
-            return Err(anyhow::anyhow!("Anthropic API error ({}): {}", status, error_body));
-        }
-
-        let mut content = String::new();
-        let mut input_tokens: Option<u64> = None;
-        let mut output_tokens: Option<u64> = None;
-        let mut stop_reason: Option<String> = None;
-
-        let reader = BufReader::new(response);
-        for line in reader.lines()
-        {
-            let line = line?;
-            if line.starts_with("data: ") == false
+            if data == "[DONE]"
             {
-                continue;
+                break;
             }
-            let data = &line[6..];
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
             {
-                let event_type = json["type"].as_str().unwrap_or("");
-                match event_type
-                {
-                    | "message_start" =>
-                    {
-                        input_tokens = json["message"]["usage"]["input_tokens"].as_u64();
-                    }
-                    | "content_block_delta" =>
-                    {
-                        if let Some(text) = json["delta"]["text"].as_str()
-                        {
-                            content.push_str(text);
-                            on_chunk(text);
-                        }
-                    }
-                    | "message_delta" =>
-                    {
-                        output_tokens = json["delta"]["usage"]["output_tokens"].as_u64().or(json["usage"]["output_tokens"].as_u64());
-                        stop_reason = json["delta"]["stop_reason"].as_str().map(|s| s.to_string());
-                    }
-                    | _ =>
-                    {}
-                }
+                on_json(&json);
             }
         }
-
-        Ok(ChatResponse { content, input_tokens, output_tokens, stop_reason })
     }
+    Ok(())
+}
+
+/// Reads an Ollama stream: one JSON object per line, the last one (`done`) with usage
+///
+/// # Errors
+///
+/// Returns an error if a line cannot be read
+fn parse_ollama_stream(reader: &mut dyn BufRead, on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
+{
+    let mut response = ChatResponse { content: String::new(), input_tokens: None, output_tokens: None, stop_reason: None };
+    for line in reader.lines()
+    {
+        let line = line?;
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&line)
+        {
+            if let Some(text) = json["message"]["content"].as_str()
+            {
+                response.content.push_str(text);
+                on_chunk(text);
+            }
+            if json["done"].as_bool() == Some(true)
+            {
+                response.input_tokens = json["prompt_eval_count"].as_u64();
+                response.output_tokens = json["eval_count"].as_u64();
+                response.stop_reason = json["done_reason"].as_str().map(str::to_string);
+            }
+        }
+    }
+    Ok(response)
+}
+
+/// Reads an OpenAI-compatible event stream (OpenAI, Mistral): content deltas, finish reason, usage
+///
+/// # Errors
+///
+/// Returns an error if a line cannot be read
+fn parse_openai_sse(reader: &mut dyn BufRead, on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
+{
+    let mut response = ChatResponse { content: String::new(), input_tokens: None, output_tokens: None, stop_reason: None };
+    for_each_sse_json(reader, &mut |json| {
+        if let Some(text) = json["choices"][0]["delta"]["content"].as_str()
+        {
+            response.content.push_str(text);
+            on_chunk(text);
+        }
+        if let Some(reason) = json["choices"][0]["finish_reason"].as_str()
+        {
+            response.stop_reason = Some(reason.to_string());
+        }
+        if let Some(usage) = json["usage"].as_object()
+        {
+            response.input_tokens = usage.get("prompt_tokens").and_then(|v| v.as_u64());
+            response.output_tokens = usage.get("completion_tokens").and_then(|v| v.as_u64());
+        }
+    })?;
+    Ok(response)
+}
+
+/// Reads an Anthropic Messages event stream: typed events for start (input usage), deltas and the stop
+///
+/// # Errors
+///
+/// Returns an error if a line cannot be read
+fn parse_anthropic_sse(reader: &mut dyn BufRead, on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
+{
+    let mut response = ChatResponse { content: String::new(), input_tokens: None, output_tokens: None, stop_reason: None };
+    for_each_sse_json(reader, &mut |json| match json["type"].as_str().unwrap_or("")
+    {
+        | "message_start" => response.input_tokens = json["message"]["usage"]["input_tokens"].as_u64(),
+        | "content_block_delta" =>
+        {
+            if let Some(text) = json["delta"]["text"].as_str()
+            {
+                response.content.push_str(text);
+                on_chunk(text);
+            }
+        }
+        | "message_delta" =>
+        {
+            response.output_tokens = json["delta"]["usage"]["output_tokens"].as_u64().or(json["usage"]["output_tokens"].as_u64());
+            response.stop_reason = json["delta"]["stop_reason"].as_str().map(str::to_string);
+        }
+        | _ =>
+        {}
+    })?;
+    Ok(response)
 }
 
 #[cfg(test)] mod tests;

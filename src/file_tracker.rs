@@ -218,6 +218,15 @@ pub enum FileStatus
     Deleted
 }
 
+impl FileStatus
+{
+    /// Returns true when the file on disk differs from its template: edited by the user or merged
+    pub fn has_local_changes(&self) -> bool
+    {
+        matches!(self, Self::Modified | Self::Merged)
+    }
+}
+
 /// Name of the workspace-local slopctl directory
 pub const SLOPCTL_DIR: &str = ".slopctl";
 
@@ -486,6 +495,24 @@ impl FileTracker
     pub fn get_entries(&self) -> Vec<(PathBuf, &FileMetadata)>
     {
         self.metadata.iter().map(|(path_str, meta)| (PathBuf::from(path_str), meta)).collect()
+    }
+
+    /// Returns true when `file_path` is tracked and was installed from the template content with `template_sha`
+    pub fn is_current(&self, file_path: &Path, template_sha: &str) -> bool
+    {
+        self.get_metadata(file_path).is_some_and(|metadata| metadata.template_sha() == template_sha)
+    }
+
+    /// Every tracked entry with its absolute path (workspace keys joined to the workspace)
+    pub fn absolute_entries(&self) -> impl Iterator<Item = (PathBuf, &FileMetadata)>
+    {
+        self.metadata.iter().map(|(key, meta)| (self.workspace.join(key), meta))
+    }
+
+    /// The tracked entries of `category` with their absolute paths
+    pub fn absolute_entries_by_category<'a>(&'a self, category: &'a str) -> impl Iterator<Item = (PathBuf, &'a FileMetadata)>
+    {
+        self.absolute_entries().filter(move |(_, meta)| meta.category == category)
     }
 
     /// Returns tracked file entries filtered by category

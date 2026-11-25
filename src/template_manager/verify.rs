@@ -10,12 +10,11 @@ use owo_colors::OwoColorize;
 use super::{CatalogSource, TemplateManager};
 use crate::{
     Result,
-    agent_overlay::{EffectiveCatalogs, configured_layers, load_effective_catalogs},
+    agent_overlay::{EffectiveCatalogs, configured_layers},
     bom::{self, TemplateConfig},
     config::LayerSpec,
     git,
     github::{GitHub, is_github_url, is_url, parse_github_url},
-    template_engine::load_template_config,
     template_layer::{self, SourceManifest},
     ui::{Mark, Ui},
     utils::{plural, sorted_keys}
@@ -101,7 +100,7 @@ impl TemplateManager
     {
         self.ui.info("YAML structure");
 
-        let config = match load_template_config(&self.config_dir)
+        let config = match TemplateConfig::load(&self.config_dir)
         {
             | Ok(c) => c,
             | Err(e) =>
@@ -119,9 +118,7 @@ impl TemplateManager
         }
         else
         {
-            let msg = format!("unsupported version: {}", config.version);
-            self.ui.item(Mark::Fail, &msg);
-            issues.push(msg);
+            fail(&self.ui, issues, format!("unsupported version: {}", config.version));
         }
 
         // Main source present
@@ -133,26 +130,12 @@ impl TemplateManager
             }
             | _ =>
             {
-                let msg = "main.source is missing or empty".to_string();
-                self.ui.item(Mark::Fail, &msg);
-                issues.push(msg);
+                fail(&self.ui, issues, "main.source is missing or empty".to_string());
             }
         }
 
         // No duplicate targets: collect all (source, target) pairs and check
-        let duplicate_issues = collect_duplicate_target_issues(&config, &self.config_dir);
-        if duplicate_issues.is_empty() == true
-        {
-            self.ui.item(Mark::Ok, "no duplicate targets");
-        }
-        else
-        {
-            for msg in &duplicate_issues
-            {
-                self.ui.item(Mark::Fail, msg);
-                issues.push(msg.clone());
-            }
-        }
+        report_section(&self.ui, "no duplicate targets", collect_duplicate_target_issues(&config, &self.config_dir), issues);
 
         report_skill_conflicts(&self.ui, &config, issues);
 
@@ -216,15 +199,13 @@ impl TemplateManager
     {
         self.ui.info("Agent catalogs");
 
-        let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace);
+        let catalogs = self.catalogs();
         let catalogs = match catalogs
         {
             | Ok(c) => c,
             | Err(e) =>
             {
-                let msg = format!("agent catalogs: {}", e);
-                self.ui.item(Mark::Fail, &msg);
-                issues.push(msg);
+                fail(&self.ui, issues, format!("agent catalogs: {}", e));
                 return;
             }
         };
@@ -236,18 +217,7 @@ impl TemplateManager
         {
             self.ui.item(Mark::Info, &format!("overlay agent {} ({}): {}", overlay.name.green(), overlay.scope, overlay.dir.display()));
         }
-        if catalog_issues.is_empty() == true
-        {
-            self.ui.item(Mark::Ok, "agent catalogs consistent");
-        }
-        else
-        {
-            for msg in &catalog_issues
-            {
-                self.ui.item(Mark::Fail, msg);
-            }
-        }
-        issues.extend(catalog_issues);
+        report_section(&self.ui, "agent catalogs consistent", catalog_issues, issues);
     }
 
     /// Section B: compare local `templates.yml` content with the remote/configured source
@@ -289,13 +259,12 @@ impl TemplateManager
             };
             if let Some(msg) = unusable
             {
-                self.ui.item(Mark::Fail, &msg);
-                issues.push(msg);
+                fail(&self.ui, issues, msg);
             }
         }
 
         if layers.is_empty() == false &&
-            let Ok(catalogs) = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace)
+            let Ok(catalogs) = self.catalogs()
         {
             self.ui.info("Template layer overrides");
             if catalogs.systems.overrides.is_empty() == true
@@ -312,14 +281,12 @@ impl TemplateManager
     /// Checks a fetched layer cache: catalog structure, file integrity and freshness
     fn verify_layer_cache(&self, spec: &LayerSpec, dir: &Path, manifest: &SourceManifest, baseline_version: Option<u32>, issues: &mut Vec<String>)
     {
-        let config = match load_template_config(dir)
+        let config = match TemplateConfig::load(dir)
         {
             | Ok(config) => config,
             | Err(e) =>
             {
-                let msg = format!("layer '{}' templates.yml: {}", spec.id, e);
-                self.ui.item(Mark::Fail, &msg);
-                issues.push(msg);
+                fail(&self.ui, issues, format!("layer '{}' templates.yml: {}", spec.id, e));
                 return;
             }
         };
@@ -336,20 +303,13 @@ impl TemplateManager
         }
         structure.extend(collect_duplicate_target_issues(&config, dir));
         structure.extend(
-            url_skill_sources(&config)
+            config
+                .url_skill_sources()
                 .into_iter()
                 .filter(|source| manifest.url_skills.contains_key(*source) == false)
                 .map(|source| format!("layer '{}' skill '{}' is not cached - run: slopctl templates --update", spec.id, source))
         );
-        if structure.is_empty() == true
-        {
-            self.ui.item(Mark::Ok, "id, version and targets valid");
-        }
-        for msg in &structure
-        {
-            self.ui.item(Mark::Fail, msg);
-        }
-        issues.extend(structure);
+        report_section(&self.ui, "id, version and targets valid", structure, issues);
 
         report_skill_conflicts(&self.ui, &config, issues);
         self.verify_local_integrity(&config, dir, issues);
@@ -395,18 +355,24 @@ fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path,
     }
 }
 
-/// URL-based skill sources of a catalog, deduplicated
-fn url_skill_sources(config: &TemplateConfig) -> std::collections::BTreeSet<&str>
+/// Prints `msg` as a failed check and records it as an issue
+fn fail(ui: &Ui, issues: &mut Vec<String>, msg: String)
 {
-    config
-        .skills
-        .iter()
-        .chain(config.agents.values().flat_map(|agent| &agent.skills))
-        .chain(config.languages.values().flat_map(|lang| &lang.skills))
-        .chain(config.shared.values().flat_map(|group| &group.skills))
-        .map(|skill| skill.source.as_str())
-        .filter(|source| is_url(source) == true)
-        .collect()
+    ui.item(Mark::Fail, &msg);
+    issues.push(msg);
+}
+
+/// Prints `ok` when a check found nothing, otherwise each message as a failure, and records the messages as issues
+fn report_section(ui: &Ui, ok: &str, msgs: Vec<String>, issues: &mut Vec<String>)
+{
+    if msgs.is_empty() == true
+    {
+        ui.item(Mark::Ok, ok);
+    }
+    for msg in msgs
+    {
+        fail(ui, issues, msg);
+    }
 }
 
 /// Reports skill names with several sources: conflicts in shared lists are issues, agent variants warnings
@@ -426,9 +392,7 @@ fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<Str
         }
         else
         {
-            let msg = format!("skill '{}' has different sources: {}", conflict.name, definitions.join(", "));
-            ui.item(Mark::Fail, &msg);
-            issues.push(msg);
+            fail(ui, issues, format!("skill '{}' has different sources: {}", conflict.name, definitions.join(", ")));
         }
     }
 }

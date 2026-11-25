@@ -19,7 +19,7 @@ use crate::{
     file_tracker::{AGENT_ALL, FileStatus, FileTracker, LANG_NONE, Provenance},
     github,
     ui::{Mark, Ui},
-    utils::{copy_file_with_mkdir, normalize_path, sorted_keys, write_file_with_mkdir}
+    utils::{copy_file_with_mkdir, normalize_path, write_file_with_mkdir}
 };
 
 /// File name of the main instructions file in the workspace root
@@ -207,25 +207,6 @@ enum PlannedFileActionKind
     SkipChangelog
 }
 
-/// Loads template configuration from templates.yml
-///
-/// # Arguments
-///
-/// * `config_dir` - Path to the global template storage directory
-///
-/// # Errors
-///
-/// Returns an error if templates.yml cannot be loaded or parsed
-pub fn load_template_config(config_dir: &Path) -> Result<TemplateConfig>
-{
-    let config_path = config_dir.join("templates.yml");
-
-    require!(config_path.exists() == true, Err(anyhow::anyhow!("templates.yml not found in global template directory")));
-
-    // A templates.yml that exists but cannot be read is reported like an invalid one.
-    crate::utils::read_yaml(&config_path)
-}
-
 /// Checks if a local file has been customized by checking for the template marker
 ///
 /// If the template marker is missing from the local file, it means the file
@@ -266,6 +247,37 @@ pub fn file_contains_changelog_marker(path: &Path) -> bool
 pub fn is_changelog_protected(target: &Path) -> bool
 {
     target.exists() == true && file_contains_changelog_marker(target) == true
+}
+
+/// Splits content at the changelog marker into (template half, changelog half)
+///
+/// Only a standalone (trimmed) marker line counts, the same rule as
+/// [`file_contains_changelog_marker`], so a document that mentions the marker in
+/// running text is not cut there. `None` when no line is the marker.
+pub(crate) fn split_at_changelog(content: &str) -> Option<(&str, &str)>
+{
+    let mut offset = 0;
+    for line in content.split_inclusive('\n')
+    {
+        if line.trim() == CHANGELOG_MARKER
+        {
+            // The trimmed line is the marker, so it starts right after the line's leading whitespace.
+            let start = offset + line.len() - line.trim_start().len();
+            return Some((&content[..start], &content[start + CHANGELOG_MARKER.len()..]));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Joins a template half and the user's changelog half back into one document
+pub(crate) fn join_at_changelog(template_half: &str, changelog: Option<&str>) -> String
+{
+    match changelog
+    {
+        | Some(changelog) => format!("{}{}{}", template_half, CHANGELOG_MARKER, changelog),
+        | None => template_half.to_string()
+    }
 }
 
 /// Template engine for slopctl (agents.md standard)
@@ -573,18 +585,6 @@ impl TemplateEngine
         })
     }
 
-    /// Fails with an actionable message when the global template cache is missing
-    fn require_templates_present(&self) -> Result<()>
-    {
-        let templates_yml_path = self.config_dir.join("templates.yml");
-
-        require!(
-            templates_yml_path.exists() == true,
-            Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
-        );
-        Ok(())
-    }
-
     /// Resolves all files against already loaded catalogs
     ///
     /// Same as [`Self::resolve_all_files`], but lets callers that resolve repeatedly (partial
@@ -597,7 +597,7 @@ impl TemplateEngine
     pub fn resolve_all_files_with(&self, options: &UpdateOptions, catalogs: &EffectiveCatalogs) -> Result<ResolvedFiles>
     {
         // Creating the temp dir cannot fail in practice; it shares the error path of the template check.
-        let temp_dir = self.require_templates_present().and_then(|()| tempfile::TempDir::new().map_err(anyhow::Error::from))?;
+        let temp_dir = crate::template_manager::require_global_templates(&self.config_dir).and_then(|()| tempfile::TempDir::new().map_err(anyhow::Error::from))?;
 
         let config = &catalogs.templates;
         let agent_catalog = &catalogs.agents;
@@ -607,10 +607,9 @@ impl TemplateEngine
             catalogs.require_known_agent(agent_name)?;
         }
 
-        if let Some(lang) = options.lang &&
-            config.languages.contains_key(lang) == false
+        if let Some(lang) = options.lang
         {
-            return Err(anyhow::anyhow!("Language '{}' not found in templates.yml.\nAvailable languages: {}", lang, sorted_keys(&config.languages).join(", ")));
+            catalogs.require_known_language(lang)?;
         }
 
         let workspace = &self.workspace;
@@ -924,7 +923,7 @@ impl TemplateEngine
                     .and_then(|status| FileTracker::calculate_sha256(&entry.target).map(|target_sha| (status, target_sha)))?;
                 let metadata = file_tracker.get_metadata(&entry.target);
                 // An unmodified or merged file is current while its template is unchanged; only its owners need recording.
-                let current = metadata.is_some_and(|metadata| metadata.template_sha() == source_sha);
+                let current = file_tracker.is_current(&entry.target, &source_sha);
                 let adds_new_owners = metadata.is_none_or(|metadata| metadata.would_add_owners(&entry.provenance));
                 match status
                 {
@@ -1273,23 +1272,7 @@ impl TemplateEngine
 
                 let staging = run.temp_path.join(format!("repo_{}_{}", parsed.owner, parsed.repo));
                 let repo_root = self.github.fetch_repo_extracted_into(&parsed.owner, &parsed.repo, &parsed.branch, &staging)?;
-                let search_root = if parsed.path.is_empty() == true
-                {
-                    repo_root
-                }
-                else
-                {
-                    repo_root.join(&parsed.path)
-                };
-
-                let discovered = github::discover_skills_in_dir(&search_root);
-                if discovered.is_empty() == true
-                {
-                    self.ui.warn(&format!("No skills found (no SKILL.md) at {}", source.yellow()));
-                    continue;
-                }
-
-                for (name, skill_path) in discovered
+                for (name, skill_path) in github::discover_skills_at(&repo_root, &parsed, source, &self.ui)
                 {
                     let target_base = skill_base_dir.join(&name);
                     self.ui.info(&format!("Installing skill '{}' from GitHub...", name.green()));

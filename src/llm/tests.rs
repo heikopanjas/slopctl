@@ -367,3 +367,40 @@ fn test_chat_stream_reports_unreadable_stream_lines()
         assert!(client.chat(&conversation()).is_err() == true, "{} must report a line that is not UTF-8", client.provider_name());
     }
 }
+
+#[test]
+fn test_parse_openai_sse_stops_at_done_and_skips_noise() -> anyhow::Result<()>
+{
+    let stream = b": keep-alive\ndata: not json\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\
+data: [DONE]\ndata: {\"choices\":[{\"delta\":{\"content\":\" ignored\"}}]}\n";
+    let mut chunks = Vec::new();
+    let response = parse_openai_sse(&mut &stream[..], &mut |chunk| chunks.push(chunk.to_string()))?;
+    assert_eq!(response.content, "Hello");
+    assert_eq!(chunks, ["Hel", "lo"]);
+    assert_eq!((response.input_tokens, response.output_tokens, response.stop_reason.as_deref()), (Some(3), Some(2), Some("stop")));
+    Ok(())
+}
+
+#[test]
+fn test_parse_anthropic_sse_reads_typed_events() -> anyhow::Result<()>
+{
+    let stream = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\
+data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Hi\"}}\ndata: {\"type\":\"ping\"}\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n";
+    let response = parse_anthropic_sse(&mut &stream[..], &mut |_| {})?;
+    assert_eq!(response.content, "Hi");
+    assert_eq!((response.input_tokens, response.output_tokens, response.stop_reason.as_deref()), (Some(7), Some(1), Some("end_turn")));
+    Ok(())
+}
+
+#[test]
+fn test_parse_ollama_stream_reads_json_lines() -> anyhow::Result<()>
+{
+    let stream = b"{\"message\":{\"content\":\"Ok\"},\"done\":false}\n\nnot json\n{\"done\":true,\"prompt_eval_count\":5,\"eval_count\":1,\"done_reason\":\"stop\"}\n";
+    let response = parse_ollama_stream(&mut &stream[..], &mut |_| {})?;
+    assert_eq!(response.content, "Ok");
+    assert_eq!((response.input_tokens, response.output_tokens, response.stop_reason.as_deref()), (Some(5), Some(1), Some("stop")));
+    assert!(parse_ollama_stream(&mut &b"\xff\xfe\n"[..], &mut |_| {}).is_err() == true, "an unreadable line is an error");
+    Ok(())
+}

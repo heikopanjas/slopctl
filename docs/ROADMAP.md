@@ -24,7 +24,7 @@ coverage gate passes. Tick a phase in both files when it merges.
 | --- | --- | --- | --- |
 | [x] | 1 | `feature/output-sink` | injectable `Ui` sink and helpers, loader warnings as data |
 | [x] | 2 | `feature/env-and-clock-injection` | environment, clock and throttle injection; no env writes in tests |
-| [ ] | 3 | `feature/dry-core` | config key tables, `Provenance`, `Owner` enum, placeholder and utils helpers |
+| [x] | 3 | `feature/dry-core` | config key tables, `Provenance`, `Owner` enum, placeholder and utils helpers |
 | [ ] | 4 | `feature/dry-commands` | catalog walks, session helpers, skip reports, remove/verify/doctor dedup |
 | [ ] | 5 | `feature/pure-decisions` | pure plan/classify tables for init, update, merge, remove |
 | [ ] | 6 | `feature/engine-split` | `template_engine/` submodules, init executor to `template_manager/init.rs` |
@@ -82,8 +82,8 @@ changes meaning.
 
 - SPEC-15 (P1) three definitions of customized; CRLF marker
 - SPEC-16 (P1) AGENTS.md assembled from flags only; languages and mission lost
-- SPEC-17 (P1) substring changelog split in `merge`; source versus target
-  check; skills unchecked
+- SPEC-17 (P1) source versus target changelog check; skills unchecked
+  (the `merge` split is line-based since v23.5.0)
 - SPEC-36 (P1) `merge` has no language fallback
 
 ### 2.5 Remaining P1
@@ -91,8 +91,6 @@ changes meaning.
 - SPEC-01 config: malformed config silently ignored
 - SPEC-12 ownership: `ref_count 0` means both shared and unknown
 - SPEC-14 atomicity: write then record, delete then unrecord
-- SPEC-32 update: partial update sees one language (Refactor Phase 4 fixes
-  this as a side effect)
 - SPEC-34 update: target conflicts resolved by last write
 - SPEC-40 remove: preview overstates deletions
 

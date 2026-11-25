@@ -23,15 +23,6 @@ fn test_update_requires_global_templates() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_update_requires_a_language_or_an_agent() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let result = manager_with_catalog(&dir).update(&options(None, None));
-    assert!(result.is_err_and(|e| e.to_string().contains("at least one of --lang or --agent")) == true);
-    Ok(())
-}
-
-#[test]
 fn test_update_reports_an_unreadable_tracker() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;

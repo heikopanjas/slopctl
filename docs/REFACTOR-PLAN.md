@@ -22,7 +22,7 @@ Each phase is one `feature/<name>` branch off `develop`, merged with `--no-ff` o
 | --- | --- | --- | --- | --- |
 | [x] | 1 | `feature/output-sink` | `Ui` sink + helpers, warnings as data | −150 |
 | [x] | 2 | `feature/env-and-clock-injection` | env/clock/throttle injection | −60 test lines, +small |
-| [ ] | 3 | `feature/dry-core` | Config tables, Provenance, Owner enum, placeholder, utils helpers | −400 |
+| [x] | 3 | `feature/dry-core` | Config tables, Provenance, Owner enum, placeholder, utils helpers | −400 |
 | [ ] | 4 | `feature/dry-commands` | catalog walks, scope/session helpers, skip reports, remove/verify/doctor dedup | −300 |
 | [ ] | 5 | `feature/pure-decisions` | pure plan/classify tables for init, update, merge, remove | neutral, +tests |
 | [ ] | 6 | `feature/engine-split` | `template_engine/` submodules, init executor to `template_manager/init.rs` | neutral |

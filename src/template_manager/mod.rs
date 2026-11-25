@@ -24,7 +24,8 @@ use owo_colors::OwoColorize;
 use crate::{
     Result,
     agent_defaults::AGENT_DEFAULTS_FILE,
-    config::LayerSpec,
+    agent_overlay::{EffectiveCatalogs, load_effective_catalogs, load_effective_catalogs_lenient},
+    config::{EffectiveConfig, LayerSpec},
     download_manager::DownloadManager,
     file_tracker::{self, FileTracker, SLOPCTL_DIR},
     git,
@@ -98,6 +99,55 @@ impl TemplateManager
     pub fn has_global_templates(&self) -> bool
     {
         self.config_dir.join("templates.yml").exists()
+    }
+
+    /// Fails with an actionable message when the global template cache is missing
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming `slopctl templates --update` when there is no `templates.yml`
+    pub(crate) fn require_global_templates(&self) -> Result<()>
+    {
+        require_global_templates(&self.config_dir)
+    }
+
+    /// The shipped catalogs of this workspace merged with its layers and overlays (strict)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a catalog, layer or overlay cannot be loaded (see `load_effective_catalogs`)
+    pub(crate) fn catalogs(&self) -> Result<EffectiveCatalogs>
+    {
+        load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace)
+    }
+
+    /// Like [`Self::catalogs`], but tolerates missing shipped catalogs and skips unusable layers, printing their warnings
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a shipped catalog or an overlay is invalid (see `load_effective_catalogs_lenient`)
+    pub(crate) fn catalogs_lenient(&self) -> Result<EffectiveCatalogs>
+    {
+        load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &self.workspace).inspect(|catalogs| self.ui.warnings(&catalogs.warnings))
+    }
+
+    /// The merged workspace and global configuration; `None` when a config file cannot be read
+    pub(crate) fn effective_config(&self) -> Option<EffectiveConfig>
+    {
+        EffectiveConfig::load(self.global_dir.as_deref(), &self.workspace).ok()
+    }
+
+    /// Migrates the legacy tracker (only with `apply_migration`) and opens the workspace tracker
+    ///
+    /// A failed migration is not fatal: the command continues with the workspace tracker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tracker file exists but cannot be read
+    pub(crate) fn open_tracker(&self, apply_migration: bool) -> Result<FileTracker>
+    {
+        let _ = self.try_migrate_tracker(apply_migration);
+        FileTracker::open(&self.workspace, &self.ui, self.now)
     }
 
     /// Downloads or copies templates from a source (URL or local path)
@@ -196,8 +246,9 @@ impl TemplateManager
     /// SPEC-11). `init` records an untracked file only when it is identical to its template.
     ///
     /// Returns the number of migrated entries.
-    pub fn try_migrate_tracker(&self, workspace: &Path, apply: bool) -> Result<usize>
+    pub fn try_migrate_tracker(&self, apply: bool) -> Result<usize>
     {
+        let workspace = &self.workspace;
         let global_path = file_tracker::legacy_tracker_path(&self.config_dir);
         if Self::is_workspace_initialized(workspace) == true || global_path.exists() == false
         {
@@ -245,6 +296,20 @@ impl TemplateManager
     {
         path.ancestors().find(|candidate| candidate.parent().and_then(Path::file_name) == Some(OsStr::new("skills"))).map(Path::to_path_buf)
     }
+}
+
+/// Fails with an actionable message when `config_dir` holds no `templates.yml`
+///
+/// # Errors
+///
+/// Returns an error naming `slopctl templates --update`
+pub(crate) fn require_global_templates(config_dir: &Path) -> Result<()>
+{
+    require!(
+        config_dir.join("templates.yml").exists() == true,
+        Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
+    );
+    Ok(())
 }
 
 /// Where a template catalog is fetched from
