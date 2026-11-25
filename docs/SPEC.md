@@ -57,7 +57,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | **Effective catalog** | The result of merging baseline, layers and overlays (`agent_overlay::load_effective_catalogs`). Every command that needs the catalog MUST load it this way. |
 | **Agent** | A coding assistant listed in the effective agent catalog (`agent-defaults.yml` plus overlays). |
 | **Marker** | A workspace-relative directory listed in an agent's `markers` (for example `.claude`). Its presence means the agent's tool has been used here. It does not mean slopctl installed anything. |
-| **Installed** | A language or agent is installed when it owns at least one tracker entry (`FileTracker::get_installed_languages`, `get_installed_agents`). See [SPEC-19](#spec-19). |
+| **Installed** | A language or agent is installed when it owns at least one tracker entry (`FileTracker::installed_owners`, wrapped as `get_installed_languages` and `get_installed_agents`). See [SPEC-19](#spec-19). |
 | **Detected agent** | An agent whose marker exists in the workspace. |
 | **Skill** | A directory containing `SKILL.md` and optional supporting files, per agentskills.io. Its name is the directory name, which MUST equal the `name` frontmatter. |
 | **Skill directory** | A directory that holds skills: the cross-client `.agents/skills/`, or an agent's own `skill_dir`. |
@@ -306,7 +306,7 @@ Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `
 
 - `init` records owners from its flags. Language files get `[lang]`, agent files get `[agent]`. Integration and section files get no owners. Skills: see section 7.
 - A file shared by two owners is only valid when the content is identical. If the incoming template SHA differs from the tracked one and the write would add a new owner, `init` fails preflight and points to `merge`.
-- `remove --lang` / `--agent` release that owner on every tracker entry (`clear_lang_owner`, `clear_agent_owner`), not only on deleted files.
+- `remove --lang` / `--agent` release that owner on every tracker entry (`FileTracker::clear_owner`), not only on deleted files.
 
 > <a id="spec-12"></a>**SPEC-12** · P1 · ownership
 >
@@ -986,7 +986,7 @@ The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:23
 
 > <a id="spec-49"></a>**SPEC-49** · P2 · paths
 >
-> **Problem.** `normalize_path` calls `canonicalize` (`template_engine.rs:1929`), and `update` and `merge` key candidates with it. When `CLAUDE.md` is a symlink to `AGENTS.md` (a common setup), CLAUDE.md's template is keyed as AGENTS.md. Bare `update` can then write CLAUDE.md's template over AGENTS.md, `merge` replaces AGENTS.md's expected content with CLAUDE.md's, and `update --file CLAUDE.md` errors with "is the merged AGENTS.md".
+> **Problem.** `normalize_path` calls `canonicalize` (`utils.rs`; `template_engine.rs:1929` until v23.4.12), and `update` and `merge` key candidates with it. When `CLAUDE.md` is a symlink to `AGENTS.md` (a common setup), CLAUDE.md's template is keyed as AGENTS.md. Bare `update` can then write CLAUDE.md's template over AGENTS.md, `merge` replaces AGENTS.md's expected content with CLAUDE.md's, and `update --file CLAUDE.md` errors with "is the merged AGENTS.md".
 >
 > **Proposal.** Normalize lexically (`std::path::absolute` plus component cleanup). Detect symlinks at a target and skip them with a message, since the user chose to link the file.
 
@@ -1018,6 +1018,7 @@ The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:23
 - A command that skips an unusable template layer, an unreadable layer configuration or an unreadable tracker prints a `!` warning on stderr when it loads them.
 - Output errors are ignored: `slopctl status | head` stops quietly instead of panicking on the closed pipe.
 - Colors are always on; there is no `NO_COLOR` switch yet.
+- Counts use the singular or plural form: `1 skill`, `2 skills`, `Copied 4 template files`. Until v23.4.12 every count printed a literal `(s)`, e.g. `1 skill(s)`.
 
 ---
 

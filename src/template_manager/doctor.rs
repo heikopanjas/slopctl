@@ -13,9 +13,9 @@ use crate::{
     Result,
     agent_overlay::load_effective_catalogs,
     file_tracker::{FileStatus, FileTracker},
-    template_engine::{self, normalize_path},
+    template_engine,
     ui::Mark,
-    utils::plural
+    utils::{display_path, normalize_path, plural}
 };
 
 /// Classification of a detected workspace issue
@@ -103,20 +103,20 @@ impl TemplateManager
 
         for issue in issues
         {
-            let rel = issue.path.strip_prefix(workspace).unwrap_or(&issue.path);
+            let rel = display_path(&issue.path, workspace);
             match &issue.kind
             {
                 | IssueKind::MissingFile =>
                 {
-                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Missing:".red(), rel.display().to_string().red(), "(tracked but deleted)".dimmed()));
+                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Missing:".red(), rel.red(), "(tracked but deleted)".dimmed()));
                 }
                 | IssueKind::UnmergedTemplate =>
                 {
-                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Unmerged:".red(), rel.display().to_string().red(), "(template marker still present)".dimmed()));
+                    self.ui.item(Mark::Fail, &format!("{} {} {}", "Unmerged:".red(), rel.red(), "(template marker still present)".dimmed()));
                 }
                 | IssueKind::ModifiedFile =>
                 {
-                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Modified:".yellow(), rel.display().to_string().yellow(), "(changed since install)".dimmed()));
+                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Modified:".yellow(), rel.yellow(), "(changed since install)".dimmed()));
                 }
                 | IssueKind::OrphanedFile(origin) =>
                 {
@@ -125,7 +125,7 @@ impl TemplateManager
                         | Some(origin) => format!("(from template system '{}', which is not configured here)", origin),
                         | None => "(no longer provided by the templates)".to_string()
                     };
-                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Orphaned:".yellow(), rel.display().to_string().yellow(), note.dimmed()));
+                    self.ui.item(Mark::Warn, &format!("{} {} {}", "Orphaned:".yellow(), rel.yellow(), note.dimmed()));
                 }
             }
         }
@@ -160,7 +160,7 @@ impl TemplateManager
     /// Returns an error if the tracker cannot be saved or a file cannot be rewritten
     fn fix_issues(&self, tracker: &mut FileTracker, issues: &[DoctorIssue], workspace: &Path, dry_run: bool) -> Result<()>
     {
-        let rel = |issue: &DoctorIssue| issue.path.strip_prefix(workspace).unwrap_or(&issue.path).display().to_string().yellow().to_string();
+        let rel = |issue: &DoctorIssue| display_path(&issue.path, workspace).yellow().to_string();
         let missing: Vec<&DoctorIssue> = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::MissingFile)).collect();
         let unmerged: Vec<&DoctorIssue> = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::UnmergedTemplate)).collect();
         let modified = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::ModifiedFile)).count();

@@ -13,12 +13,12 @@ use super::TemplateManager;
 use crate::{
     EffectiveConfig, Result,
     agent_overlay::load_effective_catalogs,
-    file_tracker::{FileStatus, FileTracker},
+    file_tracker::{FileStatus, FileTracker, Provenance},
     llm::{ChatMessage, ChatResponse, LlmClient, Provider},
     model_defaults::{self, ModelCatalog},
-    template_engine::{self, CHANGELOG_MARKER, ResolvedContent, TemplateEngine, UpdateOptions},
+    template_engine::{self, AGENTS_MD, CHANGELOG_MARKER, ResolvedContent, TemplateEngine, UpdateOptions},
     ui::{Mark, Ui},
-    utils::plural
+    utils::{display_path, plural}
 };
 
 /// User-supplied overrides that control which templates are considered during merge
@@ -38,13 +38,7 @@ enum FileClass
     /// File does not exist on disk; write template content directly
     New
     {
-        target:   PathBuf,
-        content:  String,
-        lang:     Vec<String>,
-        agent:    Vec<String>,
-        category: String,
-        origin:   Option<String>,
-        display:  String
+        target: PathBuf, content: String, provenance: Provenance, display: String
     },
     /// File exists and content matches template; skip
     Unchanged
@@ -60,10 +54,7 @@ enum FileClass
         template_content: String,
         user_content:     String,
         user_changelog:   Option<String>,
-        lang:             Vec<String>,
-        agent:            Vec<String>,
-        category:         String,
-        origin:           Option<String>,
+        provenance:       Provenance,
         display:          String,
         /// True when this file is the main AGENTS.md; enables skill-aware merging
         is_main:          bool,
@@ -187,7 +178,7 @@ impl TemplateManager
         {
             match entry
             {
-                | FileClass::New { target, content, lang, agent, category, origin, display } =>
+                | FileClass::New { target, content, provenance, display } =>
                 {
                     if dry_run == true
                     {
@@ -195,12 +186,11 @@ impl TemplateManager
                     }
                     else
                     {
-                        fs::create_dir_all(target.with_file_name("")).and_then(|()| fs::write(target, content))?;
+                        crate::utils::write_file_with_mkdir(target, content)?;
                         self.ui.item(Mark::Ok, &format!("Created {}", display.green()));
 
                         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
-                        file_tracker.record_installation_with_owners(target, sha, template_version, lang, agent, category.clone());
-                        file_tracker.set_origin(target, origin.as_deref());
+                        file_tracker.record(target, sha, None, template_version, provenance);
                     }
                 }
                 | FileClass::Unchanged { display } =>
@@ -210,7 +200,7 @@ impl TemplateManager
                         self.ui.line(&format!("  {} {} (unchanged)", "○".dimmed(), display.dimmed()));
                     }
                 }
-                | FileClass::Diverged { target, template_content, user_content, user_changelog, lang, agent, category, origin, display, is_main, template_sha } =>
+                | FileClass::Diverged { target, template_content, user_content, user_changelog, provenance, display, is_main, template_sha } =>
                 {
                     if dry_run == true
                     {
@@ -244,8 +234,8 @@ impl TemplateManager
                     };
                     if let Some((path, reason)) = leftover
                     {
-                        let rel = path.strip_prefix(workspace).unwrap_or(path);
-                        self.ui.item(Mark::Warn, &format!("{} {} {}", "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel.display()).dimmed()));
+                        let rel = display_path(path, workspace);
+                        self.ui.item(Mark::Warn, &format!("{} {} {}", "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel).dimmed()));
                         continue;
                     }
 
@@ -312,7 +302,7 @@ impl TemplateManager
                         }
                     });
 
-                    let rel_partial = partial.strip_prefix(workspace).unwrap_or(&partial).display().to_string();
+                    let rel_partial = display_path(&partial, workspace);
                     self.ui.write("\r\x1b[2K");
                     match written
                     {
@@ -321,15 +311,13 @@ impl TemplateManager
                             let _ = fs::remove_file(&partial);
                             if preview == true
                             {
-                                let rel = output_path.strip_prefix(workspace).unwrap_or(&output_path);
-                                self.ui.item(Mark::Ok, &format!("wrote {}", rel.display().to_string().yellow()));
+                                self.ui.item(Mark::Ok, &format!("wrote {}", display_path(&output_path, workspace).yellow()));
                             }
                             else
                             {
                                 self.ui.item(Mark::Ok, &format!("merged {}", display.yellow()));
                                 let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
-                                file_tracker.record_installation_with_template(target, sha, template_sha.clone(), template_version, lang, agent, category.clone());
-                                file_tracker.set_origin(target, origin.as_deref());
+                                file_tracker.record(target, sha, Some(template_sha.clone()), template_version, provenance);
                             }
                         }
                         | Ok(None) =>
@@ -436,22 +424,14 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
 
     for (target, resolved) in content_map
     {
-        let display = target.strip_prefix(workspace).unwrap_or(target).display().to_string();
+        let display = display_path(target, workspace);
         let template_content = &resolved.content;
         let template_sha = FileTracker::calculate_sha256_bytes(template_content.as_bytes());
-        let is_main = target.file_name().is_some_and(|n| n == "AGENTS.md");
+        let is_main = target.file_name().is_some_and(|n| n == AGENTS_MD);
 
         if target.exists() == false
         {
-            classified.push(FileClass::New {
-                target: target.clone(),
-                content: template_content.clone(),
-                lang: resolved.lang.clone(),
-                agent: resolved.agent.clone(),
-                category: resolved.category.clone(),
-                origin: resolved.origin.clone(),
-                display
-            });
+            classified.push(FileClass::New { target: target.clone(), content: template_content.clone(), provenance: resolved.provenance.clone(), display });
             continue;
         }
 
@@ -475,10 +455,7 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
             template_content: template_part,
             user_content: user_part,
             user_changelog,
-            lang: resolved.lang.clone(),
-            agent: resolved.agent.clone(),
-            category: resolved.category.clone(),
-            origin: resolved.origin.clone(),
+            provenance: resolved.provenance.clone(),
             display,
             is_main,
             template_sha
@@ -590,7 +567,7 @@ fn build_merge_messages(user_content: &str, template_content: &str, skills: &[(S
         )
     };
 
-    vec![ChatMessage { role: "system".to_string(), content: MERGE_SYSTEM_PROMPT.to_string() }, ChatMessage { role: "user".to_string(), content: user_body }]
+    vec![ChatMessage::system(MERGE_SYSTEM_PROMPT), ChatMessage::user(user_body)]
 }
 
 /// Collects every SKILL.md present in the resolved template set

@@ -29,7 +29,12 @@ fn test_record_installation_with_template_reports_merged() -> anyhow::Result<()>
     let installed_sha = FileTracker::calculate_sha256(&merged_file)?;
     let template_sha = FileTracker::calculate_sha256_bytes(b"template");
 
-    tracker.record_installation_with_template(&merged_file, installed_sha.clone(), template_sha.clone(), 5, &[], &[], "language".into());
+    tracker.record(&merged_file, installed_sha.clone(), Some(template_sha.clone()), 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "language".into(),
+        origin:   None
+    });
     assert_eq!(tracker.check_modification(&merged_file)?, FileStatus::Merged);
     assert_eq!(tracker.get_metadata(&merged_file).map(|metadata| metadata.template_sha().to_string()), Some(template_sha));
 
@@ -37,7 +42,12 @@ fn test_record_installation_with_template_reports_merged() -> anyhow::Result<()>
     assert_eq!(tracker.check_modification(&merged_file)?, FileStatus::Modified, "an edit after a merge is a modification");
 
     // A plain copy over a merged file clears the template SHA again.
-    tracker.record_installation_with_owners(&merged_file, installed_sha.clone(), 5, &[], &[], "language".into());
+    tracker.record(&merged_file, installed_sha.clone(), None, 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "language".into(),
+        origin:   None
+    });
     let metadata = tracker.get_metadata(&merged_file).expect("entry must exist");
     assert!(metadata.template_sha.is_none() == true);
     assert_eq!(metadata.template_sha(), installed_sha);
@@ -73,8 +83,18 @@ fn test_plain_copy_omits_template_sha_in_tracker_file() -> anyhow::Result<()>
     let workspace = temp_dir.path();
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
-    tracker.record_installation_with_template(&workspace.join("plain.md"), "sha1".into(), "sha1".into(), 5, &[], &[], "language".into());
-    tracker.record_installation_with_template(&workspace.join("merged.md"), "sha2".into(), "sha3".into(), 5, &[], &[], "language".into());
+    tracker.record(&workspace.join("plain.md"), "sha1".into(), Some("sha1".into()), 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "language".into(),
+        origin:   None
+    });
+    tracker.record(&workspace.join("merged.md"), "sha2".into(), Some("sha3".into()), 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "language".into(),
+        origin:   None
+    });
     tracker.save()?;
 
     let saved = fs::read_to_string(workspace.join(SLOPCTL_DIR).join(TRACKER_FILE))?;
@@ -164,14 +184,14 @@ fn test_release_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Re
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_file, "sha1".into(), 5, "Rust++".into(), "fake".into(), "skill".into());
 
-    assert!(tracker.release_agent(&shared_file, "fake") == true);
+    assert!(tracker.release_owner(&shared_file, Owner::Agent, "fake") == true);
     let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
     assert_eq!(metadata.lang, vec!["Rust++".to_string()]);
     assert!(metadata.agent.is_empty() == true);
     assert_eq!(metadata.ref_count, 1);
     assert!(metadata.is_unreferenced() == false);
 
-    assert!(tracker.release_lang(&shared_file, "Rust++") == true);
+    assert!(tracker.release_owner(&shared_file, Owner::Lang, "Rust++") == true);
     let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
     assert!(metadata.lang.is_empty() == true);
     assert!(metadata.agent.is_empty() == true);
@@ -333,7 +353,7 @@ fn test_clear_agent_owner_releases_across_categories() -> anyhow::Result<()>
     tracker.record_installation(&skill_file, "sha2".into(), 5, LANG_NONE.into(), "bogus".into(), "skill".into());
     tracker.record_installation(&skill_file, "sha2".into(), 5, LANG_NONE.into(), "fake".into(), "skill".into());
 
-    tracker.clear_agent_owner("bogus");
+    tracker.clear_owner(Owner::Agent, "bogus");
 
     assert!(tracker.get_installed_agents().iter().any(|agent| agent == "bogus") == false, "owner must be released in every category");
     let meta = tracker.get_metadata(&skill_file).expect("entry must remain");
@@ -358,7 +378,7 @@ fn test_clear_lang_owner_releases_across_categories() -> anyhow::Result<()>
     fs::write(&skill_file, b"s")?;
     tracker.record_installation(&skill_file, "sha2".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
 
-    tracker.clear_lang_owner("Rust++");
+    tracker.clear_owner(Owner::Lang, "Rust++");
 
     assert!(tracker.get_installed_languages().is_empty() == true, "language owner must be released in every category");
 
@@ -573,12 +593,20 @@ fn test_owner_lists_drop_empty_and_sentinel_owners() -> anyhow::Result<()>
     let temp_dir = TempDir::new()?;
     let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
     let file = temp_dir.path().join("a.md");
-    tracker.record_installation_with_owners(&file, "sha".into(), 5, &["".into(), "none".into(), "Rust++".into()], &["".into(), "all".into()], "language".into());
+    tracker.record(&file, "sha".into(), None, 5, &crate::file_tracker::Provenance {
+        lang:     vec!["".into(), "none".into(), "Rust++".into()],
+        agent:    vec!["".into(), "all".into()],
+        category: "language".into(),
+        origin:   None
+    });
 
     let metadata = tracker.get_metadata(&file).expect("entry exists");
     assert_eq!(metadata.lang, vec!["Rust++".to_string()]);
     assert!(metadata.agent.is_empty() == true);
-    assert!(metadata.would_add_owner_lists(&["none".into()], &["all".into()]) == false, "sentinels never count as new owners");
+    assert!(
+        metadata.would_add_owners(&Provenance { lang: vec!["none".into()], agent: vec!["all".into()], ..Default::default() }) == false,
+        "sentinels never count as new owners"
+    );
     Ok(())
 }
 
@@ -608,7 +636,12 @@ fn test_check_modification_reports_an_unreadable_tracked_path() -> anyhow::Resul
     let temp_dir = TempDir::new()?;
     let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
     let path = temp_dir.path().join("now-a-directory");
-    tracker.record_installation_with_owners(&path, "sha".into(), 5, &[], &[], "agent".into());
+    tracker.record(&path, "sha".into(), None, 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "agent".into(),
+        origin:   None
+    });
     fs::create_dir_all(&path)?;
     assert!(tracker.check_modification(&path).is_err() == true);
     Ok(())
@@ -748,15 +781,5 @@ fn test_load_normalizes_empty_owners_from_the_tracker_file() -> anyhow::Result<(
     assert_eq!(metadata.lang, vec!["Rust++".to_string()], "empty owners and legacy sentinels written by hand are dropped");
     assert!(metadata.agent.is_empty() == true);
     assert_eq!(metadata.ref_count, 1);
-    Ok(())
-}
-
-#[test]
-fn test_set_origin_ignores_untracked_paths() -> anyhow::Result<()>
-{
-    let temp_dir = TempDir::new()?;
-    let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
-    tracker.set_origin(&temp_dir.path().join("untracked.md"), Some("fake-layer"));
-    assert!(tracker.get_metadata(&temp_dir.path().join("untracked.md")).is_none() == true, "set_origin never creates entries");
     Ok(())
 }

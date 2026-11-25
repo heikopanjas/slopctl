@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf}
 };
 
@@ -14,8 +13,9 @@ use crate::{
     agent_overlay::{EffectiveCatalogs, load_effective_catalogs, load_effective_catalogs_lenient},
     bom::{self, BillOfMaterials, TemplateConfig},
     file_tracker::FileTracker,
-    template_engine,
-    ui::{Mark, Ui}
+    template_engine::{self, AGENTS_MD},
+    ui::{Mark, Ui},
+    utils::{normalize_path, plural, sorted_keys}
 };
 
 impl TemplateManager
@@ -62,7 +62,7 @@ impl TemplateManager
 
         // Relative tracker keys resolve against the workspace; only files that exist are managed.
         let mut normalized: Vec<PathBuf> =
-            managed_files.iter().map(|file| current_dir.join(file)).filter(|file| file.exists() == true).map(|file| template_engine::normalize_path(&file)).collect();
+            managed_files.iter().map(|file| current_dir.join(file)).filter(|file| file.exists() == true).map(|file| normalize_path(&file)).collect();
         normalized.sort();
         normalized.dedup();
         normalized
@@ -111,16 +111,14 @@ impl TemplateManager
 
                 if config.agents.is_empty() == false
                 {
-                    let mut agents: Vec<&String> = config.agents.keys().collect();
-                    agents.sort();
-                    self.ui.item(Mark::Info, &format!("Available agents: {}", agents.iter().map(|s| catalogs.agent_label(s)).collect::<Vec<_>>().join(", ").green()));
+                    let agents: Vec<String> = sorted_keys(&config.agents).into_iter().map(|name| catalogs.agent_label(name)).collect();
+                    self.ui.item(Mark::Info, &format!("Available agents: {}", agents.join(", ").green()));
                 }
 
-                let mut languages: Vec<&String> = config.languages.keys().collect();
-                languages.sort();
+                let languages = sorted_keys(&config.languages);
                 if languages.is_empty() == false
                 {
-                    self.ui.item(Mark::Info, &format!("Available languages: {}", languages.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ").green()));
+                    self.ui.item(Mark::Info, &format!("Available languages: {}", languages.join(", ").green()));
                 }
             }
         }
@@ -134,7 +132,7 @@ impl TemplateManager
 
         // AGENTS.md status
         self.ui.heading("Project Status:");
-        let agents_md_path = current_dir.join("AGENTS.md");
+        let agents_md_path = current_dir.join(AGENTS_MD);
         if agents_md_path.exists() == true
         {
             let customized = template_engine::is_file_customized(&agents_md_path).unwrap_or(false);
@@ -200,7 +198,7 @@ impl TemplateManager
 
             self.ui.blank();
 
-            let canonical_dir = fs::canonicalize(current_dir).unwrap_or(current_dir.clone());
+            let canonical_dir = normalize_path(current_dir);
 
             if managed_files.is_empty() == false
             {
@@ -262,19 +260,18 @@ impl TemplateManager
         }
         else
         {
-            let mut agents: Vec<&String> = config.agents.keys().collect();
-            agents.sort();
+            let agents = sorted_keys(&config.agents);
             let installed_agents: BTreeSet<String> = agent_defaults::detect_all_installed_agents_from_catalog(&catalogs.agents, &self.workspace).into_iter().collect();
 
             for agent_name in agents
             {
-                let is_installed = installed_agents.contains(agent_name.as_str());
+                let is_installed = installed_agents.contains(agent_name);
 
                 let skill_count = config.agents.get(agent_name).map_or(0, |c| c.skills.len());
 
                 let skill_info = if skill_count > 0
                 {
-                    format!(", {} skill(s)", skill_count)
+                    format!(", {} skill{}", skill_count, plural(skill_count, "", "s"))
                 }
                 else
                 {
@@ -288,7 +285,7 @@ impl TemplateManager
                 }
                 else if skill_count > 0
                 {
-                    self.ui.line(&format!("  {} {} ({} skill(s))", "○".blue(), label, skill_count));
+                    self.ui.line(&format!("  {} {} ({} skill{})", "○".blue(), label, skill_count, plural(skill_count, "", "s")));
                 }
                 else
                 {
@@ -299,18 +296,15 @@ impl TemplateManager
         self.ui.blank();
 
         self.ui.heading("Available Languages:");
-        let mut languages: Vec<&String> = config.languages.keys().collect();
-        languages.sort();
-
-        for lang_name in languages
+        for lang_name in sorted_keys(&config.languages)
         {
-            let lang_config = config.languages.get(lang_name.as_str());
+            let lang_config = config.languages.get(lang_name);
             let includes_annotation = lang_config.map(|lc| &lc.includes).filter(|inc| inc.is_empty() == false).map(|inc| format!("includes: {}", inc.join(", ")));
 
             let resolved_skills = bom::resolve_language_skills(lang_name, config).unwrap_or_default();
             let skill_annotation = if resolved_skills.is_empty() == false
             {
-                Some(format!("{} skill(s)", resolved_skills.len()))
+                Some(format!("{} skill{}", resolved_skills.len(), plural(resolved_skills.len(), "", "s")))
             }
             else
             {

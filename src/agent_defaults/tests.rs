@@ -404,10 +404,11 @@ fn test_parse_agent_catalog_rejects_invalid_catalogs()
 }
 
 #[test]
-fn test_load_agent_catalog_file_reports_a_missing_file() -> anyhow::Result<()>
+fn test_load_agent_catalog_reports_an_unreadable_file() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    assert!(load_agent_catalog_file(&dir.path().join("missing.yml")).is_err() == true);
+    std::fs::create_dir(dir.path().join(AGENT_DEFAULTS_FILE))?;
+    assert!(load_agent_catalog_from_dir(dir.path()).is_err() == true, "the catalog path is a directory");
     Ok(())
 }
 

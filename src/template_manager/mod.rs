@@ -32,7 +32,7 @@ use crate::{
     model_defaults::MODEL_DEFAULTS_FILE,
     template_layer::{self, SourceManifest},
     ui::Ui,
-    utils::copy_dir_all
+    utils::{copy_dir_all, plural}
 };
 
 /// Manages template files for coding agent instructions
@@ -208,13 +208,14 @@ impl TemplateManager
         let migrated = FileTracker::new(workspace, self.now).and_then(|mut tracker| tracker.migrate_from_global(&global_path, apply))?;
         if migrated > 0 && apply == true
         {
-            self.ui.info(&format!("Migrated {} tracked file(s) from global tracker", migrated));
+            self.ui.info(&format!("Migrated {} tracked file{} from global tracker", migrated, plural(migrated, "", "s")));
         }
         else if migrated > 0
         {
             self.ui.info(&format!(
-                "{} tracked file(s) in the legacy global tracker belong to this workspace; the next command that writes files migrates them",
-                migrated
+                "{} tracked file{} in the legacy global tracker belong to this workspace; the next command that writes files migrates them",
+                migrated,
+                plural(migrated, "", "s")
             ));
         }
 
@@ -415,12 +416,12 @@ fn copy_validated_catalog(ui: &Ui, source_path: &Path, dest: &Path, uri: &str) -
             source_path.display()
         ))
     );
-    let config = serde_yaml::from_str::<crate::bom::TemplateConfig>(&fs::read_to_string(&source_config)?)
-        .map_err(|e| anyhow::anyhow!("Invalid templates.yml in source '{}': {}", uri, e))?;
+    let config: crate::bom::TemplateConfig =
+        crate::utils::read_yaml(&source_config).map_err(|e| anyhow::anyhow!("Invalid templates.yml in source '{}': {}", uri, e))?;
 
     ui.info(&format!("Copying templates from {}...", uri.yellow()));
     let copied = copy_dir_all(source_path, dest)?;
-    ui.ok(&format!("Copied {} template file(s)", copied));
+    ui.ok(&format!("Copied {} template file{}", copied, plural(copied, "", "s")));
     Ok(config)
 }
 

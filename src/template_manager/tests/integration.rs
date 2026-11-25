@@ -211,13 +211,13 @@ providers:
 
     fn init(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
-        let options = UpdateOptions { lang, agent, mission: None, force: false, dry_run: false, partial: None, local_cache_only: false };
+        let options = UpdateOptions { lang, agent, ..Default::default() };
         self.manager().update(&options)
     }
 
     fn init_force(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
-        let options = UpdateOptions { lang, agent, mission: None, force: true, dry_run: false, partial: None, local_cache_only: false };
+        let options = UpdateOptions { lang, agent, force: true, ..Default::default() };
         self.manager().update(&options)
     }
 
@@ -1162,15 +1162,7 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
     let before = snapshot_tree(workspace.path())?;
     let legacy_before = fs::read(&legacy)?;
     let manager = fixture.manager();
-    let dry_init = UpdateOptions {
-        lang:             None,
-        agent:            Some("fake"),
-        mission:          None,
-        force:            false,
-        dry_run:          true,
-        partial:          None,
-        local_cache_only: false
-    };
+    let dry_init = UpdateOptions { agent: Some("fake"), dry_run: true, ..Default::default() };
 
     // Regression (SPEC-48): the legacy migration saved tracker.yml and pruned the global file
     // before every dry-run branch, and 'merge -n' always saved the tracker.
@@ -1783,7 +1775,12 @@ fn simulate_merge_resync(workspace: &Path, target: &Path) -> anyhow::Result<()>
 {
     let sha = FileTracker::calculate_sha256(target)?;
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
-    tracker.record_installation_with_owners(target, sha, 5, &[], &[], "integration".to_string());
+    tracker.record(target, sha, None, 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "integration".to_string(),
+        origin:   None
+    });
     tracker.save()?;
     Ok(())
 }
@@ -1797,7 +1794,7 @@ fn simulate_merge(workspace: &Path, target: &Path, merged: &str, template: &Path
     let installed_sha = FileTracker::calculate_sha256(target)?;
     let template_sha = FileTracker::calculate_sha256(template)?;
     let category = tracker.get_metadata(target).map(|metadata| metadata.category.clone()).unwrap_or_default();
-    tracker.record_installation_with_template(target, installed_sha, template_sha, 5, &[], &[], category);
+    tracker.record(target, installed_sha, Some(template_sha), 5, &crate::file_tracker::Provenance { lang: Vec::new(), agent: Vec::new(), category, origin: None });
     tracker.save()?;
     Ok(())
 }
@@ -2127,7 +2124,7 @@ fn test_doctor_reports_skill_dropped_from_catalog() -> anyhow::Result<()>
 
     let cwd = workspace.path().to_path_buf();
     let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
-    assert_eq!(orphans, vec![(crate::template_engine::normalize_path(&cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md")), None)]);
+    assert_eq!(orphans, vec![(crate::utils::normalize_path(&cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md")), None)]);
     fixture.doctor(false, false)?;
 
     Ok(())
@@ -2203,7 +2200,7 @@ impl LayeredFixture
 
     fn init(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
-        let options = UpdateOptions { lang, agent, mission: None, force: false, dry_run: false, partial: None, local_cache_only: false };
+        let options = UpdateOptions { lang, agent, ..Default::default() };
         self.manager().update(&options)
     }
 }
@@ -2257,7 +2254,7 @@ fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::R
     assert!(cwd.join(".agents/skills/fake-review/SKILL.md").exists() == true, "update never deletes orphans");
 
     let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
-    assert_eq!(orphans, vec![(crate::template_engine::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
+    assert_eq!(orphans, vec![(crate::utils::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
 
     fixture.manager().remove_source("fake-layer", true, false, &mut crate::test_support::ScriptedPrompt::default())?;
     assert!(cwd.join(".agents/skills/fake-review").exists() == false, "remove --source deletes the layer's files");
@@ -2921,7 +2918,7 @@ impl IntegrationFixture
 
 fn init_options<'a>(agent: Option<&'a str>, lang: Option<&'a str>) -> UpdateOptions<'a>
 {
-    UpdateOptions { lang, agent, mission: None, force: false, dry_run: false, partial: None, local_cache_only: false }
+    UpdateOptions { lang, agent, ..Default::default() }
 }
 
 #[test]
@@ -3167,15 +3164,12 @@ fn test_init_shares_or_refuses_files_owned_by_another_language() -> anyhow::Resu
     fs::write(&rpp, "merged = true\n")?;
     let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&rpp).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
-    tracker.record_installation_with_template(
-        &rpp,
-        FileTracker::calculate_sha256(&rpp)?,
-        "old-template".into(),
-        5,
-        &metadata.lang,
-        &metadata.agent,
-        metadata.category
-    );
+    tracker.record(&rpp, FileTracker::calculate_sha256(&rpp)?, Some("old-template".into()), 5, &crate::file_tracker::Provenance {
+        lang:     metadata.lang.clone(),
+        agent:    metadata.agent.clone(),
+        category: metadata.category.clone(),
+        origin:   metadata.origin.clone()
+    });
     tracker.save()?;
     fixture.init(Some("bogus"), Some("Rust++"))?;
     assert_eq!(fs::read_to_string(&rpp)?, "merged = true\n");
@@ -3301,7 +3295,12 @@ fn test_init_handles_deleted_shared_and_modified_files_on_another_install() -> a
     let gitignore = fixture.workspace().path().join(".gitignore");
     let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&gitignore).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
-    tracker.record_installation_with_template(&gitignore, metadata.original_sha.clone(), "old-template".into(), 5, &metadata.lang, &metadata.agent, metadata.category);
+    tracker.record(&gitignore, metadata.original_sha.clone(), Some("old-template".into()), 5, &crate::file_tracker::Provenance {
+        lang:     metadata.lang.clone(),
+        agent:    metadata.agent.clone(),
+        category: metadata.category.clone(),
+        origin:   metadata.origin.clone()
+    });
     tracker.save()?;
     let merged = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(merged.contains("cannot be shared with a new language or agent") == true, "{}", merged);

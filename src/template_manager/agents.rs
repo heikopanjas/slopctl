@@ -14,7 +14,10 @@ use crate::{
 const AGENT_CATALOG: CatalogFile = CatalogFile {
     file_name: AGENT_DEFAULTS_FILE,
     command:   "agents",
-    validate:  |content| agent_defaults::parse_agent_catalog(content).map(|catalog| format!("version {}, {} agent(s)", catalog.version, catalog.agents.len()))
+    validate:  |content| {
+        agent_defaults::parse_agent_catalog(content)
+            .map(|catalog| format!("version {}, {} agent{}", catalog.version, catalog.agents.len(), crate::utils::plural(catalog.agents.len(), "", "s")))
+    }
 };
 
 impl TemplateManager

@@ -3,7 +3,7 @@ use crate::{template_engine::UpdateOptions, test_support};
 
 fn options(lang: Option<&'static str>, agent: Option<&'static str>) -> UpdateOptions<'static>
 {
-    UpdateOptions { lang, agent, mission: None, force: false, dry_run: false, partial: None, local_cache_only: false }
+    UpdateOptions { lang, agent, ..Default::default() }
 }
 
 /// Manager on a minimal catalog with its own empty workspace

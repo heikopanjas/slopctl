@@ -276,7 +276,7 @@ pub(crate) fn mock_ollama_reply(server: &mut mockito::Server, content: &str, don
     server.mock("POST", "/api/chat").with_body(format!("{}\n{}\n", chunk, done)).create()
 }
 
-/// Single-owner shorthand for `FileTracker::record_installation_with_owners`, used to set up tracker state
+/// Single-owner shorthand for `FileTracker::record`, used to set up tracker state
 pub(crate) trait RecordInstallation
 {
     fn record_installation(&mut self, file_path: &std::path::Path, original_sha: String, template_version: u32, lang: String, agent: String, category: String);
@@ -286,7 +286,8 @@ impl RecordInstallation for crate::FileTracker
 {
     fn record_installation(&mut self, file_path: &std::path::Path, original_sha: String, template_version: u32, lang: String, agent: String, category: String)
     {
-        self.record_installation_with_owners(file_path, original_sha, template_version, &[lang], &[agent], category);
+        let provenance = crate::file_tracker::Provenance { lang: vec![lang], agent: vec![agent], category, origin: None };
+        self.record(file_path, original_sha, None, template_version, &provenance);
     }
 }
 

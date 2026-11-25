@@ -1,10 +1,13 @@
 //! Utility functions for slopctl
 
 use std::{
-    fs,
+    collections::HashMap,
+    fs, io,
     io::{BufRead, Write},
     path::{Path, PathBuf}
 };
+
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Result;
 
@@ -98,6 +101,127 @@ pub fn copy_dir_all(src: &Path, dst: &Path) -> Result<usize>
 pub(crate) fn read_dir_entries(dir: &Path) -> Result<Vec<fs::DirEntry>>
 {
     Ok(fs::read_dir(dir).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())?)
+}
+
+/// The readable entries of a directory; an unreadable directory or entry is skipped
+pub(crate) fn read_dir_lenient(dir: &Path) -> impl Iterator<Item = fs::DirEntry>
+{
+    fs::read_dir(dir).into_iter().flatten().flatten()
+}
+
+/// Reads and parses a YAML file
+///
+/// A file that cannot be read is reported like one that cannot be parsed, through one error path.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not valid YAML for `T`
+pub(crate) fn read_yaml<T: DeserializeOwned>(path: &Path) -> Result<T>
+{
+    fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|content| serde_yaml::from_str(&content).map_err(anyhow::Error::from))
+}
+
+/// Writes `value` as YAML to `path`
+///
+/// Serializing cannot fail in practice, so it shares the write's error path.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be written
+pub(crate) fn write_yaml<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
+{
+    serde_yaml::to_string(value).map_err(io::Error::other).and_then(|yaml| fs::write(path, yaml))
+}
+
+/// Writes `content` to `path`, creating its parent directories first
+///
+/// # Errors
+///
+/// Returns an error if a directory or the file cannot be written
+pub(crate) fn write_file_with_mkdir(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()>
+{
+    // `with_file_name("")` is the parent directory without an `Option` (empty for a bare file name).
+    fs::create_dir_all(path.with_file_name("")).and_then(|()| fs::write(path, content))
+}
+
+/// Normalizes a path to its canonical form for comparisons and map lookups
+///
+/// Falls back to the original path if canonicalization fails (e.g. the file doesn't exist yet).
+pub fn normalize_path(path: &Path) -> PathBuf
+{
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Renders `target` relative to `workspace` for display; paths outside it stay absolute
+pub(crate) fn display_path(target: &Path, workspace: &Path) -> String
+{
+    target.strip_prefix(workspace).unwrap_or(target).display().to_string()
+}
+
+/// Wording of a defaults catalog's validation errors
+pub(crate) struct CatalogKind
+{
+    /// The catalog, e.g. `agent defaults`
+    pub catalog:   &'static str,
+    /// One entry, e.g. `agent`
+    pub entry:     &'static str,
+    /// An entry in the duplicate-name error, e.g. `agent defaults entry`
+    pub duplicate: &'static str
+}
+
+/// Loads `file` from `dir` and validates it as a defaults catalog
+///
+/// # Errors
+///
+/// Returns an error if the file is missing, unreadable, unparsable, or fails `validate`
+pub(crate) fn load_catalog<T: DeserializeOwned>(dir: &Path, file: &str, validate: fn(&T) -> Result<()>) -> Result<T>
+{
+    let path = dir.join(file);
+    require!(path.exists() == true, Err(anyhow::anyhow!("{} not found in global template directory", file)));
+    fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|content| parse_catalog(&content, validate))
+}
+
+/// Parses YAML `content` as a defaults catalog and validates it
+///
+/// # Errors
+///
+/// Returns an error if the YAML cannot be parsed or fails `validate`
+pub(crate) fn parse_catalog<T: DeserializeOwned>(content: &str, validate: fn(&T) -> Result<()>) -> Result<T>
+{
+    serde_yaml::from_str(content).map_err(anyhow::Error::from).and_then(|catalog| validate(&catalog).map(|()| catalog))
+}
+
+/// Checks the parts every defaults catalog shares: version 1, at least one entry, and unique non-empty names
+///
+/// # Errors
+///
+/// Returns an error naming the first problem, worded for `kind`
+pub(crate) fn validate_named_entries(version: u32, names: &[&str], kind: &CatalogKind) -> Result<()>
+{
+    require!(version == 1, Err(anyhow::anyhow!("unsupported {} version: {}", kind.catalog, version)));
+    require!(names.is_empty() == false, Err(anyhow::anyhow!("{} catalog must contain at least one {}", kind.catalog, kind.entry)));
+
+    let mut seen = std::collections::HashSet::new();
+    for name in names
+    {
+        if name.trim().is_empty() == true
+        {
+            return Err(anyhow::anyhow!("{} name cannot be empty", kind.entry));
+        }
+        if seen.insert(*name) == false
+        {
+            return Err(anyhow::anyhow!("duplicate {}: {}", kind.duplicate, name));
+        }
+    }
+    Ok(())
+}
+
+/// The keys of a name-keyed catalog map, sorted
+pub(crate) fn sorted_keys<V>(map: &HashMap<String, V>) -> Vec<&str>
+{
+    let mut names: Vec<&str> = map.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    names
 }
 
 /// Rewrites a relative source into an absolute path inside `base`

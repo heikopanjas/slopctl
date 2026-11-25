@@ -16,11 +16,14 @@ use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
     bom::{self, TemplateConfig},
-    file_tracker::{AGENT_ALL, FileStatus, FileTracker, LANG_NONE},
+    file_tracker::{AGENT_ALL, FileStatus, FileTracker, LANG_NONE, Provenance},
     github,
     ui::{Mark, Ui},
-    utils::copy_file_with_mkdir
+    utils::{copy_file_with_mkdir, normalize_path, sorted_keys, write_file_with_mkdir}
 };
+
+/// File name of the main instructions file in the workspace root
+pub const AGENTS_MD: &str = "AGENTS.md";
 
 /// Template marker comment used to detect unmerged template files
 pub const TEMPLATE_MARKER: &str = "<!-- SLOPCTL-TEMPLATE: This marker indicates an unmerged template. Do not remove manually. -->";
@@ -40,7 +43,7 @@ pub struct PartialSelectors<'a>
 /// Options for the template update operation
 ///
 /// Aggregates CLI parameters that are passed through the update call chain.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct UpdateOptions<'a>
 {
     /// Programming language or framework identifier (None = no language setup)
@@ -57,6 +60,20 @@ pub struct UpdateOptions<'a>
     pub partial:          Option<&'a PartialSelectors<'a>>,
     /// When true, read only from the global template cache (no remote fetches)
     pub local_cache_only: bool
+}
+
+impl UpdateOptions<'_>
+{
+    /// Provenance of AGENTS.md: owned by the requested language and agent, category `main`, no origin
+    pub fn main_provenance(&self) -> Provenance
+    {
+        Provenance {
+            lang:     self.lang.into_iter().map(str::to_string).collect(),
+            agent:    self.agent.into_iter().map(str::to_string).collect(),
+            category: "main".to_string(),
+            origin:   None
+        }
+    }
 }
 
 /// Context for the main AGENTS.md template and its fragments
@@ -78,16 +95,19 @@ pub struct TemplateContext
 /// A single resolved file with its provenance metadata
 pub struct ResolvedFile
 {
-    pub source:   PathBuf,
-    pub target:   PathBuf,
-    /// Language owners for this file
-    pub lang:     Vec<String>,
-    /// Agent owners for this file
-    pub agent:    Vec<String>,
-    /// FileTracker category derived from the templates.yml section this file resolves from
-    pub category: String,
-    /// Template system that provides the source; `None` for overlay agent files
-    pub origin:   Option<String>
+    pub source:     PathBuf,
+    pub target:     PathBuf,
+    /// Owners, tracker category (from the templates.yml section) and template system of the file
+    pub provenance: Provenance
+}
+
+impl ResolvedFile
+{
+    /// A file copied from `source` to `target`, owned by the scalar `lang`/`agent` (sentinels mean none), without an origin yet
+    pub fn new(source: PathBuf, target: PathBuf, lang: &str, agent: &str, category: impl Into<String>) -> Self
+    {
+        Self { source, target, provenance: Provenance::new(lang, agent, category) }
+    }
 }
 
 /// All files, fragments, and directories resolved from templates.yml for a given set of options
@@ -124,11 +144,11 @@ fn merge_identical_entries(files: &mut Vec<ResolvedFile>)
         {
             | Some(&position) =>
             {
-                let kept = &mut merged[position];
-                kept.lang.extend(entry.lang);
+                let kept = &mut merged[position].provenance;
+                kept.lang.extend(entry.provenance.lang);
                 kept.lang.sort();
                 kept.lang.dedup();
-                kept.agent.extend(entry.agent);
+                kept.agent.extend(entry.provenance.agent);
                 kept.agent.sort();
                 kept.agent.dedup();
             }
@@ -145,13 +165,25 @@ fn merge_identical_entries(files: &mut Vec<ResolvedFile>)
 /// A resolved file's content with provenance metadata for the merge command
 pub struct ResolvedContent
 {
-    pub content:  String,
-    pub lang:     Vec<String>,
-    pub agent:    Vec<String>,
-    /// FileTracker category carried from the resolved file (`"main"` for AGENTS.md)
-    pub category: String,
-    /// Template system carried from the resolved file; `None` for AGENTS.md, which merges fragments of every system
-    pub origin:   Option<String>
+    pub content:    String,
+    /// Carried from the resolved file; category `"main"` and no origin for AGENTS.md, which merges fragments of every system
+    pub provenance: Provenance
+}
+
+/// Values every skill placement step of one `resolve_all_files_with` run shares, and the files it collects
+struct Resolution<'a>
+{
+    agent_catalog:    &'a agent_defaults::AgentCatalog,
+    /// The run's `--agent`
+    agent:            Option<&'a str>,
+    /// Skills a partial run refreshes; `None` places every skill
+    requested:        Option<&'a HashSet<String>>,
+    /// Temporary directory for GitHub downloads
+    temp_path:        &'a Path,
+    /// Read URL skills from the global cache only
+    local_cache_only: bool,
+    /// Files resolved so far
+    files:            Vec<ResolvedFile>
 }
 
 struct PreflightPlan
@@ -163,7 +195,6 @@ struct PlannedFileAction
 {
     index:      usize,
     source_sha: String,
-    category:   String,
     kind:       PlannedFileActionKind
 }
 
@@ -192,7 +223,7 @@ pub fn load_template_config(config_dir: &Path) -> Result<TemplateConfig>
     require!(config_path.exists() == true, Err(anyhow::anyhow!("templates.yml not found in global template directory")));
 
     // A templates.yml that exists but cannot be read is reported like an invalid one.
-    fs::read_to_string(&config_path).map_err(anyhow::Error::from).and_then(|content| serde_yaml::from_str(&content).map_err(anyhow::Error::from))
+    crate::utils::read_yaml(&config_path)
 }
 
 /// Checks if a local file has been customized by checking for the template marker
@@ -290,43 +321,10 @@ impl TemplateEngine
         }
     }
 
-    /// Convert a scalar owner into a tracker owner list.
-    fn owner_list(owner: &str, sentinel: &str) -> Vec<String>
+    /// Resolves `$workspace` and `$userprofile` in a catalog path against this engine's workspace and home
+    fn resolve(&self, raw: &str) -> PathBuf
     {
-        if owner == sentinel
-        {
-            Vec::new()
-        }
-        else
-        {
-            vec![owner.to_string()]
-        }
-    }
-
-    /// Resolves placeholder variables in target paths
-    ///
-    /// Replaces `$workspace` with the workspace directory path
-    /// and `$userprofile` with the user's home directory path.
-    /// Uses `Path::join` for cross-platform correctness (avoids mixed separators on Windows).
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - Path string containing placeholders
-    /// * `workspace` - Workspace directory path
-    /// * `userprofile` - User profile directory path
-    fn resolve_placeholder(&self, path: &str, workspace: &Path, userprofile: &Path) -> PathBuf
-    {
-        if path.starts_with("$workspace") == true
-        {
-            let suffix = path["$workspace".len()..].trim_start_matches('/').trim_start_matches('\\');
-            return workspace.join(suffix);
-        }
-        if path.starts_with("$userprofile") == true
-        {
-            let suffix = path["$userprofile".len()..].trim_start_matches('/').trim_start_matches('\\');
-            return userprofile.join(suffix);
-        }
-        PathBuf::from(path)
+        agent_defaults::resolve_placeholder_path(raw, &self.workspace, &self.home)
     }
 
     /// Resolves a skill `target` field to an absolute base directory
@@ -342,10 +340,8 @@ impl TemplateEngine
     /// you explicitly want a user-global (not workspace-local) installation.
     ///
     /// Any full path (e.g. `"$workspace/.agents/skills"`) is resolved via
-    /// `resolve_placeholder` as-is. `None` also falls back to `default`.
-    fn resolve_skill_target(
-        &self, target: Option<&str>, default: &Path, agent: Option<&str>, agent_catalog: &agent_defaults::AgentCatalog, workspace: &Path, userprofile: &Path
-    ) -> PathBuf
+    /// `resolve` as-is. `None` also falls back to `default`.
+    fn resolve_skill_target(&self, run: &Resolution, target: Option<&str>, default: &Path) -> PathBuf
     {
         let Some(t) = target
         else
@@ -363,13 +359,14 @@ impl TemplateEngine
 
         if t == agent_defaults::PLACEHOLDER_USERPROFILE
         {
-            let raw = agent
-                .map(|agent_name| agent_defaults::get_effective_userprofile_skill_dir_from_catalog(agent_catalog, agent_name))
-                .unwrap_or("$userprofile/.agents/skills".to_string());
-            return self.resolve_placeholder(&raw, workspace, userprofile);
+            let raw = run
+                .agent
+                .map(|agent_name| agent_defaults::get_effective_userprofile_skill_dir_from_catalog(run.agent_catalog, agent_name))
+                .unwrap_or_else(|| agent_defaults::USERPROFILE_SKILL_DIR.to_string());
+            return self.resolve(&raw);
         }
 
-        self.resolve_placeholder(t, workspace, userprofile)
+        self.resolve(t)
     }
 
     /// Groups a skill list by their resolved install base directory
@@ -377,17 +374,14 @@ impl TemplateEngine
     /// Skills with an explicit `target` are routed to their resolved dir;
     /// skills without `target` use `default`. Returns a `Vec` of `(dir, skills)`
     /// pairs in insertion order, preserving the original skill ordering within each group.
-    fn group_skills_by_target<'s>(
-        &self, skills: &'s [bom::SkillDefinition], default: &Path, agent: Option<&str>, agent_catalog: &agent_defaults::AgentCatalog, workspace: &Path,
-        userprofile: &Path
-    ) -> Vec<(PathBuf, Vec<&'s bom::SkillDefinition>)>
+    fn group_skills_by_target<'s>(&self, run: &Resolution, skills: &'s [bom::SkillDefinition], default: &Path) -> Vec<(PathBuf, Vec<&'s bom::SkillDefinition>)>
     {
         let mut order: Vec<PathBuf> = Vec::new();
         let mut map: HashMap<PathBuf, Vec<&bom::SkillDefinition>> = HashMap::new();
 
         for skill in skills
         {
-            let dir = self.resolve_skill_target(skill.target.as_deref(), default, agent, agent_catalog, workspace, userprofile);
+            let dir = self.resolve_skill_target(run, skill.target.as_deref(), default);
             if map.contains_key(&dir) == false
             {
                 order.push(dir.clone());
@@ -417,13 +411,12 @@ impl TemplateEngine
     /// - cross-client agents: one shared copy in `.agents/skills/`
     /// - native-only agents: one copy per native skill dir
     /// - mixed: both shared and each native-only copy
-    fn non_agent_skill_target_dirs(
-        &self, options_agent: Option<&str>, agent_catalog: &agent_defaults::AgentCatalog, workspace: &Path, userprofile: &Path
-    ) -> Vec<PathBuf>
+    fn non_agent_skill_target_dirs(&self, run: &Resolution) -> Vec<PathBuf>
     {
-        let cross_client_dir = self.resolve_placeholder(agent_defaults::CROSS_CLIENT_SKILL_DIR, workspace, userprofile);
-        let mut installed = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, workspace);
-        installed.extend(options_agent.map(str::to_string));
+        let agent_catalog = run.agent_catalog;
+        let cross_client_dir = self.resolve(agent_defaults::CROSS_CLIENT_SKILL_DIR);
+        let mut installed = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, &self.workspace);
+        installed.extend(run.agent.map(str::to_string));
         let reads_cross_client = |agent_name: &String| agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true;
 
         let mut dirs: Vec<PathBuf> = Vec::new();
@@ -438,7 +431,7 @@ impl TemplateEngine
                 .filter(|agent_name| reads_cross_client(agent_name) == false)
                 .filter_map(|agent_name| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent_name))
                 .filter(|raw_skill_dir| raw_skill_dir.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true)
-                .map(|raw_skill_dir| self.resolve_placeholder(raw_skill_dir, workspace, userprofile))
+                .map(|raw_skill_dir| self.resolve(raw_skill_dir))
         );
         let mut seen = HashSet::new();
         dirs.retain(|dir| seen.insert(dir.clone()) == true);
@@ -457,19 +450,14 @@ impl TemplateEngine
     /// `target_dirs` (smart distribution); an explicit target names its own directory. In a partial
     /// run (`requested`), only the requested skills are installed. Callers pass at least one target
     /// directory; `non_agent_skill_target_dirs` never returns an empty list.
-    #[allow(clippy::too_many_arguments)]
-    fn install_non_agent_skills(
-        &self, skills: &[bom::SkillDefinition], requested: Option<&HashSet<String>>, target_dirs: &[PathBuf], options_agent: Option<&str>,
-        agent_catalog: &agent_defaults::AgentCatalog, workspace: &Path, userprofile: &Path, temp_path: &Path, lang: &str, agent: &str, local_cache_only: bool,
-        files_to_copy: &mut Vec<ResolvedFile>
-    ) -> Result<()>
+    fn install_non_agent_skills(&self, run: &mut Resolution, skills: &[bom::SkillDefinition], target_dirs: &[PathBuf], lang: &str, agent: &str) -> Result<()>
     {
         let default_dir = target_dirs.first().cloned().unwrap_or_default();
-        for (dir, group) in self.group_skills_by_target(skills, &default_dir, options_agent, agent_catalog, workspace, userprofile)
+        for (dir, group) in self.group_skills_by_target(run, skills, &default_dir)
         {
             for skill in group
             {
-                let pairs = self.skill_pairs(skill, requested);
+                let pairs = self.skill_pairs(skill, run.requested);
                 let dirs = if Self::skill_uses_smart_distribution(skill.target.as_deref()) == true
                 {
                     target_dirs
@@ -480,7 +468,7 @@ impl TemplateEngine
                 };
                 for target_dir in dirs
                 {
-                    self.install_skills(&pairs, target_dir, temp_path, lang, agent, local_cache_only, files_to_copy)?;
+                    self.install_skills(run, &pairs, target_dir, lang, agent)?;
                 }
             }
         }
@@ -490,31 +478,18 @@ impl TemplateEngine
 
     /// Hydrate language skills for already-installed languages into a native-only agent directory.
     ///
-    /// Hydration is best effort: a language that left the catalog has no skills to place.
-    #[allow(clippy::too_many_arguments)]
+    /// Hydration is best effort: a language that left the catalog has no skills to place. It runs
+    /// only for a non-partial run with an agent and without a language, so `run` already carries
+    /// that agent and no skill selection.
     fn hydrate_language_skills_for_native_agent(
-        &self, agent_name: &str, native_skill_dir: &Path, config: &TemplateConfig, agent_catalog: &agent_defaults::AgentCatalog, workspace: &Path, userprofile: &Path,
-        installed_languages: &[String], temp_path: &Path, files_to_copy: &mut Vec<ResolvedFile>
+        &self, run: &mut Resolution, native_skill_dir: &Path, config: &TemplateConfig, installed_languages: &[String]
     ) -> Result<()>
     {
         let target_dirs = [native_skill_dir.to_path_buf()];
         for lang in installed_languages
         {
             let lang_skills = bom::resolve_language_skills(lang, config).unwrap_or_default();
-            self.install_non_agent_skills(
-                &lang_skills,
-                None,
-                &target_dirs,
-                Some(agent_name),
-                agent_catalog,
-                workspace,
-                userprofile,
-                temp_path,
-                lang,
-                AGENT_ALL,
-                false,
-                files_to_copy
-            )?;
+            self.install_non_agent_skills(run, &lang_skills, &target_dirs, lang, AGENT_ALL)?;
         }
 
         Ok(())
@@ -635,20 +610,13 @@ impl TemplateEngine
         if let Some(lang) = options.lang &&
             config.languages.contains_key(lang) == false
         {
-            let mut available: Vec<&String> = config.languages.keys().collect();
-            available.sort();
-            return Err(anyhow::anyhow!(
-                "Language '{}' not found in templates.yml.\nAvailable languages: {}",
-                lang,
-                available.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-            ));
+            return Err(anyhow::anyhow!("Language '{}' not found in templates.yml.\nAvailable languages: {}", lang, sorted_keys(&config.languages).join(", ")));
         }
 
         let workspace = &self.workspace;
-        let userprofile = &self.home;
 
         let main_config = config.main.as_ref().ok_or_else(|| anyhow::anyhow!("Missing 'main' section in templates.yml"))?;
-        let main_target = self.resolve_placeholder(&main_config.target, workspace, userprofile);
+        let main_target = self.resolve(&main_config.target);
         let skill_only_partial = options.partial.is_some_and(|partial| partial.files.is_empty() == true && partial.skills.is_empty() == false);
         let main_source = if skill_only_partial == true || options.local_cache_only == true
         {
@@ -664,20 +632,26 @@ impl TemplateEngine
             return Err(anyhow::anyhow!("Main template not found: {}", main_source.display()));
         }
 
-        let mut files_to_copy: Vec<ResolvedFile> = Vec::new();
         let mut fragments: Vec<(PathBuf, String)> = Vec::new();
         let mut directories_to_create: Vec<PathBuf> = Vec::new();
         let temp_path = temp_dir.path();
         let local_cache_only = options.local_cache_only;
         let partial_files = options.partial.map(|partial| partial.files);
-        let requested_skills = options.partial.map(|partial| partial.skills);
+        let mut run = Resolution {
+            agent_catalog,
+            agent: options.agent,
+            requested: options.partial.map(|partial| partial.skills),
+            temp_path,
+            local_cache_only,
+            files: Vec::new()
+        };
         // A partial refresh reports a file missing from the cache; a full run installs what the cache has.
         let require_cached = options.partial.is_some() == true && local_cache_only == true;
 
         let mut process_errors: Vec<String> = Vec::new();
         {
             let mut process_entry = |source: &str, target: &str, category: &str, lang: &str, agent: &str| {
-                let target_path = self.resolve_placeholder(target, workspace, userprofile);
+                let target_path = self.resolve(target);
                 if partial_files.is_some_and(|files| self.target_matches_partial_files(&target_path, files, workspace) == false) == true
                 {
                     return;
@@ -685,14 +659,7 @@ impl TemplateEngine
                 match self.source_file(source, temp_path, local_cache_only, require_cached)
                 {
                     | Ok(Some(source_path)) if target.starts_with("$instructions") == true => fragments.push((source_path, category.to_string())),
-                    | Ok(Some(source_path)) => files_to_copy.push(ResolvedFile {
-                        source:   source_path,
-                        target:   target_path,
-                        lang:     Self::owner_list(lang, LANG_NONE),
-                        agent:    Self::owner_list(agent, AGENT_ALL),
-                        category: Self::tracker_category_for_section(category),
-                        origin:   None
-                    }),
+                    | Ok(Some(source_path)) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
                     | Ok(None) =>
                     {}
                     | Err(e) => process_errors.push(format!("Failed to resolve {}: {}", source, e))
@@ -745,43 +712,30 @@ impl TemplateEngine
             let Some(agent_name) = options.agent
         {
             directories_to_create.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, workspace));
-            directories_to_create.extend(
-                config
-                    .agents
-                    .get(agent_name)
-                    .into_iter()
-                    .flat_map(|agent| &agent.directories)
-                    .map(|dir| self.resolve_placeholder(&dir.target, workspace, userprofile))
-            );
+            directories_to_create.extend(config.agents.get(agent_name).into_iter().flat_map(|agent| &agent.directories).map(|dir| self.resolve(&dir.target)));
             let mut seen = HashSet::new();
             directories_to_create.retain(|dir| seen.insert(dir.clone()) == true);
         }
 
         // A known agent has a skill directory and a templates entry (`require_known_agent` above).
-        let agent_skill_dir = options
-            .agent
-            .and_then(|agent| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent))
-            .map(|dir| self.resolve_placeholder(dir, workspace, userprofile))
-            .unwrap_or_default();
+        let agent_skill_dir =
+            options.agent.and_then(|agent| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent)).map(|dir| self.resolve(dir)).unwrap_or_default();
         if let Some(agent_name) = options.agent
         {
             let agent_skills = config.agents.get(agent_name).map(|agent| agent.skills.as_slice()).unwrap_or_default();
-            for (dir, group) in self.group_skills_by_target(agent_skills, &agent_skill_dir, options.agent, agent_catalog, workspace, userprofile)
+            for (dir, group) in self.group_skills_by_target(&run, agent_skills, &agent_skill_dir)
             {
-                let pairs: Vec<(String, String)> = group.iter().flat_map(|skill| self.skill_pairs(skill, requested_skills)).collect();
-                self.install_skills(&pairs, &dir, temp_path, LANG_NONE, agent_name, local_cache_only, &mut files_to_copy)?;
+                let pairs: Vec<(String, String)> = group.iter().flat_map(|skill| self.skill_pairs(skill, run.requested)).collect();
+                self.install_skills(&mut run, &pairs, &dir, LANG_NONE, agent_name)?;
             }
         }
 
-        let non_agent_skill_dirs = self.non_agent_skill_target_dirs(options.agent, agent_catalog, workspace, userprofile);
+        let non_agent_skill_dirs = self.non_agent_skill_target_dirs(&run);
         if let Some(lang) = options.lang
         {
             // Skill resolution fails only where file resolution above already failed (unknown language, include cycle).
             let lang_skills = bom::resolve_language_skills(lang, config).unwrap_or_default();
-            self.install_non_agent_skills(
-                &lang_skills, requested_skills, &non_agent_skill_dirs, options.agent, agent_catalog, workspace, userprofile, temp_path, lang, AGENT_ALL,
-                local_cache_only, &mut files_to_copy
-            )?;
+            self.install_non_agent_skills(&mut run, &lang_skills, &non_agent_skill_dirs, lang, AGENT_ALL)?;
         }
 
         // Top-level skills are owned by the run's language and agent; a partial refresh leaves them unowned.
@@ -790,10 +744,7 @@ impl TemplateEngine
             | Some(_) => (LANG_NONE, AGENT_ALL),
             | None => (options.lang.unwrap_or(LANG_NONE), options.agent.unwrap_or(AGENT_ALL))
         };
-        self.install_non_agent_skills(
-            &config.skills, requested_skills, &non_agent_skill_dirs, options.agent, agent_catalog, workspace, userprofile, temp_path, top_lang, top_agent,
-            local_cache_only, &mut files_to_copy
-        )?;
+        self.install_non_agent_skills(&mut run, &config.skills, &non_agent_skill_dirs, top_lang, top_agent)?;
 
         // When adding a native-only agent after language install, hydrate language skills from
         // templates into the agent's native skill dir (placement, not a copy of .agents/skills/).
@@ -803,15 +754,14 @@ impl TemplateEngine
             agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == false
         {
             let installed_languages = FileTracker::open(workspace, &self.ui, self.now).map(|tracker| tracker.get_installed_languages()).unwrap_or_default();
-            self.hydrate_language_skills_for_native_agent(
-                agent_name, &agent_skill_dir, config, agent_catalog, workspace, userprofile, &installed_languages, temp_path, &mut files_to_copy
-            )?;
+            self.hydrate_language_skills_for_native_agent(&mut run, &agent_skill_dir, config, &installed_languages)?;
         }
 
         let ctx = TemplateContext { source: main_source, target: main_target, fragments, template_version: config.version };
+        let mut files_to_copy = run.files;
         for entry in &mut files_to_copy
         {
-            entry.origin = catalogs.origin_of(&entry.source).map(str::to_string);
+            entry.provenance.origin = catalogs.origin_of(&entry.source).map(str::to_string);
         }
         merge_identical_entries(&mut files_to_copy);
 
@@ -839,26 +789,14 @@ impl TemplateEngine
 
         let fresh_main = Self::generate_fresh_main(&resolved.context, options)?;
         let main_target = normalize_path(&resolved.context.target);
-        map.insert(main_target, ResolvedContent {
-            content:  fresh_main,
-            lang:     options.lang.map(|lang| vec![lang.to_string()]).unwrap_or_default(),
-            agent:    options.agent.map(|agent| vec![agent.to_string()]).unwrap_or_default(),
-            category: "main".to_string(),
-            origin:   None
-        });
+        map.insert(main_target, ResolvedContent { content: fresh_main, provenance: options.main_provenance() });
 
         for entry in &resolved.files
         {
             // Binary files such as images in a skill are not merged.
             if let Ok(content) = fs::read_to_string(&entry.source)
             {
-                map.insert(normalize_path(&entry.target), ResolvedContent {
-                    content,
-                    lang: entry.lang.clone(),
-                    agent: entry.agent.clone(),
-                    category: entry.category.clone(),
-                    origin: entry.origin.clone()
-                });
+                map.insert(normalize_path(&entry.target), ResolvedContent { content, provenance: entry.provenance.clone() });
             }
         }
 
@@ -987,7 +925,7 @@ impl TemplateEngine
                 let metadata = file_tracker.get_metadata(&entry.target);
                 // An unmodified or merged file is current while its template is unchanged; only its owners need recording.
                 let current = metadata.is_some_and(|metadata| metadata.template_sha() == source_sha);
-                let adds_new_owners = metadata.is_none_or(|metadata| metadata.would_add_owner_lists(&entry.lang, &entry.agent));
+                let adds_new_owners = metadata.is_none_or(|metadata| metadata.would_add_owners(&entry.provenance));
                 match status
                 {
                     | FileStatus::Unmodified | FileStatus::Merged if current == true => Some(PlannedFileActionKind::RefreshTracker),
@@ -1027,7 +965,7 @@ impl TemplateEngine
                     | FileStatus::Modified | FileStatus::Merged => Some(PlannedFileActionKind::SkipModified)
                 }
             };
-            planned_files.extend(kind.map(|kind| PlannedFileAction { index, source_sha, category: entry.category.clone(), kind }));
+            planned_files.extend(kind.map(|kind| PlannedFileAction { index, source_sha, kind }));
         }
 
         if conflicts.is_empty() == false
@@ -1218,13 +1156,11 @@ impl TemplateEngine
         {
             fs::read_to_string(&ctx.source)?
         };
-        fs::create_dir_all(ctx.target.with_file_name("")).and_then(|()| fs::write(&ctx.target, &content))?;
+        write_file_with_mkdir(&ctx.target, &content)?;
         self.ui.item(Mark::Ok, &ctx.target.display().to_string().yellow().to_string());
 
         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
-        let lang_owners = options.lang.map(|lang| vec![lang.to_string()]).unwrap_or_default();
-        let agent_owners = options.agent.map(|agent| vec![agent.to_string()]).unwrap_or_default();
-        file_tracker.record_installation_with_owners(&ctx.target, sha, ctx.template_version, &lang_owners, &agent_owners, "main".to_string());
+        file_tracker.record(&ctx.target, sha, None, ctx.template_version, &options.main_provenance());
 
         Ok(())
     }
@@ -1292,16 +1228,7 @@ impl TemplateEngine
                 {
                     planned.source_sha.clone()
                 };
-                file_tracker.record_installation_with_template(
-                    target,
-                    installed_sha,
-                    planned.source_sha.clone(),
-                    template_version,
-                    &entry.lang,
-                    &entry.agent,
-                    planned.category.clone()
-                );
-                file_tracker.set_origin(target, entry.origin.as_deref());
+                file_tracker.record(target, installed_sha, Some(planned.source_sha.clone()), template_version, &entry.provenance);
             }
         }
 
@@ -1318,23 +1245,17 @@ impl TemplateEngine
     ///
     /// # Arguments
     ///
-    /// * `skills` - Iterator of (name, source) pairs
+    /// * `run` - The resolution run: temp directory for GitHub downloads, cache-only mode, and the collected files
+    /// * `skills` - (name, source) pairs
     /// * `skill_base_dir` - Resolved target directory for skills
-    /// * `temp_dir` - Temporary directory for GitHub downloads
-    /// * `local_cache_only` - When true, read URL skills from the global cache only
-    /// * `files_to_copy` - Accumulator for (source, target) file pairs
-    #[allow(clippy::too_many_arguments)]
-    fn install_skills(
-        &self, skills: &[(String, String)], skill_base_dir: &Path, temp_dir: &Path, lang: &str, agent: &str, local_cache_only: bool,
-        files_to_copy: &mut Vec<ResolvedFile>
-    ) -> Result<()>
+    fn install_skills(&self, run: &mut Resolution, skills: &[(String, String)], skill_base_dir: &Path, lang: &str, agent: &str) -> Result<()>
     {
         for (skill_name, source) in skills
         {
             let (skill_name, source) = (skill_name.as_str(), source.as_str());
             if github::is_url(source) == true
             {
-                if local_cache_only == true
+                if run.local_cache_only == true
                 {
                     let source_dir = self.cached_skill_dir(skill_name);
                     require!(
@@ -1342,7 +1263,7 @@ impl TemplateEngine
                         Err(anyhow::anyhow!("Skill '{}' not found in local template cache. Run 'slopctl templates --update' first.", skill_name))
                     );
                     let target_base = skill_base_dir.join(skill_name);
-                    Self::collect_local_skill_files(&source_dir, &target_base, lang, agent, files_to_copy);
+                    Self::collect_local_skill_files(&source_dir, &target_base, lang, agent, &mut run.files);
                     continue;
                 }
 
@@ -1350,7 +1271,7 @@ impl TemplateEngine
 
                 self.ui.info(&format!("Installing skills from {}...", source.yellow()));
 
-                let staging = temp_dir.join(format!("repo_{}_{}", parsed.owner, parsed.repo));
+                let staging = run.temp_path.join(format!("repo_{}_{}", parsed.owner, parsed.repo));
                 let repo_root = self.github.fetch_repo_extracted_into(&parsed.owner, &parsed.repo, &parsed.branch, &staging)?;
                 let search_root = if parsed.path.is_empty() == true
                 {
@@ -1372,7 +1293,7 @@ impl TemplateEngine
                 {
                     let target_base = skill_base_dir.join(&name);
                     self.ui.info(&format!("Installing skill '{}' from GitHub...", name.green()));
-                    Self::collect_local_skill_files(&skill_path, &target_base, lang, agent, files_to_copy);
+                    Self::collect_local_skill_files(&skill_path, &target_base, lang, agent, &mut run.files);
                 }
             }
             else
@@ -1396,28 +1317,21 @@ impl TemplateEngine
                 };
 
                 let target_base = skill_base_dir.join(skill_name);
-                if source_dir.exists() == true && local_cache_only == false
+                if source_dir.exists() == true && run.local_cache_only == false
                 {
                     self.ui.info(&format!("Installing skill '{}' from {}...", skill_name.green(), label.yellow()));
                 }
                 if source_dir.is_dir() == true
                 {
-                    Self::collect_local_skill_files(&source_dir, &target_base, lang, agent, files_to_copy);
+                    Self::collect_local_skill_files(&source_dir, &target_base, lang, agent, &mut run.files);
                 }
                 else if source_dir.is_file() == true
                 {
                     // A single-file skill keeps its file name inside the skill directory.
                     let target = target_base.join(source_dir.file_name().unwrap_or_default());
-                    files_to_copy.push(ResolvedFile {
-                        source: source_dir,
-                        target,
-                        lang: Self::owner_list(lang, LANG_NONE),
-                        agent: Self::owner_list(agent, AGENT_ALL),
-                        category: "skill".to_string(),
-                        origin: None
-                    });
+                    run.files.push(ResolvedFile::new(source_dir, target, lang, agent, "skill"));
                 }
-                else if local_cache_only == true
+                else if run.local_cache_only == true
                 {
                     return Err(anyhow::anyhow!("Skill '{}' not found in local template cache. Run 'slopctl templates --update' first.", skill_name));
                 }
@@ -1436,7 +1350,7 @@ impl TemplateEngine
     /// Unreadable directories and entries are skipped, like in the other directory walks.
     pub fn collect_local_skill_files(source_dir: &Path, target_base: &Path, lang: &str, agent: &str, files_to_copy: &mut Vec<ResolvedFile>)
     {
-        for entry in fs::read_dir(source_dir).into_iter().flatten().flatten()
+        for entry in crate::utils::read_dir_lenient(source_dir)
         {
             let path = entry.path();
             let target = target_base.join(entry.file_name());
@@ -1446,25 +1360,10 @@ impl TemplateEngine
             }
             else if path.is_file() == true
             {
-                files_to_copy.push(ResolvedFile {
-                    source: path,
-                    target,
-                    lang: Self::owner_list(lang, LANG_NONE),
-                    agent: Self::owner_list(agent, AGENT_ALL),
-                    category: "skill".to_string(),
-                    origin: None
-                });
+                files_to_copy.push(ResolvedFile::new(path, target, lang, agent, "skill"));
             }
         }
     }
-}
-
-/// Normalizes a path to its canonical form for map lookups
-///
-/// Falls back to the original path if canonicalization fails (e.g. file doesn't exist yet).
-pub fn normalize_path(path: &Path) -> PathBuf
-{
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)] mod tests;

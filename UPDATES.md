@@ -4,6 +4,35 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-26 (v23.4.12, core DRY)
+
+- refactor phase 3: config keys live in one table (`SCALAR_KEYS` with
+  `scalar`/`scalar_mut`), and the agents and models sections share
+  `CatalogSourceConfig`; `config.yml` is unchanged
+- `file_tracker::Provenance` carries owners, category and origin for
+  `ResolvedFile`, `ResolvedContent` and merge's `FileClass`; one
+  `FileTracker::record` replaces the two record methods and
+  `set_origin`, so recording and origin can no longer drift apart
+- `Owner` (`Lang`/`Agent`) folds the doubled owner methods into one each
+- the engine resolves placeholders through `agent_defaults` only, and a
+  `Resolution` struct carries the per-run skill placement values, so
+  three `too_many_arguments` allows are gone
+- new `utils` helpers (`read_yaml`, `write_yaml`, `write_file_with_mkdir`,
+  `read_dir_lenient`, `display_path`, `sorted_keys`, shared defaults
+  catalog loading) replace hand-written copies; `normalize_path` moves
+  to `utils`
+- `UpdateOptions` derives `Default`, `ChatMessage` has `system`/`user`
+  constructors, and `AGENTS_MD` names the main file
+- rationale: the same logic was written out by hand in several places;
+  one copy each keeps changes in one spot and leaves less to cover
+- user-visible: counts print the right singular or plural form
+  (`1 skill`, `4 template files`) instead of a literal `(s)`; an
+  unreadable `templates.yml` in a source is reported as invalid; the
+  guard outputs differ only in those count lines
+- phase 2 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.4.11 to 23.4.12 (PATCH - internal refactor, small
+  output wording fix)
+
 ### 2026-11-26 (v23.4.11, environment and clock injection)
 
 - refactor phase 2: `TemplateManager::new` is the only code that reads

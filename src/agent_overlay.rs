@@ -367,9 +367,7 @@ impl EffectiveCatalogs
     /// Sorted names of all agents in the templates catalog, including overlays
     fn available_agents(&self) -> Vec<&str>
     {
-        let mut names: Vec<&str> = self.templates.agents.keys().map(String::as_str).collect();
-        names.sort_unstable();
-        names
+        crate::utils::sorted_keys(&self.templates.agents)
     }
 
     /// Describes every agent that is known to only one of the two catalogs

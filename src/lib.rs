@@ -54,9 +54,9 @@ pub use bom::BillOfMaterials;
 pub use config::{BaselineSource, Config, ConfigScope, EffectiveConfig};
 pub use download_manager::DownloadManager;
 pub use file_tracker::{AGENT_ALL, FileMetadata, FileStatus, FileTracker, LANG_NONE, SLOPCTL_DIR, legacy_tracker_path};
-pub use template_engine::{PartialSelectors, ResolvedContent, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions, normalize_path};
+pub use template_engine::{PartialSelectors, ResolvedContent, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions};
 pub use template_manager::{CatalogSource, MergeOptions, TemplateManager};
-pub use utils::{collect_files_recursive, copy_dir_all, copy_file_with_mkdir, remove_file_and_cleanup_parents};
+pub use utils::{collect_files_recursive, copy_dir_all, copy_file_with_mkdir, normalize_path, remove_file_and_cleanup_parents};
 
 #[cfg(test)]
 #[path = "lib/tests.rs"]

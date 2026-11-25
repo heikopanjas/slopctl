@@ -17,8 +17,75 @@ pub const LANG_NONE: &str = "none";
 /// Legacy sentinel for agent-agnostic ownership.
 pub const AGENT_ALL: &str = "all";
 
+/// The two kinds of owner a tracked file can have
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner
+{
+    Lang,
+    Agent
+}
+
+impl Owner
+{
+    /// Both kinds, languages first
+    const ALL: [Self; 2] = [Self::Lang, Self::Agent];
+
+    /// Legacy scalar value that means "no owner of this kind"
+    fn sentinel(self) -> &'static str
+    {
+        match self
+        {
+            | Self::Lang => LANG_NONE,
+            | Self::Agent => AGENT_ALL
+        }
+    }
+}
+
+/// Where a template file comes from and who owns it, as the tracker records it
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Provenance
+{
+    /// Language owners
+    pub lang:     Vec<String>,
+    /// Agent owners
+    pub agent:    Vec<String>,
+    /// Tracker category, from the templates.yml section the file resolves from
+    pub category: String,
+    /// Template system that provides the source; `None` for AGENTS.md and overlay agent files
+    pub origin:   Option<String>
+}
+
+impl Provenance
+{
+    /// Provenance from scalar owners, where `LANG_NONE` and `AGENT_ALL` mean no owner; no origin yet
+    pub fn new(lang: &str, agent: &str, category: impl Into<String>) -> Self
+    {
+        let owner_list = |owner: &str, kind: Owner| {
+            if owner == kind.sentinel()
+            {
+                Vec::new()
+            }
+            else
+            {
+                vec![owner.to_string()]
+            }
+        };
+        Self { lang: owner_list(lang, Owner::Lang), agent: owner_list(agent, Owner::Agent), category: category.into(), origin: None }
+    }
+
+    /// The owners of one kind
+    pub fn owners(&self, kind: Owner) -> &[String]
+    {
+        match kind
+        {
+            | Owner::Lang => &self.lang,
+            | Owner::Agent => &self.agent
+        }
+    }
+}
+
 /// Metadata about an installed template file
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileMetadata
 {
     pub original_sha:     String,
@@ -49,44 +116,59 @@ impl FileMetadata
         self.template_sha.as_deref().unwrap_or(&self.original_sha)
     }
 
-    /// Keep owner arrays sorted, unique, and reflected in `ref_count`.
+    /// The owners of one kind
+    fn owners(&self, kind: Owner) -> &[String]
+    {
+        match kind
+        {
+            | Owner::Lang => &self.lang,
+            | Owner::Agent => &self.agent
+        }
+    }
+
+    /// The owners of one kind, for changing them
+    fn owners_mut(&mut self, kind: Owner) -> &mut Vec<String>
+    {
+        match kind
+        {
+            | Owner::Lang => &mut self.lang,
+            | Owner::Agent => &mut self.agent
+        }
+    }
+
+    /// Keep owner arrays sorted, unique, free of empty and sentinel values, and reflected in `ref_count`.
     fn normalize_ownership(&mut self)
     {
-        Self::normalize_owner_list(&mut self.lang, LANG_NONE);
-        Self::normalize_owner_list(&mut self.agent, AGENT_ALL);
+        for kind in Owner::ALL
+        {
+            let owners: BTreeSet<String> = self.owners(kind).iter().filter(|owner| owner.is_empty() == false && owner.as_str() != kind.sentinel()).cloned().collect();
+            *self.owners_mut(kind) = owners.into_iter().collect();
+        }
         self.ref_count = self.lang.len() + self.agent.len();
     }
 
-    /// Remove empty and legacy sentinel values, then sort and deduplicate.
-    fn normalize_owner_list(owners: &mut Vec<String>, sentinel: &str)
+    /// Returns true when this entry has `name` among its owners of `kind`.
+    pub fn has_owner(&self, kind: Owner, name: &str) -> bool
     {
-        let mut normalized = BTreeSet::new();
-        for owner in owners.iter()
-        {
-            if owner.is_empty() == false && owner != sentinel
-            {
-                normalized.insert(owner.clone());
-            }
-        }
-        *owners = normalized.into_iter().collect();
+        self.owners(kind).iter().any(|owner| owner == name)
     }
 
     /// Returns true when this entry is owned by the given language.
     pub fn has_lang(&self, lang: &str) -> bool
     {
-        self.lang.iter().any(|owner| owner == lang)
+        self.has_owner(Owner::Lang, lang)
     }
 
     /// Returns true when this entry is owned by the given agent.
     pub fn has_agent(&self, agent: &str) -> bool
     {
-        self.agent.iter().any(|owner| owner == agent)
+        self.has_owner(Owner::Agent, agent)
     }
 
-    /// Returns true if any owner in the provided arrays would add a new owner.
-    pub fn would_add_owner_lists(&self, langs: &[String], agents: &[String]) -> bool
+    /// Returns true if recording `provenance` would add an owner this entry does not have yet.
+    pub fn would_add_owners(&self, provenance: &Provenance) -> bool
     {
-        langs.iter().any(|lang| lang != LANG_NONE && self.has_lang(lang) == false) || agents.iter().any(|agent| agent != AGENT_ALL && self.has_agent(agent) == false)
+        Owner::ALL.into_iter().any(|kind| provenance.owners(kind).iter().any(|owner| owner != kind.sentinel() && self.has_owner(kind, owner) == false))
     }
 
     /// Returns true when no language or agent references this entry.
@@ -105,45 +187,13 @@ impl FileMetadata
         self.template_version == 0 && self.is_unreferenced() == true && self.origin.is_none() == true
     }
 
-    /// Add a unique language owner, incrementing `ref_count` only on change.
-    fn add_lang(&mut self, lang: &str)
+    /// Release an owner, decrementing `ref_count` only on change.
+    fn release_owner(&mut self, kind: Owner, name: &str) -> bool
     {
-        if lang != LANG_NONE && self.has_lang(lang) == false
-        {
-            self.lang.push(lang.to_string());
-            self.normalize_ownership();
-        }
-    }
-
-    /// Add a unique agent owner, incrementing `ref_count` only on change.
-    fn add_agent(&mut self, agent: &str)
-    {
-        if agent != AGENT_ALL && self.has_agent(agent) == false
-        {
-            self.agent.push(agent.to_string());
-            self.normalize_ownership();
-        }
-    }
-
-    /// Release a language owner, decrementing `ref_count` only on change.
-    fn release_lang(&mut self, lang: &str) -> bool
-    {
-        let before = self.lang.len();
-        self.lang.retain(|owner| owner != lang);
-        let changed = before != self.lang.len();
-        if changed == true
-        {
-            self.normalize_ownership();
-        }
-        changed
-    }
-
-    /// Release an agent owner, decrementing `ref_count` only on change.
-    fn release_agent(&mut self, agent: &str) -> bool
-    {
-        let before = self.agent.len();
-        self.agent.retain(|owner| owner != agent);
-        let changed = before != self.agent.len();
+        let owners = self.owners_mut(kind);
+        let before = owners.len();
+        owners.retain(|owner| owner != name);
+        let changed = before != owners.len();
         if changed == true
         {
             self.normalize_ownership();
@@ -215,8 +265,8 @@ impl FileTracker
         }
 
         // Slow path: canonicalize both sides to resolve symlinks, short names, etc.
-        let absolute = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
-        let workspace_canon = fs::canonicalize(&self.workspace).unwrap_or_else(|_| self.workspace.clone());
+        let absolute = crate::utils::normalize_path(file_path);
+        let workspace_canon = crate::utils::normalize_path(&self.workspace);
 
         if let Ok(relative) = absolute.strip_prefix(&workspace_canon)
         {
@@ -323,71 +373,32 @@ impl FileTracker
         format!("{:x}", Sha256::digest(content))
     }
 
-    /// Record a plain template copy with one or more language and agent owners.
-    pub fn record_installation_with_owners(
-        &mut self, file_path: &Path, original_sha: String, template_version: u32, langs: &[String], agents: &[String], category: String
-    )
-    {
-        let template_sha = original_sha.clone();
-        self.record_installation_with_template(file_path, original_sha, template_sha, template_version, langs, agents, category);
-    }
-
-    /// Record an installation whose content may differ from its template (e.g. a merged file).
+    /// Records an installation: what slopctl wrote, the template it came from, and its provenance
+    ///
+    /// Owners are added to those an existing entry already has; category and origin are replaced.
     ///
     /// # Arguments
     ///
-    /// * `original_sha` - SHA-256 of the content slopctl wrote
-    /// * `template_sha` - SHA-256 of the template content it was based on
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_installation_with_template(
-        &mut self, file_path: &Path, original_sha: String, template_sha: String, template_version: u32, langs: &[String], agents: &[String], category: String
-    )
+    /// * `sha` - SHA-256 of the content slopctl wrote
+    /// * `template_sha` - SHA-256 of the template content it was based on, when that differs (a merged file)
+    /// * `template_version` - Version of the catalog the template comes from
+    /// * `provenance` - Owners, category and origin of the file
+    pub fn record(&mut self, file_path: &Path, sha: String, template_sha: Option<String>, template_version: u32, provenance: &Provenance)
     {
-        let now = (self.now)();
-        let relative_key = self.to_relative_key(file_path);
-        let template_sha = (template_sha != original_sha).then_some(template_sha);
-
-        if let Some(metadata) = self.metadata.get_mut(&relative_key)
+        let installed_date = (self.now)();
+        let key = self.to_relative_key(file_path);
+        let metadata = self.metadata.entry(key).or_default();
+        metadata.template_sha = template_sha.filter(|template_sha| *template_sha != sha);
+        metadata.original_sha = sha;
+        metadata.template_version = template_version;
+        metadata.installed_date = installed_date;
+        metadata.category = provenance.category.clone();
+        metadata.origin = provenance.origin.clone();
+        for kind in Owner::ALL
         {
-            metadata.original_sha = original_sha;
-            metadata.template_sha = template_sha;
-            metadata.template_version = template_version;
-            metadata.installed_date = now;
-            metadata.category = category;
-            for lang in langs
-            {
-                metadata.add_lang(lang);
-            }
-            for agent in agents
-            {
-                metadata.add_agent(agent);
-            }
-            metadata.normalize_ownership();
+            metadata.owners_mut(kind).extend_from_slice(provenance.owners(kind));
         }
-        else
-        {
-            let mut metadata = FileMetadata {
-                original_sha,
-                template_sha,
-                template_version,
-                installed_date: now,
-                lang: Vec::new(),
-                agent: Vec::new(),
-                ref_count: 0,
-                category,
-                origin: None
-            };
-            for lang in langs
-            {
-                metadata.add_lang(lang);
-            }
-            for agent in agents
-            {
-                metadata.add_agent(agent);
-            }
-            metadata.normalize_ownership();
-            self.metadata.insert(relative_key, metadata);
-        }
+        metadata.normalize_ownership();
     }
 
     /// Check the modification status of a file
@@ -441,21 +452,19 @@ impl FileTracker
         self.metadata.get(&relative_key)
     }
 
-    /// Returns the installed languages for this workspace
+    /// Returns every owner of `kind` across the tracked entries, sorted
     ///
-    /// Scans tracked entries and returns every language owner in sorted order.
+    /// Unlike marker-directory detection, this reflects only what slopctl installed.
+    pub fn installed_owners(&self, kind: Owner) -> Vec<String>
+    {
+        let owners: BTreeSet<&String> = self.metadata.values().flat_map(|meta| meta.owners(kind)).collect();
+        owners.into_iter().cloned().collect()
+    }
+
+    /// Returns the installed languages for this workspace, sorted
     pub fn get_installed_languages(&self) -> Vec<String>
     {
-        let mut languages = BTreeSet::new();
-        for meta in self.metadata.values()
-        {
-            for lang in &meta.lang
-            {
-                languages.insert(lang.clone());
-            }
-        }
-
-        languages.into_iter().collect()
+        self.installed_owners(Owner::Lang)
     }
 
     /// Returns one installed language for compatibility with older call sites.
@@ -464,22 +473,10 @@ impl FileTracker
         self.get_installed_languages().into_iter().next()
     }
 
-    /// Returns the installed agents for this workspace
-    ///
-    /// Scans tracked entries and returns every agent owner in sorted order.
-    /// Unlike marker-directory detection, this reflects only what slopctl installed.
+    /// Returns the installed agents for this workspace, sorted
     pub fn get_installed_agents(&self) -> Vec<String>
     {
-        let mut agents = BTreeSet::new();
-        for meta in self.metadata.values()
-        {
-            for agent in &meta.agent
-            {
-                agents.insert(agent.clone());
-            }
-        }
-
-        agents.into_iter().collect()
+        self.installed_owners(Owner::Agent)
     }
 
     /// Returns all tracked file entries
@@ -501,46 +498,25 @@ impl FileTracker
         self.metadata.iter().filter(|(_path_str, meta)| meta.category == category).map(|(path_str, meta)| (PathBuf::from(path_str), meta)).collect()
     }
 
-    /// Release a language owner from every tracked entry.
+    /// Release an owner from every tracked entry.
     ///
-    /// Removing a language must release its ownership tracker-wide, not only on
-    /// files queued for deletion, so `get_installed_languages()` stays truthful
-    /// even for entries whose files were deleted manually or live outside the
-    /// removal sweep.
-    pub fn clear_lang_owner(&mut self, lang: &str)
+    /// Removing a language or agent must release its ownership tracker-wide, not only on files
+    /// queued for deletion, so `installed_owners()` stays truthful even for entries whose files
+    /// were deleted manually or live outside the removal sweep. Native-only agents also own shared
+    /// cross-client copies that are never queued for deletion.
+    pub fn clear_owner(&mut self, kind: Owner, name: &str)
     {
         for meta in self.metadata.values_mut()
         {
-            meta.release_lang(lang);
+            meta.release_owner(kind, name);
         }
     }
 
-    /// Release an agent owner from every tracked entry.
-    ///
-    /// Removing an agent must release its ownership tracker-wide; native-only
-    /// agents (e.g. Claude) also own shared cross-client copies that are never
-    /// queued for deletion, and a leaked owner would make `get_installed_agents()`
-    /// report the agent as still installed.
-    pub fn clear_agent_owner(&mut self, agent: &str)
-    {
-        for meta in self.metadata.values_mut()
-        {
-            meta.release_agent(agent);
-        }
-    }
-
-    /// Release a language owner from a tracked file.
-    pub fn release_lang(&mut self, file_path: &Path, lang: &str) -> bool
+    /// Release an owner from a tracked file; true when it was an owner.
+    pub fn release_owner(&mut self, file_path: &Path, kind: Owner, name: &str) -> bool
     {
         let relative_key = self.to_relative_key(file_path);
-        self.metadata.get_mut(&relative_key).map(|meta| meta.release_lang(lang)).unwrap_or(false)
-    }
-
-    /// Release an agent owner from a tracked file.
-    pub fn release_agent(&mut self, file_path: &Path, agent: &str) -> bool
-    {
-        let relative_key = self.to_relative_key(file_path);
-        self.metadata.get_mut(&relative_key).map(|meta| meta.release_agent(agent)).unwrap_or(false)
+        self.metadata.get_mut(&relative_key).is_some_and(|meta| meta.release_owner(kind, name))
     }
 
     /// Returns true when a path lies outside the workspace (e.g. a `$userprofile` skill target)
@@ -558,18 +534,6 @@ impl FileTracker
         self.get_metadata(file_path).map(|meta| meta.is_unreferenced()).unwrap_or(true)
     }
 
-    /// Records which template system provided a tracked file
-    ///
-    /// Does nothing for untracked files; call after recording the installation.
-    pub fn set_origin(&mut self, file_path: &Path, origin: Option<&str>)
-    {
-        let relative_key = self.to_relative_key(file_path);
-        if let Some(metadata) = self.metadata.get_mut(&relative_key)
-        {
-            metadata.origin = origin.map(str::to_string);
-        }
-    }
-
     /// Save metadata to disk
     ///
     /// Creates the `.slopctl/` directory if it does not exist.
@@ -583,8 +547,7 @@ impl FileTracker
             fs::rename(&self.metadata_path, &backup)?;
         }
 
-        // Serializing the map cannot fail in practice; one chain keeps a single, testable error path.
-        serde_yaml::to_string(&self.metadata).map_err(std::io::Error::other).and_then(|yaml| fs::write(&self.metadata_path, yaml))?;
+        crate::utils::write_yaml(&self.metadata_path, &self.metadata)?;
         Ok(())
     }
 
@@ -628,7 +591,7 @@ impl FileTracker
 
         let global_entries: HashMap<String, LegacyMetadata> = serde_json::from_str(&contents).unwrap_or_else(|_| HashMap::new());
 
-        let workspace_canon = fs::canonicalize(&self.workspace).unwrap_or_else(|_| self.workspace.clone());
+        let workspace_canon = crate::utils::normalize_path(&self.workspace);
         let workspace_str = workspace_canon.to_string_lossy();
 
         let mut migrated_keys: Vec<String> = Vec::new();
@@ -649,20 +612,13 @@ impl FileTracker
                 };
 
                 let mut metadata = FileMetadata {
-                    original_sha:     legacy.original_sha.clone(),
-                    template_sha:     None,
+                    original_sha: legacy.original_sha.clone(),
                     template_version: legacy.template_version,
-                    installed_date:   legacy.installed_date.clone(),
-                    lang:             Vec::new(),
-                    agent:            Vec::new(),
-                    ref_count:        0,
-                    category:         legacy.category.clone(),
-                    origin:           None
+                    installed_date: legacy.installed_date.clone(),
+                    lang: legacy.lang.iter().cloned().collect(),
+                    category: legacy.category.clone(),
+                    ..Default::default()
                 };
-                if let Some(lang) = &legacy.lang
-                {
-                    metadata.add_lang(lang);
-                }
                 metadata.normalize_ownership();
                 self.metadata.insert(relative, metadata);
 

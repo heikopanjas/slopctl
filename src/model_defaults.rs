@@ -7,7 +7,7 @@
 //! `templates.yml` and `agent-defaults.yml`, and callers must handle a missing
 //! or unparsable cache by pointing the user at `slopctl templates --update`.
 
-use std::{collections::HashSet, fs, path::Path};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -84,20 +84,7 @@ pub fn get_endpoint_from_catalog<'a>(catalog: &'a ModelCatalog, provider: &str) 
 /// `slopctl templates --update` when this fails.
 pub fn load_model_catalog_from_dir(config_dir: &Path) -> Result<ModelCatalog>
 {
-    let path = config_dir.join(MODEL_DEFAULTS_FILE);
-    require!(path.exists() == true, Err(anyhow::anyhow!("{} not found in global template directory", MODEL_DEFAULTS_FILE)));
-    load_model_catalog_file(&path)
-}
-
-/// Load a model defaults catalog from a specific file
-///
-/// # Errors
-///
-/// Returns an error if the file cannot be read, parsed, or validated.
-pub fn load_model_catalog_file(path: &Path) -> Result<ModelCatalog>
-{
-    let content = fs::read_to_string(path)?;
-    parse_model_catalog(&content)
+    crate::utils::load_catalog(config_dir, MODEL_DEFAULTS_FILE, validate_model_catalog)
 }
 
 /// Parse and validate a model defaults YAML catalog
@@ -107,9 +94,7 @@ pub fn load_model_catalog_file(path: &Path) -> Result<ModelCatalog>
 /// Returns an error if YAML parsing or validation fails.
 pub fn parse_model_catalog(content: &str) -> Result<ModelCatalog>
 {
-    let catalog: ModelCatalog = serde_yaml::from_str(content)?;
-    validate_model_catalog(&catalog)?;
-    Ok(catalog)
+    crate::utils::parse_catalog(content, validate_model_catalog)
 }
 
 /// Validate model defaults catalog structure
@@ -120,14 +105,15 @@ pub fn parse_model_catalog(content: &str) -> Result<ModelCatalog>
 /// endpoint URLs are missing.
 pub fn validate_model_catalog(catalog: &ModelCatalog) -> Result<()>
 {
-    require!(catalog.version == 1, Err(anyhow::anyhow!("unsupported model defaults version: {}", catalog.version)));
-    require!(catalog.providers.is_empty() == false, Err(anyhow::anyhow!("model defaults catalog must contain at least one provider")));
+    let names: Vec<&str> = catalog.providers.iter().map(|provider| provider.name.as_str()).collect();
+    crate::utils::validate_named_entries(catalog.version, &names, &crate::utils::CatalogKind {
+        catalog:   "model defaults",
+        entry:     "provider",
+        duplicate: "provider entry"
+    })?;
 
-    let mut names = HashSet::new();
     for provider in &catalog.providers
     {
-        require!(provider.name.trim().is_empty() == false, Err(anyhow::anyhow!("provider name cannot be empty")));
-        require!(names.insert(provider.name.as_str()) == true, Err(anyhow::anyhow!("duplicate provider entry: {}", provider.name)));
         require!(provider.endpoint.trim().is_empty() == false, Err(anyhow::anyhow!("provider '{}' endpoint cannot be empty", provider.name)));
         require!(provider.models_endpoint.trim().is_empty() == false, Err(anyhow::anyhow!("provider '{}' models_endpoint cannot be empty", provider.name)));
         require!(provider.default_model.trim().is_empty() == false, Err(anyhow::anyhow!("provider '{}' default_model cannot be empty", provider.name)));

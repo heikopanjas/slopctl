@@ -111,6 +111,21 @@ pub struct ChatMessage
     pub content: String
 }
 
+impl ChatMessage
+{
+    /// A system message: instructions for the model
+    pub fn system(content: impl Into<String>) -> Self
+    {
+        Self { role: "system".to_string(), content: content.into() }
+    }
+
+    /// A user message: the request itself
+    pub fn user(content: impl Into<String>) -> Self
+    {
+        Self { role: "user".to_string(), content: content.into() }
+    }
+}
+
 /// Response from a chat completion API call
 #[derive(Debug)]
 pub struct ChatResponse

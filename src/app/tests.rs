@@ -272,7 +272,7 @@ fn test_templates_update_verify_and_list_from_a_local_source() -> Result<()>
     run_args(&manager, &["templates", "--update", "--verify", "--list", "--from", &from])?;
     assert!(manager.has_agent_defaults() == true && manager.has_model_defaults() == true);
     let output = captured.out.take();
-    assert!(output.contains("✓ Copied 4 template file(s)\n") == true && output.contains("✓ All checks passed\n") == true, "{}", output);
+    assert!(output.contains("✓ Copied 4 template files\n") == true && output.contains("✓ All checks passed\n") == true, "{}", output);
     run_args(&manager, &["templates", "--verify", "--from", &dir.path().join("missing").to_string_lossy()])?;
     fs::write(manager.config_dir.join("templates.yml"), "version: [broken")?;
     assert!(run_args(&manager, &["templates", "--verify", "--from", &from]).is_err() == true, "a broken cache fails verification");
@@ -409,7 +409,7 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     run_args(&manager, &["doctor"])?;
     assert_eq!(captured.out.take(), "✓ No issues found\n");
     run_args(&manager, &["update", "--dry-run"])?;
-    assert_eq!(captured.out.take(), "✓ Workspace is up to date (0 file(s) checked)\n→ AGENTS.md is not refreshed by update; use 'slopctl merge' to update it\n");
+    assert_eq!(captured.out.take(), "✓ Workspace is up to date (0 files checked)\n→ AGENTS.md is not refreshed by update; use 'slopctl merge' to update it\n");
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
     run_args(&manager, &["merge", "--dry-run"])?;
     assert!(captured.out.take().contains("→ Dry run: previewing merge candidates\n") == true);

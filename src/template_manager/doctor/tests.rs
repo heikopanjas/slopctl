@@ -152,7 +152,12 @@ fn workspace_with_every_state(manager: &TemplateManager) -> anyhow::Result<()>
     track(&mut tracker, workspace, "clean.md", Some("# Clean\n"), "language");
     let merged = workspace.join("merged.md");
     fs::write(&merged, "# Merged\n")?;
-    tracker.record_installation_with_template(&merged, FileTracker::calculate_sha256_bytes(b"# Merged\n"), "template-sha".into(), 5, &[], &[], "language".into());
+    tracker.record(&merged, FileTracker::calculate_sha256_bytes(b"# Merged\n"), Some("template-sha".into()), 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "language".into(),
+        origin:   None
+    });
     tracker.save()?;
     Ok(())
 }
@@ -244,7 +249,9 @@ fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow
     let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let mut tracker = FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?;
     let private = track(&mut tracker, &manager.workspace, "private.md", Some("# Private\n"), "language");
-    tracker.set_origin(&private, Some("private-layer"));
+    let provenance =
+        crate::file_tracker::Provenance { origin: Some("private-layer".to_string()), ..crate::file_tracker::Provenance::new(LANG_NONE, AGENT_ALL, "language") };
+    tracker.record(&private, FileTracker::calculate_sha256(&private)?, None, 5, &provenance);
     track(&mut tracker, &manager.workspace, "dropped.md", Some("# Dropped\n"), "language");
     tracker.save()?;
 

@@ -13,7 +13,10 @@ use crate::{
 const MODEL_CATALOG: CatalogFile = CatalogFile {
     file_name: MODEL_DEFAULTS_FILE,
     command:   "models",
-    validate:  |content| model_defaults::parse_model_catalog(content).map(|catalog| format!("version {}, {} provider(s)", catalog.version, catalog.providers.len()))
+    validate:  |content| {
+        model_defaults::parse_model_catalog(content)
+            .map(|catalog| format!("version {}, {} provider{}", catalog.version, catalog.providers.len(), crate::utils::plural(catalog.providers.len(), "", "s")))
+    }
 };
 
 impl TemplateManager

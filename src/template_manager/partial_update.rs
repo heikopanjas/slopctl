@@ -12,8 +12,9 @@ use crate::{
     Result, agent_defaults,
     agent_overlay::{EffectiveCatalogs, load_effective_catalogs},
     file_tracker::{FileStatus, FileTracker},
-    template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions, normalize_path},
-    ui::{Mark, Ui}
+    template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions},
+    ui::{Mark, Ui},
+    utils::{display_path, normalize_path, plural, sorted_keys}
 };
 
 impl TemplateManager
@@ -65,7 +66,7 @@ impl TemplateManager
             {
                 require!(
                     config.languages.contains_key(l) == true,
-                    Err(anyhow::anyhow!("Language '{}' not found in templates.yml.\nAvailable languages: {}", l, sorted_keys(config.languages.keys())))
+                    Err(anyhow::anyhow!("Language '{}' not found in templates.yml.\nAvailable languages: {}", l, sorted_keys(&config.languages).join(", ")))
                 );
                 Some(l.to_string())
             }
@@ -320,7 +321,7 @@ impl TemplateManager
                 }
                 else
                 {
-                    for owner in &entry.agent
+                    for owner in &entry.provenance.agent
                     {
                         *agent_skipped.entry(owner.clone()).or_insert(0) += 1;
                     }
@@ -395,10 +396,8 @@ impl TemplateManager
 
         if to_refresh.is_empty() == true && stale_to_remove.is_empty() == true
         {
-            self.ui.ok(&format!(
-                "Workspace is up to date ({} file(s) checked)",
-                up_to_date + skipped.len() + merged_skipped.len() + changelog_skipped.len() + agent_skipped_total
-            ));
+            let checked = up_to_date + skipped.len() + merged_skipped.len() + changelog_skipped.len() + agent_skipped_total;
+            self.ui.ok(&format!("Workspace is up to date ({} file{} checked)", checked, plural(checked, "", "s")));
             report_skipped(&self.ui, &skipped);
             report_merged_skipped(&self.ui, &merged_skipped);
             report_changelog_skipped(&self.ui, &changelog_skipped);
@@ -424,7 +423,7 @@ impl TemplateManager
         report_merged_skipped(&self.ui, &merged_skipped);
         report_changelog_skipped(&self.ui, &changelog_skipped);
         report_agent_skipped(&self.ui, &agent_skipped);
-        self.ui.ok(&format!("Refreshed {} file(s); {} already up to date", to_refresh.len(), up_to_date));
+        self.ui.ok(&format!("Refreshed {} file{}; {} already up to date", to_refresh.len(), plural(to_refresh.len(), "", "s"), up_to_date));
         self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
         Ok(())
     }
@@ -453,7 +452,7 @@ impl TemplateManager
             {
                 require!(
                     config.languages.contains_key(l) == true,
-                    Err(anyhow::anyhow!("Language '{}' not found in templates.yml.\nAvailable languages: {}", l, sorted_keys(config.languages.keys())))
+                    Err(anyhow::anyhow!("Language '{}' not found in templates.yml.\nAvailable languages: {}", l, sorted_keys(&config.languages).join(", ")))
                 );
                 vec![Some(l.to_string())]
             }
@@ -567,8 +566,7 @@ fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: 
     for (target, entry) in to_refresh
     {
         let sha = crate::utils::copy_file_with_mkdir(&entry.source, target).and_then(|()| FileTracker::calculate_sha256(target))?;
-        tracker.record_installation_with_owners(target, sha, version, &entry.lang, &entry.agent, entry.category.clone());
-        tracker.set_origin(target, entry.origin.as_deref());
+        tracker.record(target, sha, None, version, &entry.provenance);
         ui.item(Mark::Ok, &display_path(target, workspace).yellow().to_string());
     }
     for target in stale
@@ -591,11 +589,13 @@ fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: 
 /// instruction files for an agent the user never installed. An agent qualifies when it
 /// owns at least one tracker entry; a target that is still tracked itself is restored
 /// regardless, covering a tracked-but-deleted file of any category. Neither side can carry
-/// the `AGENT_ALL` sentinel: `owner_list` maps it to an empty owner vector and
-/// `normalize_owner_list` strips it from tracker entries, so the set test is sentinel-safe.
+/// the `AGENT_ALL` sentinel: `Provenance::new` maps it to an empty owner vector and
+/// `normalize_ownership` strips it from tracker entries, so the set test is sentinel-safe.
 fn may_create_missing(entry: &ResolvedFile, target: &Path, tracker: &FileTracker, installed_agents: &BTreeSet<String>) -> bool
 {
-    entry.category != "agent" || tracker.get_metadata(target).is_some() == true || entry.agent.iter().any(|owner| installed_agents.contains(owner)) == true
+    entry.provenance.category != "agent" ||
+        tracker.get_metadata(target).is_some() == true ||
+        entry.provenance.agent.iter().any(|owner| installed_agents.contains(owner)) == true
 }
 
 /// Reports agent-category files update refused to create, grouped by agent
@@ -606,7 +606,16 @@ fn report_agent_skipped(ui: &Ui, skipped: &BTreeMap<String, usize>)
 {
     for (agent, count) in skipped
     {
-        ui.item(Mark::Skip, &format!("agent '{}' not installed by slopctl; {} file(s) not created (use 'slopctl init --agent {}')", agent.yellow(), count, agent));
+        ui.item(
+            Mark::Skip,
+            &format!(
+                "agent '{}' not installed by slopctl; {} file{} not created (use 'slopctl init --agent {}')",
+                agent.yellow(),
+                count,
+                plural(*count, "", "s"),
+                agent
+            )
+        );
     }
 }
 
@@ -704,15 +713,9 @@ fn describe_origin_switch(tracker: &FileTracker, target: &Path, entry: &Resolved
 {
     let previous = tracker.get_metadata(target).and_then(|metadata| metadata.origin.as_deref());
     previous
-        .zip(entry.origin.as_deref())
+        .zip(entry.provenance.origin.as_deref())
         .filter(|(previous, current)| previous != current)
         .map(|(previous, current)| format!("{}: now from template system '{}' (was '{}')", display_path(target, workspace), current, previous))
-}
-
-/// Renders a target path relative to the workspace for display
-fn display_path(target: &Path, workspace: &Path) -> String
-{
-    target.strip_prefix(workspace).unwrap_or(target).display().to_string()
 }
 
 /// Collects sorted, workspace-relative display paths for non-skill candidates
@@ -744,15 +747,6 @@ fn available_list(items: Vec<String>) -> String
     {
         items.iter().map(|item| format!("  {}", item)).collect::<Vec<_>>().join("\n")
     }
-}
-
-/// Joins sorted map keys into a comma-separated list for error messages
-fn sorted_keys<'a, I>(keys: I) -> String
-where I: Iterator<Item = &'a String>
-{
-    let mut names: Vec<&str> = keys.map(|k| k.as_str()).collect();
-    names.sort();
-    names.join(", ")
 }
 
 #[cfg(test)] mod tests;

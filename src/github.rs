@@ -299,7 +299,7 @@ pub fn extract_tarball_gz(archive: &[u8], dest: &Path) -> Result<PathBuf>
 /// Finds the sole top-level directory GitHub adds to repository tarballs
 fn single_subdirectory(dest: &Path) -> Result<PathBuf>
 {
-    let mut children: Vec<PathBuf> = fs::read_dir(dest).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir() == true).collect();
+    let mut children: Vec<PathBuf> = crate::utils::read_dir_lenient(dest).map(|entry| entry.path()).filter(|path| path.is_dir() == true).collect();
 
     if children.len() == 1
     {
@@ -348,7 +348,7 @@ pub fn discover_skills_in_dir(search_root: &Path) -> Vec<(String, PathBuf)>
 fn discover_skills_in_dir_recursive(dir: &Path, found: &mut Vec<(String, PathBuf)>)
 {
     // An unreadable directory contributes no skills.
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten()
+    for entry in crate::utils::read_dir_lenient(dir)
     {
         let path = entry.path();
         if path.is_dir() == true && path.join("SKILL.md").is_file() == true

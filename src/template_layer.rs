@@ -17,7 +17,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf}
 };
 
@@ -74,10 +73,7 @@ impl SourceManifest
         let path = dir.join(SOURCE_MANIFEST_FILE);
         require!(path.is_file() == true, Ok(None));
         // A manifest that is a file but cannot be read is reported like an invalid one.
-        let manifest = fs::read_to_string(&path)
-            .map_err(anyhow::Error::from)
-            .and_then(|content| serde_yaml::from_str(&content).map_err(anyhow::Error::from))
-            .map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
+        let manifest = crate::utils::read_yaml(&path).map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
         Ok(Some(manifest))
     }
 
@@ -88,7 +84,7 @@ impl SourceManifest
     /// Returns an error if the file cannot be written
     pub fn write(&self, dir: &Path) -> Result<()>
     {
-        serde_yaml::to_string(self).map_err(std::io::Error::other).and_then(|yaml| fs::write(dir.join(SOURCE_MANIFEST_FILE), yaml))?;
+        crate::utils::write_yaml(&dir.join(SOURCE_MANIFEST_FILE), self)?;
         Ok(())
     }
 

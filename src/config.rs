@@ -47,9 +47,9 @@ pub struct Config
     #[serde(default)]
     pub templates: TemplatesConfig,
     #[serde(default)]
-    pub agents:    AgentsConfig,
+    pub agents:    CatalogSourceConfig,
     #[serde(default)]
-    pub models:    ModelsConfig,
+    pub models:    CatalogSourceConfig,
     #[serde(default)]
     pub merge:     MergeConfig
 }
@@ -98,6 +98,15 @@ const LAYER_KEY_PREFIX: &str = "templates.layers.";
 /// Layer fields settable through `templates.layers.<id>.<field>`
 const LAYER_FIELDS: [&str; 3] = ["uri", "ref", "path"];
 
+/// Every single-value config key, in display order
+const SCALAR_KEYS: [&str; 10] = [
+    "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri",
+    "merge.provider", "merge.model"
+];
+
+/// How the layer keys appear in the list of valid keys, right after the `templates.*` scalars
+const LAYER_KEY_HELP: [&str; 3] = ["templates.layers.<id>.uri", "templates.layers.<id>.ref", "templates.layers.<id>.path"];
+
 /// Returns true when `id` is a valid template system id (`[a-z0-9_-]+`)
 pub fn is_valid_system_id(id: &str) -> bool
 {
@@ -115,23 +124,11 @@ fn parse_layer_key(key: &str) -> Option<(&str, Option<&str>)>
     }
 }
 
-/// Configuration for the `agents` command
+/// Source of a defaults catalog: the `agents` and `models` sections
 ///
 /// `uri` and `fallback_uri` may be either a remote URL or a local filesystem path.
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct AgentsConfig
-{
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uri:          Option<String>,
-    #[serde(rename = "fallbackUri", skip_serializing_if = "Option::is_none")]
-    pub fallback_uri: Option<String>
-}
-
-/// Configuration for the `models` command
-///
-/// `uri` and `fallback_uri` may be either a remote URL or a local filesystem path.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct ModelsConfig
+pub struct CatalogSourceConfig
 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri:          Option<String>,
@@ -212,17 +209,13 @@ impl Config
     {
         require!(path.exists() == true, Ok(Self::default()));
 
-        let content = fs::read_to_string(path)?;
-        let config: Config = serde_yaml::from_str(&content)?;
-        Ok(config)
+        crate::utils::read_yaml(path)
     }
 
     fn save_to(&self, path: &Path) -> Result<()>
     {
         // `with_file_name("")` is the parent directory without an `Option` (empty for a bare file name).
-        fs::create_dir_all(path.with_file_name(""))?;
-        // Serializing cannot fail in practice; one chain keeps a single, testable error path.
-        serde_yaml::to_string(self).map_err(std::io::Error::other).and_then(|content| fs::write(path, content))?;
+        fs::create_dir_all(path.with_file_name("")).and_then(|()| crate::utils::write_yaml(path, self))?;
         Ok(())
     }
 
@@ -244,20 +237,7 @@ impl Config
             };
         }
 
-        match key
-        {
-            | "templates.uri" => self.templates.uri.clone(),
-            | "templates.fallbackUri" => self.templates.fallback_uri.clone(),
-            | "templates.ref" => self.templates.git_ref.clone(),
-            | "templates.path" => self.templates.path.clone(),
-            | "agents.uri" => self.agents.uri.clone(),
-            | "agents.fallbackUri" => self.agents.fallback_uri.clone(),
-            | "models.uri" => self.models.uri.clone(),
-            | "models.fallbackUri" => self.models.fallback_uri.clone(),
-            | "merge.provider" => self.merge.provider.clone(),
-            | "merge.model" => self.merge.model.clone(),
-            | _ => None
-        }
+        self.scalar(key).cloned().flatten()
     }
 
     /// Set a value by dotted key (e.g., "templates.uri")
@@ -270,60 +250,8 @@ impl Config
             return self.set_layer_field(key, id, field, value);
         }
 
-        match key
-        {
-            | "templates.uri" =>
-            {
-                self.templates.uri = Some(value.to_string());
-                Ok(())
-            }
-            | "templates.fallbackUri" =>
-            {
-                self.templates.fallback_uri = Some(value.to_string());
-                Ok(())
-            }
-            | "templates.ref" =>
-            {
-                self.templates.git_ref = Some(value.to_string());
-                Ok(())
-            }
-            | "templates.path" =>
-            {
-                self.templates.path = Some(value.to_string());
-                Ok(())
-            }
-            | "agents.uri" =>
-            {
-                self.agents.uri = Some(value.to_string());
-                Ok(())
-            }
-            | "agents.fallbackUri" =>
-            {
-                self.agents.fallback_uri = Some(value.to_string());
-                Ok(())
-            }
-            | "models.uri" =>
-            {
-                self.models.uri = Some(value.to_string());
-                Ok(())
-            }
-            | "models.fallbackUri" =>
-            {
-                self.models.fallback_uri = Some(value.to_string());
-                Ok(())
-            }
-            | "merge.provider" =>
-            {
-                self.merge.provider = Some(value.to_string());
-                Ok(())
-            }
-            | "merge.model" =>
-            {
-                self.merge.model = Some(value.to_string());
-                Ok(())
-            }
-            | _ => Err(anyhow::anyhow!("Unknown config key: {}", key))
-        }
+        *self.scalar_mut(key)? = Some(value.to_string());
+        Ok(())
     }
 
     /// Unset (remove) a value by dotted key
@@ -347,60 +275,8 @@ impl Config
             return Ok(());
         }
 
-        match key
-        {
-            | "templates.uri" =>
-            {
-                self.templates.uri = None;
-                Ok(())
-            }
-            | "templates.fallbackUri" =>
-            {
-                self.templates.fallback_uri = None;
-                Ok(())
-            }
-            | "templates.ref" =>
-            {
-                self.templates.git_ref = None;
-                Ok(())
-            }
-            | "templates.path" =>
-            {
-                self.templates.path = None;
-                Ok(())
-            }
-            | "agents.uri" =>
-            {
-                self.agents.uri = None;
-                Ok(())
-            }
-            | "agents.fallbackUri" =>
-            {
-                self.agents.fallback_uri = None;
-                Ok(())
-            }
-            | "models.uri" =>
-            {
-                self.models.uri = None;
-                Ok(())
-            }
-            | "models.fallbackUri" =>
-            {
-                self.models.fallback_uri = None;
-                Ok(())
-            }
-            | "merge.provider" =>
-            {
-                self.merge.provider = None;
-                Ok(())
-            }
-            | "merge.model" =>
-            {
-                self.merge.model = None;
-                Ok(())
-            }
-            | _ => Err(anyhow::anyhow!("Unknown config key: {}", key))
-        }
+        *self.scalar_mut(key)? = None;
+        Ok(())
     }
 
     /// List all configuration values as key-value pairs
@@ -408,57 +284,7 @@ impl Config
     /// Returns a HashMap of dotted keys to their values
     pub fn list(&self) -> HashMap<String, String>
     {
-        let mut values = HashMap::new();
-
-        if let Some(uri) = &self.templates.uri
-        {
-            values.insert("templates.uri".to_string(), uri.clone());
-        }
-
-        if let Some(fallback_uri) = &self.templates.fallback_uri
-        {
-            values.insert("templates.fallbackUri".to_string(), fallback_uri.clone());
-        }
-
-        if let Some(git_ref) = &self.templates.git_ref
-        {
-            values.insert("templates.ref".to_string(), git_ref.clone());
-        }
-
-        if let Some(path) = &self.templates.path
-        {
-            values.insert("templates.path".to_string(), path.clone());
-        }
-
-        if let Some(uri) = &self.agents.uri
-        {
-            values.insert("agents.uri".to_string(), uri.clone());
-        }
-
-        if let Some(fallback_uri) = &self.agents.fallback_uri
-        {
-            values.insert("agents.fallbackUri".to_string(), fallback_uri.clone());
-        }
-
-        if let Some(uri) = &self.models.uri
-        {
-            values.insert("models.uri".to_string(), uri.clone());
-        }
-
-        if let Some(fallback_uri) = &self.models.fallback_uri
-        {
-            values.insert("models.fallbackUri".to_string(), fallback_uri.clone());
-        }
-
-        if let Some(provider) = &self.merge.provider
-        {
-            values.insert("merge.provider".to_string(), provider.clone());
-        }
-
-        if let Some(model) = &self.merge.model
-        {
-            values.insert("merge.model".to_string(), model.clone());
-        }
+        let mut values: HashMap<String, String> = SCALAR_KEYS.into_iter().filter_map(|key| self.get(key).map(|value| (key.to_string(), value))).collect();
 
         for layer in &self.templates.layers
         {
@@ -507,10 +333,50 @@ impl Config
     /// Get list of all valid config keys
     pub fn valid_keys() -> Vec<&'static str>
     {
-        vec![
-            "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "templates.layers.<id>.uri", "templates.layers.<id>.ref",
-            "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri", "merge.provider", "merge.model",
-        ]
+        let (templates, others) = SCALAR_KEYS.split_at(4);
+        templates.iter().chain(&LAYER_KEY_HELP).chain(others).copied().collect()
+    }
+
+    /// The field behind a single-value key; `None` for an unknown key
+    fn scalar(&self, key: &str) -> Option<&Option<String>>
+    {
+        match key
+        {
+            | "templates.uri" => Some(&self.templates.uri),
+            | "templates.fallbackUri" => Some(&self.templates.fallback_uri),
+            | "templates.ref" => Some(&self.templates.git_ref),
+            | "templates.path" => Some(&self.templates.path),
+            | "agents.uri" => Some(&self.agents.uri),
+            | "agents.fallbackUri" => Some(&self.agents.fallback_uri),
+            | "models.uri" => Some(&self.models.uri),
+            | "models.fallbackUri" => Some(&self.models.fallback_uri),
+            | "merge.provider" => Some(&self.merge.provider),
+            | "merge.model" => Some(&self.merge.model),
+            | _ => None
+        }
+    }
+
+    /// The field behind a single-value key, for writing
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unknown key
+    fn scalar_mut(&mut self, key: &str) -> Result<&mut Option<String>>
+    {
+        match key
+        {
+            | "templates.uri" => Ok(&mut self.templates.uri),
+            | "templates.fallbackUri" => Ok(&mut self.templates.fallback_uri),
+            | "templates.ref" => Ok(&mut self.templates.git_ref),
+            | "templates.path" => Ok(&mut self.templates.path),
+            | "agents.uri" => Ok(&mut self.agents.uri),
+            | "agents.fallbackUri" => Ok(&mut self.agents.fallback_uri),
+            | "models.uri" => Ok(&mut self.models.uri),
+            | "models.fallbackUri" => Ok(&mut self.models.fallback_uri),
+            | "merge.provider" => Ok(&mut self.merge.provider),
+            | "merge.model" => Ok(&mut self.merge.model),
+            | _ => Err(anyhow::anyhow!("Unknown config key: {}", key))
+        }
     }
 }
 

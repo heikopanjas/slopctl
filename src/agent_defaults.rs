@@ -7,11 +7,7 @@
 //! `templates.yml` and `model-defaults.yml`, and callers must handle a missing
 //! or unparsable cache by pointing the user at `slopctl templates --update`.
 
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Component, Path, PathBuf}
-};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +28,9 @@ pub const PLACEHOLDER_USERPROFILE: &str = "$userprofile";
 /// addition to their native skill directories. Claude Code does **not** read
 /// this path — it only scans its own native skill directory.
 pub const CROSS_CLIENT_SKILL_DIR: &str = "$workspace/.agents/skills";
+
+/// User-global skill directory for agents whose catalog entry names none
+pub const USERPROFILE_SKILL_DIR: &str = "$userprofile/.agents/skills";
 
 /// YAML representation of the agent defaults catalog
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -79,20 +78,7 @@ fn default_catalog_version() -> u32
 /// `slopctl templates --update` when this fails.
 pub fn load_agent_catalog_from_dir(config_dir: &Path) -> Result<AgentCatalog>
 {
-    let path = config_dir.join(AGENT_DEFAULTS_FILE);
-    require!(path.exists() == true, Err(anyhow::anyhow!("{} not found in global template directory", AGENT_DEFAULTS_FILE)));
-    load_agent_catalog_file(&path)
-}
-
-/// Load an agent defaults catalog from a specific file
-///
-/// # Errors
-///
-/// Returns an error if the file cannot be read, parsed, or validated.
-pub fn load_agent_catalog_file(path: &Path) -> Result<AgentCatalog>
-{
-    let content = fs::read_to_string(path)?;
-    parse_agent_catalog(&content)
+    crate::utils::load_catalog(config_dir, AGENT_DEFAULTS_FILE, validate_agent_catalog)
 }
 
 /// Parse and validate an agent defaults YAML catalog
@@ -102,9 +88,7 @@ pub fn load_agent_catalog_file(path: &Path) -> Result<AgentCatalog>
 /// Returns an error if YAML parsing or validation fails.
 pub fn parse_agent_catalog(content: &str) -> Result<AgentCatalog>
 {
-    let catalog: AgentCatalog = serde_yaml::from_str(content)?;
-    validate_agent_catalog(&catalog)?;
-    Ok(catalog)
+    crate::utils::parse_catalog(content, validate_agent_catalog)
 }
 
 /// Validate agent defaults catalog structure and placeholder usage
@@ -115,14 +99,15 @@ pub fn parse_agent_catalog(content: &str) -> Result<AgentCatalog>
 /// path placeholders are unsupported.
 pub fn validate_agent_catalog(catalog: &AgentCatalog) -> Result<()>
 {
-    require!(catalog.version == 1, Err(anyhow::anyhow!("unsupported agent defaults version: {}", catalog.version)));
-    require!(catalog.agents.is_empty() == false, Err(anyhow::anyhow!("agent defaults catalog must contain at least one agent")));
+    let names: Vec<&str> = catalog.agents.iter().map(|agent| agent.name.as_str()).collect();
+    crate::utils::validate_named_entries(catalog.version, &names, &crate::utils::CatalogKind {
+        catalog:   "agent defaults",
+        entry:     "agent",
+        duplicate: "agent defaults entry"
+    })?;
 
-    let mut names = HashSet::new();
     for agent in &catalog.agents
     {
-        require!(agent.name.trim().is_empty() == false, Err(anyhow::anyhow!("agent name cannot be empty")));
-        require!(names.insert(agent.name.as_str()) == true, Err(anyhow::anyhow!("duplicate agent defaults entry: {}", agent.name)));
         require!(agent.markers.is_empty() == false, Err(anyhow::anyhow!("agent '{}' must declare at least one marker", agent.name)));
         validate_placeholder_path(&agent.prompt_dir, &format!("agent '{}'.prompt_dir", agent.name))?;
         validate_placeholder_path(&agent.skill_dir, &format!("agent '{}'.skill_dir", agent.name))?;
@@ -166,7 +151,7 @@ pub fn reads_cross_client_skills_from_catalog(catalog: &AgentCatalog, agent: &st
 /// Return the userprofile-scoped skill directory for an agent from a specific catalog
 pub fn get_effective_userprofile_skill_dir_from_catalog(catalog: &AgentCatalog, agent: &str) -> String
 {
-    get_catalog_entry(catalog, agent).and_then(|entry| entry.userprofile_skill_dir.clone()).unwrap_or_else(|| "$userprofile/.agents/skills".to_string())
+    get_catalog_entry(catalog, agent).and_then(|entry| entry.userprofile_skill_dir.clone()).unwrap_or_else(|| USERPROFILE_SKILL_DIR.to_string())
 }
 
 /// Return workspace marker directories for an agent from a specific catalog

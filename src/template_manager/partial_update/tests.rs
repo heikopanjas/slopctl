@@ -676,15 +676,12 @@ fn test_update_full_refreshes_merged_files_only_when_forced() -> anyhow::Result<
     let mut tracker = FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&target).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
     let template_sha = FileTracker::calculate_sha256(&config_dir.path().join("rpp-format.toml"))?;
-    tracker.record_installation_with_template(
-        &target,
-        FileTracker::calculate_sha256_bytes(merged.as_bytes()),
-        template_sha,
-        5,
-        &metadata.lang,
-        &metadata.agent,
-        metadata.category
-    );
+    tracker.record(&target, FileTracker::calculate_sha256_bytes(merged.as_bytes()), Some(template_sha), 5, &crate::file_tracker::Provenance {
+        lang:     metadata.lang.clone(),
+        agent:    metadata.agent.clone(),
+        category: metadata.category.clone(),
+        origin:   metadata.origin.clone()
+    });
     tracker.save()?;
 
     manager.update_full(Some("Rust++"), None, false, false)?;

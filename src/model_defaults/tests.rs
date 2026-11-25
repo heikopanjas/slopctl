@@ -188,9 +188,10 @@ fn test_parse_model_catalog_rejects_empty_lists_names_and_model_endpoints()
 }
 
 #[test]
-fn test_load_model_catalog_file_reports_a_missing_file() -> anyhow::Result<()>
+fn test_load_model_catalog_reports_an_unreadable_file() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    assert!(load_model_catalog_file(&dir.path().join("missing.yml")).is_err() == true);
+    std::fs::create_dir(dir.path().join(MODEL_DEFAULTS_FILE))?;
+    assert!(load_model_catalog_from_dir(dir.path()).is_err() == true, "the catalog path is a directory");
     Ok(())
 }

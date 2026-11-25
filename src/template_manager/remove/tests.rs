@@ -382,7 +382,12 @@ fn test_split_user_owned_keeps_untracked_and_modified_files() -> anyhow::Result<
     let mut tracker = FileTracker::new(ws, crate::test_support::fixed_now)?;
     tracker.record_installation(&unmodified, FileTracker::calculate_sha256(&unmodified)?, 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.record_installation(&modified, "stale-sha".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
-    tracker.record_installation_with_template(&merged, FileTracker::calculate_sha256(&merged)?, "template-sha".into(), 5, &[], &[], "agent".into());
+    tracker.record(&merged, FileTracker::calculate_sha256(&merged)?, Some("template-sha".into()), 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "agent".into(),
+        origin:   None
+    });
 
     let candidates = vec![unmodified.clone(), modified.clone(), merged.clone(), untracked.clone()];
     let (deletable, kept) = split_user_owned(candidates.clone(), &tracker, false)?;
@@ -1075,8 +1080,8 @@ fn workspace_with_tracked_agent_file() -> anyhow::Result<(tempfile::TempDir, tem
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&agent_file, "instructions")?;
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&agent_file, FileTracker::calculate_sha256(&agent_file)?, 5, LANG_NONE.into(), "bogus".into(), "agent".into());
-    tracker.set_origin(&agent_file, Some("fake-layer"));
+    let provenance = crate::file_tracker::Provenance { origin: Some("fake-layer".to_string()), ..crate::file_tracker::Provenance::new(LANG_NONE, "bogus", "agent") };
+    tracker.record(&agent_file, FileTracker::calculate_sha256(&agent_file)?, None, 5, &provenance);
     tracker.save()?;
     Ok((data_dir, workspace, agent_file))
 }

@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::template_engine::normalize_path;
+use crate::utils::normalize_path;
 
 fn rc(content: &str) -> ResolvedContent
 {
-    ResolvedContent { content: content.to_string(), lang: Vec::new(), agent: Vec::new(), category: "language".to_string(), origin: None }
+    ResolvedContent { content: content.to_string(), provenance: Provenance { category: "language".to_string(), ..Default::default() } }
 }
 
 /// Synthetic model catalog covering the real `Provider` enum's supported
@@ -173,7 +173,12 @@ fn test_settle_current_merges_skips_merged_file_until_template_changes() -> anyh
     fs::write(&target, "template plus user lines")?;
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let installed_sha = FileTracker::calculate_sha256(&target)?;
-    tracker.record_installation_with_template(&target, installed_sha, FileTracker::calculate_sha256_bytes(b"template"), 5, &[], &[], "language".into());
+    tracker.record(&target, installed_sha, Some(FileTracker::calculate_sha256_bytes(b"template")), 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "language".into(),
+        origin:   None
+    });
 
     let mut map = HashMap::new();
     map.insert(normalize_path(&target), rc("template"));
@@ -265,9 +270,9 @@ fn test_classify_files_sorted_by_display_name() -> anyhow::Result<()>
     let file_b = workspace.join("bravo.md");
 
     let mut map = HashMap::new();
-    map.insert(file_c, ResolvedContent { content: "c".into(), lang: Vec::new(), agent: Vec::new(), category: "language".to_string(), origin: None });
-    map.insert(file_a, ResolvedContent { content: "a".into(), lang: Vec::new(), agent: Vec::new(), category: "language".to_string(), origin: None });
-    map.insert(file_b, ResolvedContent { content: "b".into(), lang: Vec::new(), agent: Vec::new(), category: "language".to_string(), origin: None });
+    map.insert(file_c, ResolvedContent { content: "c".into(), provenance: Provenance { category: "language".to_string(), ..Default::default() } });
+    map.insert(file_a, ResolvedContent { content: "a".into(), provenance: Provenance { category: "language".to_string(), ..Default::default() } });
+    map.insert(file_b, ResolvedContent { content: "b".into(), provenance: Provenance { category: "language".to_string(), ..Default::default() } });
 
     let classified = classify_files(&map, workspace)?;
     let displays: Vec<&str> = classified

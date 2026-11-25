@@ -14,8 +14,8 @@ use crate::{
     agent_overlay::{EffectiveCatalogs, load_effective_catalogs_lenient},
     bom,
     bom::BillOfMaterials,
-    file_tracker::{FileStatus, FileTracker},
-    template_engine,
+    file_tracker::{FileStatus, FileTracker, Owner},
+    template_engine::{self, AGENTS_MD},
     ui::{Mark, Ui},
     utils::{Prompt, collect_files_recursive, plural, remove_file_and_cleanup_parents}
 };
@@ -130,7 +130,7 @@ fn tracked_existing(tracker: &FileTracker, category: &str, workspace: &Path) -> 
 /// Adds every skill directory below `dir` and all their files; a missing directory adds nothing
 fn scan_skill_dirs(dir: &Path, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>)
 {
-    for skill in fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir() == true)
+    for skill in crate::utils::read_dir_lenient(dir).map(|entry| entry.path()).filter(|path| path.is_dir() == true)
     {
         let _ = collect_files_recursive(&skill, files);
         dirs.push(skill);
@@ -272,16 +272,13 @@ impl TemplateManager
             return Ok(());
         }
 
+        let owners: Vec<(Owner, &str)> = [(Owner::Lang, lang), (Owner::Agent, agent)].into_iter().filter_map(|(kind, name)| name.map(|name| (kind, name))).collect();
         let mut removed_count = 0;
         for file in &files_to_remove
         {
-            if let Some(lang_name) = lang
+            for &(kind, name) in &owners
             {
-                file_tracker.release_lang(file, lang_name);
-            }
-            if let Some(agent_name) = agent
-            {
-                file_tracker.release_agent(file, agent_name);
+                file_tracker.release_owner(file, kind, name);
             }
 
             // Tracked files that physically live inside the agent's directory tree are
@@ -289,7 +286,7 @@ impl TemplateManager
             // are installed into the native skill dir of native-only agents like Claude;
             // the tracker records them as lang-owned, so is_unreferenced() stays false.
             // Untracked and modified files never reach this point (split_user_owned).
-            let is_main_file = file.file_name().is_some_and(|name| name == "AGENTS.md");
+            let is_main_file = file.file_name().is_some_and(|name| name == AGENTS_MD);
             let should_remove =
                 remove_all == true || Self::path_belongs_to_agent(file, &agent_dirs) == true || (is_main_file == false && file_tracker.is_unreferenced(file) == true);
 
@@ -311,23 +308,19 @@ impl TemplateManager
 
         // Main AGENTS.md stays on disk during normal remove operations, so release
         // ownership there explicitly even when it was not in the deletion candidate list.
-        if let Some(lang_name) = lang
+        for &(kind, name) in &owners
         {
-            file_tracker.clear_lang_owner(lang_name);
-        }
-        if let Some(agent_name) = agent
-        {
-            file_tracker.clear_agent_owner(agent_name);
+            file_tracker.clear_owner(kind, name);
         }
 
         file_tracker.save()?;
         remove_empty_dirs(&self.ui, &dirs);
 
         self.ui.blank();
-        self.ui.ok(&format!("Removed {} file(s) for {}", removed_count, description));
+        self.ui.ok(&format!("Removed {} file{} for {}", removed_count, plural(removed_count, "", "s"), description));
         if kept.is_empty() == false
         {
-            self.ui.info(&format!("Kept {} file(s) that are not slopctl's to delete", kept.len()));
+            self.ui.info(&format!("Kept {} file{} that are not slopctl's to delete", kept.len(), plural(kept.len(), "", "s")));
         }
 
         Ok(())
@@ -556,7 +549,7 @@ impl TemplateManager
         file_tracker.save()?;
 
         self.ui.blank();
-        self.ui.ok(&format!("Removed {} file(s) from template system '{}'", removed_count, source.yellow()));
+        self.ui.ok(&format!("Removed {} file{} from template system '{}'", removed_count, plural(removed_count, "", "s"), source.yellow()));
         Ok(())
     }
 
@@ -655,7 +648,7 @@ impl TemplateManager
         }
         else
         {
-            self.ui.ok(&format!("Purged {} file(s) successfully", purged_count));
+            self.ui.ok(&format!("Purged {} file{} successfully", purged_count, plural(purged_count, "", "s")));
         }
 
         Ok(())
@@ -696,12 +689,12 @@ impl TemplateManager
         files_to_purge.dedup();
 
         // A customized AGENTS.md stays unless forced; an uncustomized one is purged even when untracked.
-        let agents_md_path = current_dir.join("AGENTS.md");
+        let agents_md_path = current_dir.join(AGENTS_MD);
         let mut agents_md_skipped = false;
         if agents_md_path.exists() == true
         {
-            let agents_md_canonical = fs::canonicalize(&agents_md_path).unwrap_or(agents_md_path.clone());
-            files_to_purge.retain(|file| fs::canonicalize(file).unwrap_or(file.clone()) != agents_md_canonical);
+            let agents_md_canonical = crate::utils::normalize_path(&agents_md_path);
+            files_to_purge.retain(|file| crate::utils::normalize_path(file) != agents_md_canonical);
             agents_md_skipped = template_engine::is_file_customized(&agents_md_path)? == true && force == false;
             if agents_md_skipped == false
             {
@@ -751,9 +744,9 @@ impl TemplateManager
     /// name cannot cause false positives.
     fn path_belongs_to_agent(path: &std::path::Path, agent_dirs: &[PathBuf]) -> bool
     {
-        let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let canonical_path = crate::utils::normalize_path(path);
         agent_dirs.iter().any(|dir| {
-            let canonical_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            let canonical_dir = crate::utils::normalize_path(dir);
             path.starts_with(dir) == true || canonical_path.starts_with(&canonical_dir) == true
         })
     }

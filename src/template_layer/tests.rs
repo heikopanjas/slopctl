@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 
 const BASELINE: &str = r#"version: 5

@@ -3,7 +3,7 @@
 use std::fs;
 
 use super::TemplateManager;
-use crate::{Result, file_tracker::FileTracker, llm::ChatMessage};
+use crate::{Result, file_tracker::FileTracker, llm::ChatMessage, template_engine::AGENTS_MD};
 
 /// Kind of issue detected by the smart doctor analysis
 #[derive(Debug)]
@@ -89,7 +89,7 @@ impl TemplateManager
             .into_iter()
             .find(|(_, meta)| meta.category == "main")
             .map(|(rel_path, _)| workspace.join(rel_path))
-            .unwrap_or_else(|| workspace.join("AGENTS.md"));
+            .unwrap_or_else(|| workspace.join(AGENTS_MD));
 
         require!(agents_md_path.exists() == true, Err(anyhow::anyhow!("No AGENTS.md found in workspace. Run 'slopctl init' first.")));
 
@@ -98,16 +98,14 @@ impl TemplateManager
         self.ui.info("Analyzing AGENTS.md with AI...");
 
         let messages = vec![
-            ChatMessage {
-                role:    "system".to_string(),
-                content: "You are a technical editor reviewing an AI coding assistant instruction file (AGENTS.md). Identify issues in exactly three categories: \
-                          \"contradiction\" (two or more instructions that directly conflict), \"stale_reference\" (a tool name, version number, or URL that appears \
-                          outdated), \"unclear_instruction\" (an instruction that is ambiguous or interpretable in multiple ways). Respond with a JSON array only — \
-                          no other text. Each element must have exactly two string fields: \"kind\" (one of: contradiction, stale_reference, unclear_instruction) \
-                          and \"description\" (a short explanation under 120 characters). If no issues are found, respond with an empty array: []"
-                    .to_string()
-            },
-            ChatMessage { role: "user".to_string(), content: format!("Review this AGENTS.md for issues:\n\n{}", content) },
+            ChatMessage::system(
+                "You are a technical editor reviewing an AI coding assistant instruction file (AGENTS.md). Identify issues in exactly three categories: \
+                 \"contradiction\" (two or more instructions that directly conflict), \"stale_reference\" (a tool name, version number, or URL that appears \
+                 outdated), \"unclear_instruction\" (an instruction that is ambiguous or interpretable in multiple ways). Respond with a JSON array only — no other \
+                 text. Each element must have exactly two string fields: \"kind\" (one of: contradiction, stale_reference, unclear_instruction) and \"description\" \
+                 (a short explanation under 120 characters). If no issues are found, respond with an empty array: []"
+            ),
+            ChatMessage::user(format!("Review this AGENTS.md for issues:\n\n{}", content)),
         ];
 
         let response = client.chat(&messages)?;

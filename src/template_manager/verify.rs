@@ -17,7 +17,8 @@ use crate::{
     github::{GitHub, is_github_url, is_url, parse_github_url},
     template_engine::load_template_config,
     template_layer::{self, SourceManifest},
-    ui::{Mark, Ui}
+    ui::{Mark, Ui},
+    utils::{plural, sorted_keys}
 };
 
 impl TemplateManager
@@ -59,7 +60,7 @@ impl TemplateManager
         {
             self.ui.error("Global templates not installed");
             self.ui.hint("Run: slopctl templates --update");
-            return Err(anyhow::anyhow!("Verification found 1 issue(s)"));
+            return Err(anyhow::anyhow!("Verification found 1 issue"));
         }
 
         // Section C: YAML structure
@@ -88,7 +89,7 @@ impl TemplateManager
         }
         else
         {
-            Err(anyhow::anyhow!("Verification found {} issue(s)", issues.len()))
+            Err(anyhow::anyhow!("Verification found {} issue{}", issues.len(), plural(issues.len(), "", "s")))
         }
     }
 
@@ -165,17 +166,17 @@ impl TemplateManager
 
         // Sections in a fixed order, groups sorted by name, so the report is stable
         let mut sources: Vec<&str> = config.main.iter().map(|main| main.source.as_str()).collect();
-        for (_, agent) in sorted_by_name(&config.agents)
+        for agent in sorted_keys(&config.agents).into_iter().map(|name| &config.agents[name])
         {
             sources.extend(agent.instructions.iter().chain(&agent.prompts).map(|mapping| mapping.source.as_str()));
             sources.extend(agent.skills.iter().map(|skill| skill.source.as_str()));
         }
-        for (_, lang) in sorted_by_name(&config.languages)
+        for lang in sorted_keys(&config.languages).into_iter().map(|name| &config.languages[name])
         {
             sources.extend(lang.files.iter().map(|mapping| mapping.source.as_str()));
             sources.extend(lang.skills.iter().map(|skill| skill.source.as_str()));
         }
-        for (_, group) in sorted_by_name(&config.shared)
+        for group in sorted_keys(&config.shared).into_iter().map(|name| &config.shared[name])
         {
             sources.extend(group.files.iter().map(|mapping| mapping.source.as_str()));
             sources.extend(group.skills.iter().map(|skill| skill.source.as_str()));
@@ -196,7 +197,7 @@ impl TemplateManager
 
         if local_issues.is_empty() == true
         {
-            self.ui.item(Mark::Ok, &format!("{} file(s) present", checked));
+            self.ui.item(Mark::Ok, &format!("{} file{} present", checked, plural(checked as usize, "", "s")));
         }
         else
         {
@@ -204,7 +205,7 @@ impl TemplateManager
             {
                 self.ui.item(Mark::Fail, msg);
             }
-            self.ui.item(Mark::Warn, &format!("{} of {} file(s) OK", checked - local_issues.len() as u32, checked));
+            self.ui.item(Mark::Warn, &format!("{} of {} file{} OK", checked - local_issues.len() as u32, checked, plural(checked as usize, "", "s")));
         }
 
         issues.extend(local_issues);
@@ -565,14 +566,6 @@ fn check_source(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut
             issues.push(format!("{} (missing)", source));
         }
     }
-}
-
-/// Entries of a catalog map sorted by name
-fn sorted_by_name<V>(map: &std::collections::HashMap<String, V>) -> Vec<(&String, &V)>
-{
-    let mut entries: Vec<(&String, &V)> = map.iter().collect();
-    entries.sort_by(|left, right| left.0.cmp(right.0));
-    entries
 }
 
 /// Fetch `templates.yml` from a remote URL or local path and return its content
