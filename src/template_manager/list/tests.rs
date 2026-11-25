@@ -26,7 +26,7 @@ fn test_collect_managed_files_dedups_across_sources() -> anyhow::Result<()>
     std::fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     std::fs::write(&agent_file, "# init\n")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agents_md, "sha1".into(), 5, LANG_NONE.into(), AGENT_ALL.into(), "main".into());
     tracker.record_installation(&agent_file, "sha2".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
 
@@ -58,7 +58,7 @@ fn test_tracked_skill_names_ignores_untracked_empty_directories() -> anyhow::Res
     std::fs::create_dir_all(tracked_skill.parent().ok_or_else(|| anyhow::anyhow!("missing skill parent"))?)?;
     std::fs::write(&tracked_skill, "# Fake Active Skill")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&tracked_skill, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
 
     let names = TemplateManager::tracked_skill_names(&tracker, workspace.path());

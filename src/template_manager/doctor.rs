@@ -64,7 +64,7 @@ impl TemplateManager
     {
         let workspace = &self.workspace;
         let _ = self.try_migrate_tracker(workspace, fix == true && dry_run == false);
-        let mut tracker = FileTracker::open(workspace, &self.ui)?;
+        let mut tracker = FileTracker::open(workspace, &self.ui, self.now)?;
 
         let mut issues = self.collect_issues(&tracker, workspace, verbose)?;
         issues.extend(self.collect_orphans(&tracker, workspace).into_iter().map(|(path, origin)| DoctorIssue { kind: IssueKind::OrphanedFile(origin), path }));

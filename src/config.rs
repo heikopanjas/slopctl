@@ -9,7 +9,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, fmt, fs,
+    fmt, fs,
     path::{Path, PathBuf}
 };
 
@@ -157,11 +157,11 @@ impl Config
 
     /// Returns the **global** slopctl config directory
     ///
-    /// Uses `$XDG_CONFIG_HOME/slopctl` if `XDG_CONFIG_HOME` is set, otherwise
-    /// `<home>/.config/slopctl`. Called once, in `TemplateManager::new`.
-    pub fn get_global_dir(home: &Path) -> PathBuf
+    /// Uses `$XDG_CONFIG_HOME/slopctl` if `xdg_config` (the value of `XDG_CONFIG_HOME`) is set,
+    /// otherwise `<home>/.config/slopctl`. Called once, in `TemplateManager::new`.
+    pub fn get_global_dir(home: &Path, xdg_config: Option<String>) -> PathBuf
     {
-        env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home.join(".config")).join("slopctl")
+        xdg_config.map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join("slopctl")
     }
 
     /// Returns the path of the **global** config file inside a global config directory

@@ -249,18 +249,9 @@ fn test_line_prompt_reports_io_errors()
 #[test]
 fn test_global_cache_dir_uses_xdg_or_the_home_directory()
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = std::env::var("XDG_CACHE_HOME").ok();
     let home = std::path::Path::new("/home/user");
-
-    unsafe { std::env::set_var("XDG_CACHE_HOME", "/tmp/xdg-cache") };
-    let with_xdg = global_cache_dir(home);
-    unsafe { std::env::remove_var("XDG_CACHE_HOME") };
-    let without_xdg = global_cache_dir(home);
-    if let Some(value) = saved
-    {
-        unsafe { std::env::set_var("XDG_CACHE_HOME", value) };
-    }
+    let with_xdg = global_cache_dir(home, Some("/tmp/xdg-cache".to_string()));
+    let without_xdg = global_cache_dir(home, None);
 
     assert_eq!(with_xdg, std::path::PathBuf::from("/tmp/xdg-cache/slopctl/templates"));
     assert_eq!(without_xdg, std::path::PathBuf::from("/home/user/.cache/slopctl/templates"));

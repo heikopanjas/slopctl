@@ -1,14 +1,14 @@
 //! GitHub access for template and skill downloads
 //!
-//! [`GitHub`] holds the API and raw-content endpoints plus the sleep function used for
-//! retries and throttling. Production uses [`GitHub::default`]; tests point it at a local
-//! mock server and skip the waits. URL parsing, tarball extraction, and local skill
+//! [`GitHub`] holds the API and raw-content endpoints plus the clock and sleep function used
+//! for retries and throttling. Production uses [`GitHub::default`]; tests point it at a local
+//! mock server, fix the clock and skip the waits. URL parsing, tarball extraction, and local skill
 //! discovery are plain functions.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant}
 };
@@ -18,8 +18,6 @@ use reqwest::header::{ACCEPT, USER_AGENT};
 use tar::Archive;
 
 use crate::{Result, utils::copy_dir_all};
-
-static RAW_DOWNLOAD_THROTTLE: Mutex<Option<Instant>> = Mutex::new(None);
 
 const MAX_HTTP_RETRIES: u32 = 5;
 const RAW_DOWNLOAD_MIN_GAP: Duration = Duration::from_millis(150);
@@ -37,10 +35,19 @@ fn retry_after_secs(response: &reqwest::blocking::Response) -> u64
     response.headers().get("retry-after").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok()).unwrap_or(2).min(60)
 }
 
+/// Returns how long to wait before a raw download that follows one started at `last`
+///
+/// `None` when there was no earlier download or it started at least `RAW_DOWNLOAD_MIN_GAP` ago.
+fn throttle_delay(last: Option<Instant>, now: Instant) -> Option<Duration>
+{
+    last.and_then(|last| RAW_DOWNLOAD_MIN_GAP.checked_sub(now.saturating_duration_since(last))).filter(|delay| delay.is_zero() == false)
+}
+
 /// Endpoints and timing for GitHub downloads
 ///
-/// Every network call goes through this value, so the hosts and the waits between
-/// retries are injectable: tests use a local mock server and a no-op `sleep`.
+/// Every network call goes through this value, so the hosts, the clock and the waits between
+/// retries are injectable: tests use a local mock server, a fixed clock and a no-op `sleep`.
+/// Clones share the throttle state, so the engine's copy waits for the manager's downloads.
 #[derive(Debug, Clone)]
 pub struct GitHub
 {
@@ -49,14 +56,24 @@ pub struct GitHub
     /// Raw file content base URL, without a trailing slash
     pub(crate) raw_base: String,
     /// Waits between retries and between throttled raw downloads
-    pub(crate) sleep:    fn(Duration)
+    pub(crate) sleep:    fn(Duration),
+    /// Current time, for the gap between raw downloads
+    pub(crate) now:      fn() -> Instant,
+    /// When the last raw download started
+    pub(crate) throttle: Arc<Mutex<Option<Instant>>>
 }
 
 impl Default for GitHub
 {
     fn default() -> Self
     {
-        Self { api_base: GITHUB_API_BASE.to_string(), raw_base: GITHUB_RAW_BASE.to_string(), sleep: thread::sleep }
+        Self {
+            api_base: GITHUB_API_BASE.to_string(),
+            raw_base: GITHUB_RAW_BASE.to_string(),
+            sleep:    thread::sleep,
+            now:      Instant::now,
+            throttle: Arc::default()
+        }
     }
 }
 
@@ -122,16 +139,12 @@ impl GitHub
     /// Enforces a minimum gap between raw file downloads to reduce burst 429s
     fn throttle_raw_download(&self)
     {
-        let mut guard = RAW_DOWNLOAD_THROTTLE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(last) = *guard
+        let mut last = self.throttle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(delay) = throttle_delay(*last, (self.now)())
         {
-            let elapsed = last.elapsed();
-            if elapsed < RAW_DOWNLOAD_MIN_GAP
-            {
-                (self.sleep)(RAW_DOWNLOAD_MIN_GAP - elapsed);
-            }
+            (self.sleep)(delay);
         }
-        *guard = Some(Instant::now());
+        *last = Some((self.now)());
     }
 
     /// Downloads a repository tarball as raw bytes (one REST call per repo)

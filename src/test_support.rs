@@ -1,8 +1,4 @@
-//! Shared helpers for tests that touch process-global state (environment variables, cwd)
-
-/// Serializes tests that modify environment variables (process-global state).
-/// Shared across all test modules in the crate.
-pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+//! Shared test helpers: fixtures, test doubles, and guards for process-global state (cwd)
 
 /// Serializes tests that call `std::env::set_current_dir` (process-global state).
 /// Shared across all test modules in the crate.
@@ -83,13 +79,35 @@ impl crate::utils::Prompt for ScriptedPrompt
 /// instead of contacting GitHub.
 pub(crate) fn offline_github() -> crate::github::GitHub
 {
-    crate::github::GitHub { api_base: "http://127.0.0.1:1".to_string(), raw_base: "http://127.0.0.1:1".to_string(), sleep: |_| {} }
+    crate::github::GitHub { api_base: "http://127.0.0.1:1".to_string(), raw_base: "http://127.0.0.1:1".to_string(), ..quiet_github() }
 }
 
 /// GitHub client whose API and raw-content requests go to a local mock server, without waits
 pub(crate) fn mock_github(server: &mockito::Server) -> crate::github::GitHub
 {
-    crate::github::GitHub { api_base: server.url(), raw_base: server.url(), sleep: |_| {} }
+    crate::github::GitHub { api_base: server.url(), raw_base: server.url(), ..quiet_github() }
+}
+
+/// GitHub client with a fixed clock, no waits and its own throttle; the base for the test clients
+fn quiet_github() -> crate::github::GitHub
+{
+    crate::github::GitHub { sleep: |_| {}, now: fixed_instant, ..crate::github::GitHub::default() }
+}
+
+/// A fixed point in time, the same for the whole test run
+pub(crate) fn fixed_instant() -> std::time::Instant
+{
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(std::time::Instant::now)
+}
+
+/// Timestamp the test clock reports as the current time
+pub(crate) const FIXED_NOW: &str = "2026-01-02T03:04:05+00:00";
+
+/// Test clock for tracker entries and catalog manifests: always [`FIXED_NOW`]
+pub(crate) fn fixed_now() -> String
+{
+    FIXED_NOW.to_string()
 }
 
 /// In-memory output stream that several writers share; clones see the same bytes
@@ -188,7 +206,9 @@ pub(crate) fn manager_in(config_dir: impl Into<std::path::PathBuf>, workspace: i
         github:     offline_github(),
         workspace:  workspace.into(),
         home:       test_home(),
-        ui:         silent_ui()
+        ui:         silent_ui(),
+        env:        |_| None,
+        now:        fixed_now
     }
 }
 

@@ -92,10 +92,22 @@ fn test_chat_message_serde() -> anyhow::Result<()>
     Ok(())
 }
 
+/// Environment without any variables
+fn no_env(_: &str) -> Option<String>
+{
+    None
+}
+
+/// Environment in which every provider's API key is set
+fn every_key(name: &str) -> Option<String>
+{
+    name.ends_with("_API_KEY").then(|| "test-key".to_string())
+}
+
 #[test]
 fn test_llm_client_new_ollama_no_key_required() -> anyhow::Result<()>
 {
-    let client = LlmClient::new(Provider::Ollama, None, &test_catalog())?;
+    let client = LlmClient::new(Provider::Ollama, None, &test_catalog(), no_env)?;
     assert_eq!(client.provider_name(), "ollama");
     assert!(client.model_name().is_empty() == false);
     Ok(())
@@ -104,7 +116,7 @@ fn test_llm_client_new_ollama_no_key_required() -> anyhow::Result<()>
 #[test]
 fn test_llm_client_new_with_model_override() -> anyhow::Result<()>
 {
-    let client = LlmClient::new(Provider::Ollama, Some("codellama"), &test_catalog())?;
+    let client = LlmClient::new(Provider::Ollama, Some("codellama"), &test_catalog(), no_env)?;
     assert_eq!(client.model_name(), "codellama");
     Ok(())
 }
@@ -112,18 +124,16 @@ fn test_llm_client_new_with_model_override() -> anyhow::Result<()>
 #[test]
 fn test_llm_client_missing_api_key()
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved = env::var("OPENAI_API_KEY").ok();
-    unsafe { env::remove_var("OPENAI_API_KEY") };
+    let result = LlmClient::new(Provider::OpenAi, None, &test_catalog(), no_env);
+    assert!(result.is_err_and(|e| e.to_string().contains("OPENAI_API_KEY environment variable not set") == true) == true);
+}
 
-    let result = LlmClient::new(Provider::OpenAi, None, &test_catalog());
-    assert!(result.is_err() == true);
-    assert!(result.unwrap_err().to_string().contains("OPENAI_API_KEY") == true);
-
-    if let Some(key) = saved
-    {
-        unsafe { env::set_var("OPENAI_API_KEY", key) };
-    }
+#[test]
+fn test_llm_client_new_reads_the_api_key_through_the_lookup() -> anyhow::Result<()>
+{
+    let client = LlmClient::new(Provider::OpenAi, None, &test_catalog(), |name| (name == "OPENAI_API_KEY").then(|| "sk-test".to_string()))?;
+    assert_eq!(client.api_key.as_deref(), Some("sk-test"));
+    Ok(())
 }
 
 #[test]
@@ -138,93 +148,30 @@ fn test_provider_name()
 #[test]
 fn test_detect_from_env_anthropic()
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved_a = env::var("ANTHROPIC_API_KEY").ok();
-    let saved_o = env::var("OPENAI_API_KEY").ok();
-    let saved_m = env::var("MISTRAL_API_KEY").ok();
-
-    unsafe { env::set_var("ANTHROPIC_API_KEY", "test-key") };
-    unsafe { env::remove_var("OPENAI_API_KEY") };
-    unsafe { env::remove_var("MISTRAL_API_KEY") };
-
-    let detected = Provider::detect_from_env(&test_catalog());
+    let detected = Provider::detect_from_env(&test_catalog(), |name| (name == "ANTHROPIC_API_KEY").then(|| "test-key".to_string()));
     assert_eq!(detected, Some(Provider::Anthropic));
-
-    // Restore
-    unsafe { env::remove_var("ANTHROPIC_API_KEY") };
-    if let Some(k) = saved_a
-    {
-        unsafe { env::set_var("ANTHROPIC_API_KEY", k) };
-    }
-    if let Some(k) = saved_o
-    {
-        unsafe { env::set_var("OPENAI_API_KEY", k) };
-    }
-    if let Some(k) = saved_m
-    {
-        unsafe { env::set_var("MISTRAL_API_KEY", k) };
-    }
 }
 
 #[test]
 fn test_detect_from_env_openai()
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved_a = env::var("ANTHROPIC_API_KEY").ok();
-    let saved_o = env::var("OPENAI_API_KEY").ok();
-    let saved_m = env::var("MISTRAL_API_KEY").ok();
-
-    unsafe { env::remove_var("ANTHROPIC_API_KEY") };
-    unsafe { env::set_var("OPENAI_API_KEY", "test-key") };
-    unsafe { env::remove_var("MISTRAL_API_KEY") };
-
-    let detected = Provider::detect_from_env(&test_catalog());
+    let detected = Provider::detect_from_env(&test_catalog(), |name| (name == "OPENAI_API_KEY").then(|| "test-key".to_string()));
     assert_eq!(detected, Some(Provider::OpenAi));
-
-    // Restore
-    unsafe { env::remove_var("OPENAI_API_KEY") };
-    if let Some(k) = saved_a
-    {
-        unsafe { env::set_var("ANTHROPIC_API_KEY", k) };
-    }
-    if let Some(k) = saved_o
-    {
-        unsafe { env::set_var("OPENAI_API_KEY", k) };
-    }
-    if let Some(k) = saved_m
-    {
-        unsafe { env::set_var("MISTRAL_API_KEY", k) };
-    }
 }
 
 #[test]
 fn test_detect_from_env_none()
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let saved_a = env::var("ANTHROPIC_API_KEY").ok();
-    let saved_o = env::var("OPENAI_API_KEY").ok();
-    let saved_m = env::var("MISTRAL_API_KEY").ok();
+    assert_eq!(Provider::detect_from_env(&test_catalog(), no_env), None);
+}
 
-    unsafe { env::remove_var("ANTHROPIC_API_KEY") };
-    unsafe { env::remove_var("OPENAI_API_KEY") };
-    unsafe { env::remove_var("MISTRAL_API_KEY") };
-
-    let detected = Provider::detect_from_env(&test_catalog());
-    assert_eq!(detected, None);
-
-    // Restore
-    if let Some(k) = saved_a
-    {
-        unsafe { env::set_var("ANTHROPIC_API_KEY", k) };
-    }
-    if let Some(k) = saved_o
-    {
-        unsafe { env::set_var("OPENAI_API_KEY", k) };
-    }
-    if let Some(k) = saved_m
-    {
-        unsafe { env::set_var("MISTRAL_API_KEY", k) };
-    }
+#[test]
+fn test_detect_from_env_prefers_anthropic_then_openai_then_mistral()
+{
+    assert_eq!(Provider::detect_from_env(&test_catalog(), every_key), Some(Provider::Anthropic));
+    let without_anthropic = |name: &str| (name == "OPENAI_API_KEY" || name == "MISTRAL_API_KEY").then(|| "test-key".to_string());
+    assert_eq!(Provider::detect_from_env(&test_catalog(), without_anthropic), Some(Provider::OpenAi));
+    assert_eq!(Provider::detect_from_env(&test_catalog(), |name| (name == "MISTRAL_API_KEY").then(|| "test-key".to_string())), Some(Provider::Mistral));
 }
 
 /// Environment variable the mock catalog names as the API key source
@@ -257,7 +204,7 @@ fn catalog_at(url: &str, keyed: bool) -> ModelCatalog
     .expect("mock model catalog should parse")
 }
 
-/// Client for `provider` on the mock catalog, with the API key set while the client is created
+/// Client for `provider` on the mock catalog; the environment holds a key in `MOCK_KEY_ENV`
 fn mock_client(provider: Provider, server: &mockito::Server, keyed: bool) -> LlmClient
 {
     client_at(provider, &server.url(), keyed)
@@ -266,11 +213,7 @@ fn mock_client(provider: Provider, server: &mockito::Server, keyed: bool) -> Llm
 /// Client for `provider` talking to `url`
 fn client_at(provider: Provider, url: &str, keyed: bool) -> LlmClient
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    unsafe { env::set_var(MOCK_KEY_ENV, "test-key") };
-    let client = LlmClient::new(provider, None, &catalog_at(url, keyed));
-    unsafe { env::remove_var(MOCK_KEY_ENV) };
-    client.expect("mock client should build")
+    LlmClient::new(provider, None, &catalog_at(url, keyed), |name| (name == MOCK_KEY_ENV).then(|| "test-key".to_string())).expect("mock client should build")
 }
 
 fn conversation() -> Vec<ChatMessage>
@@ -382,7 +325,7 @@ fn test_llm_client_debug_output_hides_the_api_key()
 fn test_detect_from_env_skips_providers_without_a_key_variable()
 {
     let server = mockito::Server::new();
-    assert!(Provider::detect_from_env(&mock_catalog(&server, false)).is_none() == true, "providers without api_key_env are never detected");
+    assert!(Provider::detect_from_env(&mock_catalog(&server, false), every_key).is_none() == true, "providers without api_key_env are never detected");
 }
 
 #[test]
@@ -391,10 +334,10 @@ fn test_llm_client_new_reports_providers_missing_from_the_catalog()
     let server = mockito::Server::new();
     let catalog = mock_catalog(&server, false);
 
-    let no_model = LlmClient::new(Provider::Mistral, None, &catalog);
+    let no_model = LlmClient::new(Provider::Mistral, None, &catalog, no_env);
     assert!(no_model.is_err_and(|e| e.to_string().contains("no default model configured for provider 'mistral'")) == true);
 
-    let no_endpoint = LlmClient::new(Provider::Mistral, Some("mistral-test"), &catalog);
+    let no_endpoint = LlmClient::new(Provider::Mistral, Some("mistral-test"), &catalog, no_env);
     assert!(no_endpoint.is_err_and(|e| e.to_string().contains("no endpoint configured for provider 'mistral'")) == true);
 }
 

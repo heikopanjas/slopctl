@@ -1,12 +1,9 @@
 //! LLM provider abstraction for AI-assisted operations
 //!
 //! Supports OpenAI, Anthropic, Ollama, and Mistral as backend providers.
-//! API keys are read from environment variables; Ollama requires no key.
+//! API keys are read from environment variables through an injected lookup; Ollama requires no key.
 
-use std::{
-    env,
-    io::{BufRead, BufReader}
-};
+use std::io::{BufRead, BufReader};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,16 +50,16 @@ impl Provider
     /// Detects a provider by checking which API key environment variables are set
     ///
     /// Checks in order: Anthropic, OpenAI, Mistral. Returns the first provider
-    /// whose API key is present in the environment. Ollama is not auto-detected
-    /// because it requires no key (would always match).
-    pub fn detect_from_env(catalog: &ModelCatalog) -> Option<Self>
+    /// whose API key `env` finds. Ollama is not auto-detected because it
+    /// requires no key and would always match.
+    pub fn detect_from_env(catalog: &ModelCatalog, env: fn(&str) -> Option<String>) -> Option<Self>
     {
         let candidates = [Self::Anthropic, Self::OpenAi, Self::Mistral];
 
         for provider in candidates
         {
             if let Some(env_var) = provider.api_key_env_var(catalog) &&
-                env::var(env_var).is_ok() == true
+                env(env_var).is_some() == true
             {
                 return Some(provider);
             }
@@ -149,7 +146,7 @@ impl LlmClient
 {
     /// Creates a new LLM client for the given provider and model
     ///
-    /// Reads the API key from the appropriate environment variable.
+    /// Reads the API key from the provider's environment variable through `env`.
     /// Ollama does not require an API key. Resolves the model and the chat
     /// endpoint from the given model defaults catalog.
     ///
@@ -158,16 +155,17 @@ impl LlmClient
     /// * `provider` - The LLM provider to use
     /// * `model` - Optional model override; uses provider default if None
     /// * `catalog` - Model defaults catalog to resolve endpoints/model from
+    /// * `env` - Environment lookup (`TemplateManager.env` in production)
     ///
     /// # Errors
     ///
     /// Returns an error if the provider has no endpoint/default model
     /// configured, or if a required API key is not set in the environment
-    pub fn new(provider: Provider, model: Option<&str>, catalog: &ModelCatalog) -> Result<Self>
+    pub fn new(provider: Provider, model: Option<&str>, catalog: &ModelCatalog, env: fn(&str) -> Option<String>) -> Result<Self>
     {
         let api_key = if let Some(env_var) = provider.api_key_env_var(catalog)
         {
-            let key = env::var(env_var).map_err(|_| anyhow::anyhow!("{} environment variable not set\nSet it with: export {}=<your-key>", env_var, env_var))?;
+            let key = env(env_var).ok_or_else(|| anyhow::anyhow!("{} environment variable not set\nSet it with: export {}=<your-key>", env_var, env_var))?;
             Some(key)
         }
         else

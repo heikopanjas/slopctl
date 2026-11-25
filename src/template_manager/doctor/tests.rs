@@ -46,7 +46,7 @@ fn test_fix_unmerged_template_preserves_content_without_marker()
 fn test_collect_issues_empty_tracker()
 {
     let dir = make_temp_dir();
-    let tracker = FileTracker::new(dir.path()).unwrap();
+    let tracker = FileTracker::new(dir.path(), crate::test_support::fixed_now).unwrap();
     let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker, dir.path(), false).unwrap();
     assert!(issues.is_empty() == true);
 }
@@ -69,11 +69,11 @@ fn test_issue_kind_missing_file()
 
     let target = workspace.join("AGENTS.md");
 
-    let mut tracker = FileTracker::new(&workspace).unwrap();
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now).unwrap();
     tracker.record_installation(&target, "abc123".into(), 4, LANG_NONE.into(), AGENT_ALL.into(), "main".into());
     tracker.save().unwrap();
 
-    let tracker2 = FileTracker::new(&workspace).unwrap();
+    let tracker2 = FileTracker::new(&workspace, crate::test_support::fixed_now).unwrap();
     let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker2, &workspace, false).unwrap();
     assert!(issues.len() == 1);
     assert!(matches!(issues[0].kind, IssueKind::MissingFile) == true);
@@ -91,11 +91,11 @@ fn test_issue_kind_unmerged_template()
     fs::write(&target, &content).unwrap();
 
     let sha = FileTracker::calculate_sha256(&target).unwrap();
-    let mut tracker = FileTracker::new(&workspace).unwrap();
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now).unwrap();
     tracker.record_installation(&target, sha, 4, LANG_NONE.into(), AGENT_ALL.into(), "main".into());
     tracker.save().unwrap();
 
-    let tracker2 = FileTracker::new(&workspace).unwrap();
+    let tracker2 = FileTracker::new(&workspace, crate::test_support::fixed_now).unwrap();
     let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker2, &workspace, false).unwrap();
     assert!(issues.len() == 1);
     assert!(matches!(issues[0].kind, IssueKind::UnmergedTemplate) == true);
@@ -114,11 +114,11 @@ fn test_modified_changelog_marker_file_not_flagged()
     let content = format!("# Log\n\n{}\n\n### 2025-01-01 (v0.1.0, entry)\n", template_engine::CHANGELOG_MARKER);
     fs::write(&target, &content).unwrap();
 
-    let mut tracker = FileTracker::new(&workspace).unwrap();
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now).unwrap();
     tracker.record_installation(&target, "stale-sha".into(), 4, LANG_NONE.into(), AGENT_ALL.into(), "integration".into());
     tracker.save().unwrap();
 
-    let tracker2 = FileTracker::new(&workspace).unwrap();
+    let tracker2 = FileTracker::new(&workspace, crate::test_support::fixed_now).unwrap();
     let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &tracker2, &workspace, false).unwrap();
     assert!(issues.is_empty() == true, "modified changelog-marker file must not be flagged as an issue");
 }
@@ -141,7 +141,7 @@ fn track(tracker: &mut FileTracker, workspace: &Path, relative: &str, content: O
 fn workspace_with_every_state(manager: &TemplateManager) -> anyhow::Result<()>
 {
     let workspace = &manager.workspace;
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     track(&mut tracker, workspace, "MISSING.md", None, "language");
     track(&mut tracker, workspace, "GONE.md", None, "language");
     track(&mut tracker, workspace, "AGENTS.md", Some(&format!("# Project\n{}\n", template_engine::TEMPLATE_MARKER)), "main");
@@ -166,18 +166,23 @@ fn test_doctor_reports_previews_and_fixes_every_issue_kind() -> anyhow::Result<(
     let workspace = &manager.workspace;
     let missing = workspace.join("MISSING.md");
 
-    let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &FileTracker::new(workspace)?, workspace, true)?;
+    let issues = TemplateManager::collect_issues(
+        &crate::test_support::manager(std::env::temp_dir()),
+        &FileTracker::new(workspace, crate::test_support::fixed_now)?,
+        workspace,
+        true
+    )?;
     let mut kinds: Vec<String> = issues.iter().map(|issue| format!("{:?}", issue.kind)).collect();
     kinds.sort();
     assert_eq!(kinds, ["MissingFile", "MissingFile", "ModifiedFile", "UnmergedTemplate"]);
 
     manager.doctor(false, false, true, false)?;
     manager.doctor(true, true, false, false)?;
-    assert!(FileTracker::new(workspace)?.get_metadata(&missing).is_some() == true, "a dry run prunes nothing");
+    assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_metadata(&missing).is_some() == true, "a dry run prunes nothing");
     assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains(template_engine::TEMPLATE_MARKER) == true);
 
     manager.doctor(true, false, false, false)?;
-    assert!(FileTracker::new(workspace)?.get_metadata(&missing).is_none() == true);
+    assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_metadata(&missing).is_none() == true);
     assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains(template_engine::TEMPLATE_MARKER) == false);
 
     manager.doctor(true, false, false, false)?;
@@ -191,14 +196,14 @@ fn test_doctor_reports_unreadable_trackers_and_files() -> anyhow::Result<()>
     let dir = make_temp_dir();
     let manager = crate::test_support::manager(dir.path().to_path_buf());
     let workspace = &manager.workspace;
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let directory = track(&mut tracker, workspace, "dir.md", None, "language");
     tracker.save()?;
     fs::create_dir_all(&directory)?;
     assert!(manager.doctor(false, false, false, false).is_err() == true, "a directory cannot be hashed");
 
     fs::remove_dir(&directory)?;
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.remove_entry(&directory);
     let binary = workspace.join("AGENTS.md");
     fs::write(&binary, [0xff, 0xfe])?;
@@ -220,7 +225,7 @@ fn test_doctor_fix_reports_files_it_cannot_rewrite() -> anyhow::Result<()>
 
     let dir = make_temp_dir();
     let manager = crate::test_support::manager(dir.path().to_path_buf());
-    let mut tracker = FileTracker::new(&manager.workspace)?;
+    let mut tracker = FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?;
     let agents = track(&mut tracker, &manager.workspace, "AGENTS.md", Some(&format!("# Project\n{}\n", template_engine::TEMPLATE_MARKER)), "main");
     tracker.save()?;
     fs::set_permissions(&agents, fs::Permissions::from_mode(0o444))?;
@@ -237,19 +242,22 @@ fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow
     let config_dir = make_temp_dir();
     crate::test_support::write_minimal_catalog(config_dir.path());
     let manager = crate::test_support::manager(config_dir.path().to_path_buf());
-    let mut tracker = FileTracker::new(&manager.workspace)?;
+    let mut tracker = FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?;
     let private = track(&mut tracker, &manager.workspace, "private.md", Some("# Private\n"), "language");
     tracker.set_origin(&private, Some("private-layer"));
     track(&mut tracker, &manager.workspace, "dropped.md", Some("# Dropped\n"), "language");
     tracker.save()?;
 
-    let orphans = manager.collect_orphans(&FileTracker::new(&manager.workspace)?, &manager.workspace);
+    let orphans = manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?, &manager.workspace);
     let origins: Vec<Option<&str>> = orphans.iter().map(|(_, origin)| origin.as_deref()).collect();
     assert_eq!(origins, [None, Some("private-layer")]);
     manager.doctor(false, false, false, false)?;
 
     fs::write(config_dir.path().join("templates.yml"), "version: [broken")?;
-    assert!(manager.collect_orphans(&FileTracker::new(&manager.workspace)?, &manager.workspace).is_empty() == true, "a broken catalog skips the check");
+    assert!(
+        manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?, &manager.workspace).is_empty() == true,
+        "a broken catalog skips the check"
+    );
     Ok(())
 }
 

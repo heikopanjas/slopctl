@@ -1,7 +1,7 @@
 //! Utility functions for slopctl
 
 use std::{
-    env, fs,
+    fs,
     io::{BufRead, Write},
     path::{Path, PathBuf}
 };
@@ -18,9 +18,10 @@ use crate::Result;
 /// # Arguments
 ///
 /// * `home` - The user's home directory, resolved once in `TemplateManager::new`
-pub fn global_cache_dir(home: &Path) -> PathBuf
+/// * `xdg_cache` - The value of `XDG_CACHE_HOME`, read once in `TemplateManager::new`
+pub fn global_cache_dir(home: &Path, xdg_cache: Option<String>) -> PathBuf
 {
-    env::var("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|_| home.join(".cache")).join("slopctl").join("templates")
+    xdg_cache.map(PathBuf::from).unwrap_or_else(|| home.join(".cache")).join("slopctl").join("templates")
 }
 
 /// Recursively copies all files and directories from source to destination

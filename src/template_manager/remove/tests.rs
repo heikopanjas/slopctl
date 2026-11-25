@@ -118,7 +118,7 @@ fn test_remove_agent_falls_back_to_file_tracker() -> anyhow::Result<()>
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&agent_file, "test")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
 
@@ -141,7 +141,7 @@ fn test_remove_lang_falls_back_to_file_tracker() -> anyhow::Result<()>
     let lang_file = workspace.path().join(".rpp.toml");
     fs::write(&lang_file, "max_width = 100")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&lang_file, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
     tracker.save()?;
 
@@ -166,7 +166,7 @@ fn test_remove_lang_removes_tracked_stale_file_when_language_exists() -> anyhow:
     let stale_file = workspace.path().join(".rpp-legacy.toml");
     fs::write(&stale_file, "legacy = true")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&stale_file, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
     tracker.save()?;
 
@@ -174,7 +174,7 @@ fn test_remove_lang_removes_tracked_stale_file_when_language_exists() -> anyhow:
     manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(stale_file.exists() == false, "tracked stale language file must be removed even when the language remains in the catalog");
-    assert!(FileTracker::new(workspace.path())?.get_metadata(&stale_file).is_none() == true);
+    assert!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_metadata(&stale_file).is_none() == true);
     Ok(())
 }
 
@@ -191,7 +191,7 @@ fn test_remove_lang_releases_shared_file_owner_and_keeps_file() -> anyhow::Resul
     let shared_file = workspace.path().join(".gitignore");
     fs::write(&shared_file, "target/\n")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_file, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
     tracker.record_installation(&shared_file, "sha1".into(), 5, "CppScript".into(), AGENT_ALL.into(), "language".into());
     tracker.save()?;
@@ -200,7 +200,7 @@ fn test_remove_lang_releases_shared_file_owner_and_keeps_file() -> anyhow::Resul
     manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
 
     assert!(shared_file.exists() == true, "shared file must remain for its other language owner");
-    let tracker_after = FileTracker::new(workspace.path())?;
+    let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let metadata = tracker_after.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing shared file metadata"))?;
     assert_eq!(metadata.lang, vec!["CppScript".to_string()]);
     assert_eq!(metadata.ref_count, 1);
@@ -222,7 +222,7 @@ fn test_remove_lang_fallback_removes_language_skills_but_keeps_main() -> anyhow:
     fs::write(&main_file, "# Agents")?;
     fs::write(&skill_file, "# Skill")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&lang_file, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
     tracker.record_installation(&main_file, "sha2".into(), 5, "Rust++".into(), AGENT_ALL.into(), "main".into());
     tracker.record_installation(&skill_file, "sha3".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
@@ -236,7 +236,7 @@ fn test_remove_lang_fallback_removes_language_skills_but_keeps_main() -> anyhow:
     assert!(skill_file.exists() == false);
     assert!(main_file.exists() == true);
     // Tracker consistency invariant: language must no longer be reported as installed
-    let tracker_after = FileTracker::new(workspace.path())?;
+    let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker_after.get_installed_language().is_none() == true, "tracker must report no language after remove --lang");
     Ok(())
 }
@@ -347,7 +347,7 @@ fn test_remove_agent_without_tracker_keeps_untracked_files() -> anyhow::Result<(
 /// Records existing files in the workspace tracker as unmodified Rust++ skill files
 fn record_lang_skill_files(workspace: &std::path::Path, files: &[&std::path::Path]) -> anyhow::Result<()>
 {
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     for file in files
     {
         tracker.record_installation(file, FileTracker::calculate_sha256(file)?, 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
@@ -360,7 +360,7 @@ fn write_tracked_skill(workspace: &std::path::Path, path: &std::path::Path, cont
 {
     fs::create_dir_all(path.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(path, content)?;
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(path, FileTracker::calculate_sha256(path)?, 5, LANG_NONE.into(), "bogus".into(), "skill".into());
     tracker.save()
 }
@@ -379,7 +379,7 @@ fn test_split_user_owned_keeps_untracked_and_modified_files() -> anyhow::Result<
         fs::write(path, content)?;
     }
 
-    let mut tracker = FileTracker::new(ws)?;
+    let mut tracker = FileTracker::new(ws, crate::test_support::fixed_now)?;
     tracker.record_installation(&unmodified, FileTracker::calculate_sha256(&unmodified)?, 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.record_installation(&modified, "stale-sha".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.record_installation_with_template(&merged, FileTracker::calculate_sha256(&merged)?, "template-sha".into(), 5, &[], &[], "agent".into());
@@ -404,7 +404,7 @@ fn test_split_user_owned_keeps_files_outside_workspace() -> anyhow::Result<()>
     fs::create_dir_all(shared_skill.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&shared_skill, "# Shared")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_skill, FileTracker::calculate_sha256(&shared_skill)?, 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
     assert!(tracker.is_outside_workspace(&shared_skill) == true);
 
@@ -429,7 +429,7 @@ fn test_remove_lang_and_purge_keep_userprofile_skill() -> anyhow::Result<()>
     fs::write(&shared_skill, "# Shared")?;
     let lang_file = workspace.path().join(".rpp.toml");
     fs::write(&lang_file, "max_width = 167\n")?;
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_skill, FileTracker::calculate_sha256(&shared_skill)?, 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
     tracker.record_installation(&lang_file, FileTracker::calculate_sha256(&lang_file)?, 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
     tracker.save()?;
@@ -527,7 +527,7 @@ fn test_remove_purge_deduplicates_bom_and_tracker_paths() -> anyhow::Result<()>
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&agent_file, "test")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
 
@@ -572,7 +572,7 @@ fn test_remove_purge_skips_userprofile_skill_dir_scan() -> anyhow::Result<()>
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&agent_file, "Read AGENTS.md")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
 
@@ -594,7 +594,7 @@ fn test_remove_purge_preserves_customized_agents_md_when_tracked() -> anyhow::Re
     let agents_md = workspace.path().join("AGENTS.md");
     fs::write(&agents_md, "# My customized instructions\n")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agents_md, "sha1".into(), 5, LANG_NONE.into(), "all".into(), "main".into());
     tracker.save()?;
 
@@ -626,7 +626,7 @@ fn test_purge_skips_modified_changelog_marker_file() -> anyhow::Result<()>
     let updates = workspace.path().join("UPDATES.md");
     fs::write(&updates, format!("# Log\n\n{}\n\n### 2026-01-01 (v1.0.0, entry)\n\n- user entry\n", template_engine::CHANGELOG_MARKER))?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&updates, "stale-sha".into(), 5, LANG_NONE.into(), "all".into(), "integration".into());
     tracker.save()?;
 
@@ -649,7 +649,7 @@ fn test_purge_force_queues_modified_changelog_marker_file() -> anyhow::Result<()
     let updates = workspace.path().join("UPDATES.md");
     fs::write(&updates, format!("# Log\n\n{}\n\n### 2026-01-01 (v1.0.0, entry)\n\n- user entry\n", template_engine::CHANGELOG_MARKER))?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&updates, "stale-sha".into(), 5, LANG_NONE.into(), "all".into(), "integration".into());
     tracker.save()?;
 
@@ -676,7 +676,7 @@ fn test_remove_agent_skips_userprofile_skill_scan() -> anyhow::Result<()>
     fs::write(&agent_file, "Read AGENTS.md")?;
 
     // Track the instruction file so remove has something to find.
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
 
@@ -736,7 +736,7 @@ fn test_remove_cross_client_agent_cleans_cross_client_skills_when_last_agent() -
     let lang_skill_file = lang_skill_dir.join("SKILL.md");
     fs::write(&lang_skill_file, "# CppScript Conventions")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&skill_file, "sha1".into(), 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
     tracker.record_installation(&lang_skill_file, "sha2".into(), 5, "CppScript".into(), AGENT_ALL.into(), "skill".into());
     tracker.save()?;
@@ -764,7 +764,7 @@ fn test_remove_agent_cleans_up_empty_marker_dir() -> anyhow::Result<()>
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&agent_file, "test")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
 
@@ -791,7 +791,7 @@ fn test_remove_agent_keeps_nonempty_marker_dir() -> anyhow::Result<()>
     fs::write(&agent_file, "test")?;
     fs::write(&user_file, "my notes")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
 
@@ -835,7 +835,7 @@ fn setup_workspace_with_agent_and_lang()
     fs::write(&agent_skill_file, "# Git Workflow")?;
     fs::write(&lang_skill_file, "# CppScript Conventions")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agents_md, "sha0".into(), 5, "CppScript".into(), AGENT_ALL.into(), "main".into());
     tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.record_installation(&lang_file, "sha2".into(), 5, "CppScript".into(), AGENT_ALL.into(), "language".into());
@@ -871,7 +871,7 @@ fn test_remove_agent_preserves_language_skills_in_cross_client_dir() -> anyhow::
     fs::write(&lang_skill_file, "# CppScript Conventions")?;
 
     // Record both skills in tracker with the correct lang field
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_skill_file, "sha1".into(), 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
     tracker.record_installation(&lang_skill_file, "sha2".into(), 5, "CppScript".into(), AGENT_ALL.into(), "skill".into());
     tracker.save()?;
@@ -901,7 +901,7 @@ fn test_remove_lang_clears_installed_language_from_tracker() -> anyhow::Result<(
     fs::write(&agents_md, "# Agents\n<!-- SLOPCTL-TEMPLATE -->\n")?;
     fs::write(&lang_file, "root = true\n")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agents_md, "sha1".into(), 5, "CppScript".into(), AGENT_ALL.into(), "main".into());
     tracker.record_installation(&lang_file, "sha2".into(), 5, "CppScript".into(), AGENT_ALL.into(), "language".into());
     tracker.save()?;
@@ -915,7 +915,7 @@ fn test_remove_lang_clears_installed_language_from_tracker() -> anyhow::Result<(
     assert!(agents_md.exists() == true, "AGENTS.md must not be deleted by remove --lang");
 
     // The critical invariant: status must no longer report CppScript
-    let tracker_after = FileTracker::new(workspace.path())?;
+    let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker_after.get_installed_language().is_none() == true, "status must report no language after remove --lang");
     Ok(())
 }
@@ -949,7 +949,7 @@ fn test_remove_lang_removes_native_agent_skill_copies() -> anyhow::Result<()>
     let native_skill_file = native_skill_dir.join("SKILL.md");
     fs::write(&native_skill_file, "# CppScript Conventions")?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&cc_skill_file, "sha1".into(), 5, "CppScript".into(), AGENT_ALL.into(), "skill".into());
     tracker.record_installation(&native_skill_file, "sha2".into(), 5, "CppScript".into(), AGENT_ALL.into(), "skill".into());
     tracker.save()?;
@@ -961,7 +961,7 @@ fn test_remove_lang_removes_native_agent_skill_copies() -> anyhow::Result<()>
     assert!(cc_skill_file.exists() == false, "cross-client lang skill must be removed");
     assert!(native_skill_file.exists() == false, "the native-agent copy must also be removed");
 
-    let tracker_after = FileTracker::new(workspace.path())?;
+    let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker_after.get_installed_language().is_none() == true, "tracker must report no language after remove --lang");
     Ok(())
 }
@@ -995,7 +995,7 @@ fn test_remove_agent_removes_lang_skills_in_agent_skill_dir() -> anyhow::Result<
 
     // Tracker records both as lang-owned (no agent owner) — mirrors what init does
     // for native-only agents.
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&skill_a, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
     tracker.record_installation(&skill_b, "sha2".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
     tracker.save()?;
@@ -1035,7 +1035,7 @@ fn test_remove_agent_does_not_disturb_lang_artifacts() -> anyhow::Result<()>
     assert!(agents_md.exists() == true, "AGENTS.md must not be deleted by remove --agent");
 
     // Tracker must still report CppScript as installed
-    let tracker_after = FileTracker::new(workspace.path())?;
+    let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker_after.get_installed_language(), Some("CppScript".to_string()), "tracker must still report language after agent removal");
     Ok(())
 }
@@ -1059,7 +1059,7 @@ fn test_remove_lang_then_status_reports_no_lang() -> anyhow::Result<()>
     assert!(agents_md.exists() == true, "AGENTS.md must not be deleted by remove --lang");
 
     // Tracker must no longer report any language
-    let tracker_after = FileTracker::new(workspace.path())?;
+    let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker_after.get_installed_language().is_none() == true, "status must report no language after remove --lang");
     Ok(())
 }
@@ -1074,7 +1074,7 @@ fn workspace_with_tracked_agent_file() -> anyhow::Result<(tempfile::TempDir, tem
     let agent_file = workspace.path().join(".bogus/instructions.md");
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&agent_file, "instructions")?;
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agent_file, FileTracker::calculate_sha256(&agent_file)?, 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.set_origin(&agent_file, Some("fake-layer"));
     tracker.save()?;
@@ -1144,5 +1144,5 @@ fn test_remove_purge_asks_before_deleting_and_honours_the_answer() -> anyhow::Re
 fn purge_targets(manager: &TemplateManager, force: bool) -> anyhow::Result<PurgeTargets>
 {
     let catalogs = crate::agent_overlay::load_effective_catalogs_lenient(&manager.config_dir, manager.global_dir.as_deref(), &manager.workspace)?;
-    manager.collect_purge_targets(&catalogs, &FileTracker::new(&manager.workspace)?, force)
+    manager.collect_purge_targets(&catalogs, &FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?, force)
 }

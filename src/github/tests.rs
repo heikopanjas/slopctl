@@ -213,16 +213,39 @@ fn test_download_text_requires_utf8() -> anyhow::Result<()>
 #[test]
 fn test_throttle_recovers_from_a_poisoned_lock()
 {
-    let _ = std::thread::spawn(|| {
-        let _guard = RAW_DOWNLOAD_THROTTLE.lock();
+    let github = crate::test_support::offline_github();
+    let throttle = github.throttle.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = throttle.lock();
         panic!("poison the raw download throttle");
     })
     .join();
-    assert!(RAW_DOWNLOAD_THROTTLE.is_poisoned() == true);
+    assert!(github.throttle.is_poisoned() == true);
 
-    crate::test_support::offline_github().throttle_raw_download();
-    RAW_DOWNLOAD_THROTTLE.clear_poison();
-    assert!(RAW_DOWNLOAD_THROTTLE.lock().is_ok_and(|last| last.is_some()) == true, "the throttle still records the download");
+    github.throttle_raw_download();
+    github.throttle.clear_poison();
+    assert!(github.throttle.lock().is_ok_and(|last| last.is_some()) == true, "the throttle still records the download");
+}
+
+#[test]
+fn test_throttle_delay_waits_out_the_rest_of_the_gap()
+{
+    let start = Instant::now();
+    let half = RAW_DOWNLOAD_MIN_GAP / 2;
+    assert_eq!(throttle_delay(None, start), None, "the first download never waits");
+    assert_eq!(throttle_delay(Some(start), start), Some(RAW_DOWNLOAD_MIN_GAP), "a download right after another waits the whole gap");
+    assert_eq!(throttle_delay(Some(start), start + half), Some(RAW_DOWNLOAD_MIN_GAP - half));
+    assert_eq!(throttle_delay(Some(start), start + RAW_DOWNLOAD_MIN_GAP), None, "exactly one gap later no wait is left");
+    assert_eq!(throttle_delay(Some(start), start + RAW_DOWNLOAD_MIN_GAP * 2), None);
+    assert_eq!(throttle_delay(Some(start + half), start), Some(RAW_DOWNLOAD_MIN_GAP), "a clock that went backwards counts as no time passed");
+}
+
+#[test]
+fn test_clones_share_the_throttle()
+{
+    let github = crate::test_support::offline_github();
+    github.clone().throttle_raw_download();
+    assert!(github.throttle.lock().is_ok_and(|last| last.is_some()) == true, "the clone recorded its download in the shared state");
 }
 
 #[test]
@@ -266,9 +289,7 @@ fn test_download_file_throttles_back_to_back_downloads() -> anyhow::Result<()>
 
     github.download_file(&url, &dir.path().join("a"))?;
     github.download_file(&url, &dir.path().join("b"))?;
-    let sleeps = take_sleeps();
-    assert!(sleeps.is_empty() == false, "the second download waits for the minimum gap");
-    assert!(sleeps.iter().all(|delay| *delay <= RAW_DOWNLOAD_MIN_GAP) == true);
+    assert_eq!(take_sleeps(), vec![RAW_DOWNLOAD_MIN_GAP], "with the clock standing still, only the second download waits, for the whole gap");
     Ok(())
 }
 

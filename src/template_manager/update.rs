@@ -37,7 +37,7 @@ impl TemplateManager
         // explicit refresh path is 'slopctl update'. --force bypasses for reinstalls.
         if options.force == false
         {
-            let tracker = FileTracker::open(workspace, &self.ui)?;
+            let tracker = FileTracker::open(workspace, &self.ui, self.now)?;
             let lang_new = options.lang.is_some_and(|lang| tracker.get_installed_languages().iter().any(|installed| installed == lang) == false);
             let agent_new = options.agent.is_some_and(|agent| tracker.get_installed_agents().iter().any(|installed| installed == agent) == false);
             if lang_new == false && agent_new == false

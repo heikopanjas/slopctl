@@ -81,7 +81,7 @@ impl TemplateManager
 
         let workspace = &self.workspace;
         let _ = self.try_migrate_tracker(workspace, false);
-        let tracker = FileTracker::open(workspace, &self.ui)?;
+        let tracker = FileTracker::open(workspace, &self.ui, self.now)?;
 
         // Find the installed AGENTS.md (category "main") or fall back to workspace root
         let agents_md_path = tracker

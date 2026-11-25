@@ -57,78 +57,32 @@ fn test_build_merge_messages()
     assert!(messages[1].content.contains("<available_skills>") == false);
 }
 
+/// Manager with an empty global config dir, so `merge.provider`/`merge.model` cannot leak in, and the environment `env`
+fn manager_with_env(config_temp: &tempfile::TempDir, env: fn(&str) -> Option<String>) -> TemplateManager
+{
+    TemplateManager {
+        global_dir: Some(config_temp.path().to_path_buf()),
+        env,
+        ..crate::test_support::manager_in(config_temp.path().join("cache"), config_temp.path())
+    }
+}
+
 #[test]
 fn test_resolve_provider_no_env_no_config_returns_error()
 {
-    let _env = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-    let saved_a = std::env::var("ANTHROPIC_API_KEY").ok();
-    let saved_o = std::env::var("OPENAI_API_KEY").ok();
-    let saved_m = std::env::var("MISTRAL_API_KEY").ok();
-    unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
-    unsafe { std::env::remove_var("OPENAI_API_KEY") };
-    unsafe { std::env::remove_var("MISTRAL_API_KEY") };
-    // An empty global config dir, so merge.provider/merge.model cannot leak in.
     let config_temp = tempfile::tempdir().unwrap();
-
-    let result = TemplateManager {
-        global_dir: Some(config_temp.path().to_path_buf()),
-        ..crate::test_support::manager_in(config_temp.path().join("cache"), config_temp.path())
-    }
-    .resolve_provider_and_model(&test_model_catalog());
-    assert!(result.is_err() == true);
-    assert!(result.unwrap_err().to_string().contains("No LLM provider") == true);
-
-    if let Some(k) = saved_a
-    {
-        unsafe { std::env::set_var("ANTHROPIC_API_KEY", k) };
-    }
-    if let Some(k) = saved_o
-    {
-        unsafe { std::env::set_var("OPENAI_API_KEY", k) };
-    }
-    if let Some(k) = saved_m
-    {
-        unsafe { std::env::set_var("MISTRAL_API_KEY", k) };
-    }
+    let result = manager_with_env(&config_temp, |_| None).resolve_provider_and_model(&test_model_catalog());
+    assert!(result.is_err_and(|e| e.to_string().contains("No LLM provider") == true) == true);
 }
 
 #[test]
 fn test_resolve_provider_detects_openai_from_env()
 {
-    let _env = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-    let saved_a = std::env::var("ANTHROPIC_API_KEY").ok();
-    let saved_o = std::env::var("OPENAI_API_KEY").ok();
-    let saved_m = std::env::var("MISTRAL_API_KEY").ok();
-    unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
-    unsafe { std::env::set_var("OPENAI_API_KEY", "test-key") };
-    unsafe { std::env::remove_var("MISTRAL_API_KEY") };
-    // An empty global config dir, so merge.provider/merge.model cannot leak in.
     let config_temp = tempfile::tempdir().unwrap();
-
-    let result = TemplateManager {
-        global_dir: Some(config_temp.path().to_path_buf()),
-        ..crate::test_support::manager_in(config_temp.path().join("cache"), config_temp.path())
-    }
-    .resolve_provider_and_model(&test_model_catalog());
-    assert!(result.is_ok() == true);
-    let (provider, _model) = result.unwrap();
+    let result = manager_with_env(&config_temp, |name| (name == "OPENAI_API_KEY").then(|| "test-key".to_string())).resolve_provider_and_model(&test_model_catalog());
+    let (provider, model) = result.unwrap();
     assert_eq!(provider, "openai");
-
-    unsafe { std::env::remove_var("OPENAI_API_KEY") };
-    if let Some(k) = saved_a
-    {
-        unsafe { std::env::set_var("ANTHROPIC_API_KEY", k) };
-    }
-    if let Some(k) = saved_o
-    {
-        unsafe { std::env::set_var("OPENAI_API_KEY", k) };
-    }
-    if let Some(k) = saved_m
-    {
-        unsafe { std::env::set_var("MISTRAL_API_KEY", k) };
-    }
+    assert_eq!(model, None);
 }
 
 #[test]
@@ -217,7 +171,7 @@ fn test_settle_current_merges_skips_merged_file_until_template_changes() -> anyh
 
     let target = workspace.join("merged.md");
     fs::write(&target, "template plus user lines")?;
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let installed_sha = FileTracker::calculate_sha256(&target)?;
     tracker.record_installation_with_template(&target, installed_sha, FileTracker::calculate_sha256_bytes(b"template"), 5, &[], &[], "language".into());
 

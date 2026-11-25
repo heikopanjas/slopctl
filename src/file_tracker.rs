@@ -192,7 +192,9 @@ pub struct FileTracker
     /// The tracker file on disk could not be parsed; `save` backs it up before overwriting
     unparseable:   Cell<bool>,
     /// Problems found while loading, one message each; [`Self::open`] shows them
-    warnings:      Vec<String>
+    warnings:      Vec<String>,
+    /// Current time as RFC 3339, recorded as `installed_date`
+    now:           fn() -> String
 }
 
 impl FileTracker
@@ -233,6 +235,7 @@ impl FileTracker
     /// # Arguments
     ///
     /// * `workspace` - Absolute path to the workspace root directory
+    /// * `now` - Clock for `installed_date` (`TemplateManager.now`)
     ///
     /// # Errors
     ///
@@ -241,7 +244,7 @@ impl FileTracker
     /// A tracker that exists but cannot be parsed (e.g. an obsolete format) starts empty with a
     /// warning; the next [`Self::save`] moves the old file to `tracker.yml.bak` instead of
     /// silently overwriting it.
-    pub fn new(workspace: &Path) -> anyhow::Result<Self>
+    pub fn new(workspace: &Path, now: fn() -> String) -> anyhow::Result<Self>
     {
         let slopctl_dir = workspace.join(SLOPCTL_DIR);
         let metadata_path = slopctl_dir.join(TRACKER_FILE);
@@ -278,7 +281,7 @@ impl FileTracker
         }
         metadata.retain(|_, meta| meta.is_registration_leftover() == false);
 
-        Ok(Self { workspace: workspace.to_path_buf(), metadata_path, metadata, unparseable: Cell::new(unparseable), warnings })
+        Ok(Self { workspace: workspace.to_path_buf(), metadata_path, metadata, unparseable: Cell::new(unparseable), warnings, now })
     }
 
     /// Loads a workspace's tracker like [`Self::new`] and shows its load warnings on `ui`
@@ -288,9 +291,9 @@ impl FileTracker
     /// # Errors
     ///
     /// Returns an error if the tracker file exists but cannot be read
-    pub fn open(workspace: &Path, ui: &Ui) -> anyhow::Result<Self>
+    pub fn open(workspace: &Path, ui: &Ui, now: fn() -> String) -> anyhow::Result<Self>
     {
-        Self::new(workspace).inspect(|tracker| ui.warnings(&tracker.warnings))
+        Self::new(workspace, now).inspect(|tracker| ui.warnings(&tracker.warnings))
     }
 
     /// Calculate SHA-256 checksum of a file
@@ -340,7 +343,7 @@ impl FileTracker
         &mut self, file_path: &Path, original_sha: String, template_sha: String, template_version: u32, langs: &[String], agents: &[String], category: String
     )
     {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = (self.now)();
         let relative_key = self.to_relative_key(file_path);
         let template_sha = (template_sha != original_sha).then_some(template_sha);
 

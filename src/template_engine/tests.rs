@@ -928,7 +928,7 @@ fn preflight_toplevel_cross_client_skill(
     fs::create_dir_all(target.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&target, existing_content)?;
 
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     if let Some(sha) = tracked_sha
     {
         tracker.record_installation(&target, sha, 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
@@ -988,7 +988,7 @@ fn test_execute_refresh_tracker_skips_copy() -> anyhow::Result<()>
             kind:       PlannedFileActionKind::RefreshTracker
         }]
     };
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
 
     engine.copy_files_with_tracking(&files, &plan, &mut tracker, 5)?;
@@ -1205,7 +1205,7 @@ fn test_hydrate_language_skills_when_adding_native_agent() -> anyhow::Result<()>
     let cross_skill = workspace.path().join(".agents/skills/rpp-skill/SKILL.md");
     fs::create_dir_all(cross_skill.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&cross_skill, "# Skill")?;
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&cross_skill, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
     tracker.save()?;
 

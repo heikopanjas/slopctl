@@ -58,7 +58,7 @@ impl TemplateManager
 
         // Resolve language scope: explicit override must exist; an auto-detected stale
         // language is quietly dropped so resolution still covers agent/top-level targets.
-        let mut tracker = FileTracker::open(workspace, &self.ui)?;
+        let mut tracker = FileTracker::open(workspace, &self.ui, self.now)?;
         let effective_lang = match lang
         {
             | Some(l) =>
@@ -255,7 +255,7 @@ impl TemplateManager
 
         let catalogs = load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), workspace)?;
         let config = &catalogs.templates;
-        let mut tracker = FileTracker::open(workspace, &self.ui)?;
+        let mut tracker = FileTracker::open(workspace, &self.ui, self.now)?;
 
         // An explicitly requested agent must already be tracker-installed: --agent narrows
         // scope, it never authorizes creating that agent's files (see the candidate-loop

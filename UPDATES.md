@@ -4,6 +4,29 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-26 (v23.4.11, environment and clock injection)
+
+- refactor phase 2: `TemplateManager::new` is the only code that reads
+  environment variables and the clock; it stores `env` and `now` on the
+  manager, and the XDG directories, LLM API keys, tracker install dates
+  and catalog manifest dates all come from there
+- `LlmClient::new` and `Provider::detect_from_env` take the environment
+  lookup; `fetch_catalog` takes the manager instead of four separate
+  arguments
+- the GitHub raw-download throttle moves from a process-wide static into
+  the `GitHub` value, shared by its clones, with a fixed clock in tests
+  and the wait computed by the pure `throttle_delay`
+- tests no longer set or remove environment variables: all 54 unsafe
+  env writes and the global `ENV_LOCK` are gone, and tests pass
+  non-capturing closures as the environment instead
+- rationale: env writes forced one global lock across unrelated tests
+  and made them order-sensitive; with injected values the tests run in
+  parallel and assert exact timestamps and throttle waits
+- phase 1 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+  now that `feature/output-sink` is merged
+- no user-visible change; the behavior guard outputs are byte-identical
+- version bump: 23.4.10 to 23.4.11 (PATCH - internal refactor)
+
 ### 2026-11-25 (v23.4.10, output sink)
 
 - refactor phase 1: every user-facing line goes through the new `ui::Ui`

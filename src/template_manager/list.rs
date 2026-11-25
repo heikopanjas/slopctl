@@ -152,7 +152,7 @@ impl TemplateManager
             self.ui.item(Mark::Skip, &format!("AGENTS.md: {}", "not found".yellow()));
         }
 
-        let file_tracker = FileTracker::open(current_dir, &self.ui)?;
+        let file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
 
         // Detect installed agents via AgentDefaults markers. Some agents install
         // only marker directories and skills, so BoM file checks are insufficient.
@@ -357,7 +357,7 @@ impl TemplateManager
 
         // Show installed skills not in the current template config.
         {
-            let file_tracker = FileTracker::open(&self.workspace, &self.ui)?;
+            let file_tracker = FileTracker::open(&self.workspace, &self.ui, self.now)?;
             let skill_entries = file_tracker.get_entries_by_category("skill");
 
             let external_names: BTreeSet<String> = skill_entries

@@ -20,7 +20,7 @@ Each phase is one `feature/<name>` branch off `develop`, merged with `--no-ff` o
 
 | Done | # | Branch | Theme | Est. net lines |
 | --- | --- | --- | --- | --- |
-| [ ] | 1 | `feature/output-sink` | `Ui` sink + helpers, warnings as data | −150 |
+| [x] | 1 | `feature/output-sink` | `Ui` sink + helpers, warnings as data | −150 |
 | [ ] | 2 | `feature/env-and-clock-injection` | env/clock/throttle injection | −60 test lines, +small |
 | [ ] | 3 | `feature/dry-core` | Config tables, Provenance, Owner enum, placeholder, utils helpers | −400 |
 | [ ] | 4 | `feature/dry-commands` | catalog walks, scope/session helpers, skip reports, remove/verify/doctor dedup | −300 |

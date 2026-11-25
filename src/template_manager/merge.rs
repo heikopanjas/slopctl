@@ -139,7 +139,7 @@ impl TemplateManager
                 content_map.entry(target).or_insert(resolved);
             }
         }
-        let mut file_tracker = FileTracker::open(workspace, &self.ui)?;
+        let mut file_tracker = FileTracker::open(workspace, &self.ui, self.now)?;
         let classified = settle_current_merges(classify_files(&content_map, workspace)?, &file_tracker);
         let skills = collect_skills(&content_map);
 
@@ -389,7 +389,7 @@ impl TemplateManager
     {
         let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
         let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
-        LlmClient::new(Provider::from_name(&provider_name)?, model_name.as_deref(), &catalog)
+        LlmClient::new(Provider::from_name(&provider_name)?, model_name.as_deref(), &catalog, self.env)
     }
 
     /// Resolves the LLM provider and model from config or env
@@ -403,7 +403,7 @@ impl TemplateManager
         let provider = config
             .as_ref()
             .and_then(|c| c.get("merge.provider"))
-            .or_else(|| Provider::detect_from_env(catalog).map(|detected| detected.name().to_string()))
+            .or_else(|| Provider::detect_from_env(catalog, self.env).map(|detected| detected.name().to_string()))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "No LLM provider configured or auto-detected.\nSet an API key env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, MISTRAL_API_KEY),\nor configure: \

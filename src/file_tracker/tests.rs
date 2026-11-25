@@ -22,7 +22,7 @@ fn test_record_installation_with_template_reports_merged() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let merged_file = workspace.join("merged.md");
     fs::write(&merged_file, b"template plus user lines")?;
@@ -50,7 +50,7 @@ fn test_load_drops_registration_leftovers() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     // Older versions registered files from disk with version 0, no owners and no origin.
     tracker.record_installation(&workspace.join("registered.md"), "sha1".into(), 0, LANG_NONE.into(), AGENT_ALL.into(), "command".into());
@@ -58,7 +58,7 @@ fn test_load_drops_registration_leftovers() -> anyhow::Result<()>
     tracker.record_installation(&workspace.join("lang.toml"), "sha3".into(), 0, "Rust++".into(), AGENT_ALL.into(), "language".into());
     tracker.save()?;
 
-    let reloaded = FileTracker::new(workspace)?;
+    let reloaded = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     assert!(reloaded.get_metadata(&workspace.join("registered.md")).is_none() == true, "a registration leftover must be dropped");
     assert!(reloaded.get_metadata(&workspace.join("UPDATES.md")).is_some() == true, "an installed file without owners must be kept");
     assert!(reloaded.get_metadata(&workspace.join("lang.toml")).is_some() == true, "an owned entry must be kept");
@@ -71,7 +71,7 @@ fn test_plain_copy_omits_template_sha_in_tracker_file() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     tracker.record_installation_with_template(&workspace.join("plain.md"), "sha1".into(), "sha1".into(), 5, &[], &[], "language".into());
     tracker.record_installation_with_template(&workspace.join("merged.md"), "sha2".into(), "sha3".into(), 5, &[], &[], "language".into());
@@ -80,7 +80,7 @@ fn test_plain_copy_omits_template_sha_in_tracker_file() -> anyhow::Result<()>
     let saved = fs::read_to_string(workspace.join(SLOPCTL_DIR).join(TRACKER_FILE))?;
     assert_eq!(saved.matches("template_sha").count(), 1, "only the merged entry stores a template SHA:\n{}", saved);
 
-    let reloaded = FileTracker::new(workspace)?;
+    let reloaded = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     assert_eq!(reloaded.get_metadata(&workspace.join("merged.md")).map(|metadata| metadata.template_sha().to_string()), Some("sha3".to_string()));
 
     Ok(())
@@ -92,7 +92,7 @@ fn test_file_tracking() -> anyhow::Result<()>
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let test_file = workspace.join("test.txt");
     fs::write(&test_file, b"Original content")?;
@@ -121,7 +121,7 @@ fn test_get_installed_language() -> anyhow::Result<()>
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let project_file = workspace.join("AGENTS.md");
     fs::write(&project_file, b"test")?;
 
@@ -140,7 +140,7 @@ fn test_record_installation_merges_unique_owners_and_ref_count() -> anyhow::Resu
     let shared_file = workspace.join(".gitignore");
     fs::write(&shared_file, b"target/\n")?;
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_file, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
     tracker.record_installation(&shared_file, "sha1".into(), 5, "CppScript".into(), AGENT_ALL.into(), "language".into());
     tracker.record_installation(&shared_file, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
@@ -161,7 +161,7 @@ fn test_release_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Re
     fs::create_dir_all(shared_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     fs::write(&shared_file, b"# skill\n")?;
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_file, "sha1".into(), 5, "Rust++".into(), "fake".into(), "skill".into());
 
     assert!(tracker.release_agent(&shared_file, "fake") == true);
@@ -192,7 +192,7 @@ fn test_scalar_tracker_yaml_loads_empty() -> anyhow::Result<()>
         "AGENTS.md:\n  original_sha: sha1\n  template_version: 5\n  installed_date: 2026-01-01T00:00:00+00:00\n  lang: Rust++\n  agent: all\n  category: main\n"
     )?;
 
-    let tracker = FileTracker::new(workspace)?;
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     assert!(tracker.get_entries().is_empty() == true);
     Ok(())
@@ -209,7 +209,7 @@ fn test_unparseable_tracker_backed_up_on_save() -> anyhow::Result<()>
     fs::write(slopctl_dir.join(TRACKER_FILE), corrupt)?;
 
     let (ui, captured) = crate::test_support::capturing_ui();
-    let tracker = FileTracker::open(workspace, &ui)?;
+    let tracker = FileTracker::open(workspace, &ui, crate::test_support::fixed_now)?;
     assert_eq!(fs::read_to_string(slopctl_dir.join(TRACKER_FILE))?, corrupt, "loading must not touch the file");
     assert_eq!(tracker.warnings.len(), 1);
     assert!(tracker.warnings[0].starts_with("Ignoring unreadable tracker ") == true && tracker.warnings[0].ends_with("tracker.yml.bak on the next write") == true);
@@ -219,7 +219,7 @@ fn test_unparseable_tracker_backed_up_on_save() -> anyhow::Result<()>
     tracker.save()?;
 
     assert_eq!(fs::read_to_string(slopctl_dir.join("tracker.yml.bak"))?, corrupt);
-    assert!(FileTracker::new(workspace)?.get_entries().is_empty() == true);
+    assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_entries().is_empty() == true);
     assert_ne!(fs::read_to_string(slopctl_dir.join(TRACKER_FILE))?, corrupt);
     assert!(captured.out.raw().is_empty() == true, "saving no longer announces the backup; the load warning named it");
     Ok(())
@@ -232,7 +232,7 @@ fn test_save_and_load() -> anyhow::Result<()>
     let workspace = temp_dir.path();
 
     {
-        let mut tracker = FileTracker::new(workspace)?;
+        let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
         let test_file = workspace.join("test.txt");
         fs::write(&test_file, b"Test")?;
         let sha = FileTracker::calculate_sha256(&test_file)?;
@@ -241,12 +241,13 @@ fn test_save_and_load() -> anyhow::Result<()>
     }
 
     {
-        let tracker = FileTracker::new(workspace)?;
+        let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
         assert_eq!(tracker.metadata.len(), 1);
         let metadata = tracker.get_metadata(&workspace.join("test.txt")).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
         assert!(metadata.lang.is_empty() == true);
         assert!(metadata.agent.is_empty() == true);
         assert_eq!(metadata.ref_count, 0);
+        assert_eq!(metadata.installed_date, crate::test_support::FIXED_NOW, "the install date comes from the injected clock");
     }
 
     Ok(())
@@ -259,7 +260,7 @@ fn test_get_entries_returns_all_categories() -> anyhow::Result<()>
     let workspace = temp_dir.path();
     fs::create_dir_all(workspace.join(".bogus/skills/my-skill"))?;
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let agent_file = workspace.join(".bogus/instructions.md");
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
@@ -287,7 +288,7 @@ fn test_get_entries_by_category_filters_correctly() -> anyhow::Result<()>
     let workspace = temp_dir.path();
     fs::create_dir_all(workspace.join(".bogus/skills/foo"))?;
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let agent_file = workspace.join(".bogus/instructions.md");
     fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
@@ -321,7 +322,7 @@ fn test_clear_agent_owner_releases_across_categories() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let agent_file = workspace.join("a.md");
     fs::write(&agent_file, b"a")?;
@@ -347,7 +348,7 @@ fn test_clear_lang_owner_releases_across_categories() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let lang_file = workspace.join("l.md");
     fs::write(&lang_file, b"l")?;
@@ -369,7 +370,7 @@ fn test_get_installed_agents_returns_unique_sorted_owners() -> anyhow::Result<()
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let file_a = workspace.join("a.md");
     fs::write(&file_a, b"a")?;
@@ -399,7 +400,7 @@ fn test_relative_paths_stored() -> anyhow::Result<()>
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let file = workspace.join("AGENTS.md");
     fs::write(&file, b"test")?;
@@ -419,7 +420,7 @@ fn test_nested_relative_paths() -> anyhow::Result<()>
     let workspace = temp_dir.path();
     fs::create_dir_all(workspace.join(".bogus/skills/my-skill"))?;
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
 
     let file = workspace.join(".bogus/skills/my-skill/SKILL.md");
     fs::write(&file, b"skill")?;
@@ -453,7 +454,7 @@ fn test_migrate_from_global_without_apply_writes_nothing() -> anyhow::Result<()>
     let global_json = serde_json::to_string_pretty(&global_data)?;
     fs::write(&global_tracker, &global_json)?;
 
-    let mut tracker = FileTracker::new(&workspace)?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     assert_eq!(tracker.migrate_from_global(&global_tracker, false)?, 1, "pending entries are still counted");
     assert!(workspace.join(SLOPCTL_DIR).exists() == false, "no tracker may be written without apply");
     assert_eq!(fs::read_to_string(&global_tracker)?, global_json, "the global file must stay untouched without apply");
@@ -501,7 +502,7 @@ fn test_migrate_from_global() -> anyhow::Result<()>
     });
     fs::write(&global_tracker, serde_json::to_string_pretty(&global_data)?)?;
 
-    let mut tracker_a = FileTracker::new(&workspace_a)?;
+    let mut tracker_a = FileTracker::new(&workspace_a, crate::test_support::fixed_now)?;
     let migrated = tracker_a.migrate_from_global(&global_tracker, true)?;
     assert_eq!(migrated, 1);
 
@@ -544,7 +545,7 @@ fn test_migrate_from_global_removes_empty_file() -> anyhow::Result<()>
     });
     fs::write(&global_tracker, serde_json::to_string_pretty(&global_data)?)?;
 
-    let mut tracker = FileTracker::new(&workspace)?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     let migrated = tracker.migrate_from_global(&global_tracker, true)?;
     assert_eq!(migrated, 1);
 
@@ -559,7 +560,7 @@ fn test_migrate_from_global_nonexistent() -> anyhow::Result<()>
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
 
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let count = tracker.migrate_from_global(&PathBuf::from("/nonexistent/tracker.json"), true)?;
     assert_eq!(count, 0);
 
@@ -570,7 +571,7 @@ fn test_migrate_from_global_nonexistent() -> anyhow::Result<()>
 fn test_owner_lists_drop_empty_and_sentinel_owners() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
-    let mut tracker = FileTracker::new(temp_dir.path())?;
+    let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
     let file = temp_dir.path().join("a.md");
     tracker.record_installation_with_owners(&file, "sha".into(), 5, &["".into(), "none".into(), "Rust++".into()], &["".into(), "all".into()], "language".into());
 
@@ -586,7 +587,7 @@ fn test_relative_keys_fall_back_when_the_workspace_does_not_exist() -> anyhow::R
 {
     let temp_dir = TempDir::new()?;
     let missing_workspace = temp_dir.path().join("gone");
-    let tracker = FileTracker::new(&missing_workspace)?;
+    let tracker = FileTracker::new(&missing_workspace, crate::test_support::fixed_now)?;
     let outside = temp_dir.path().join("elsewhere/file.md");
     assert!(tracker.is_outside_workspace(&outside) == true, "neither path can be canonicalized, so the absolute path is kept");
     Ok(())
@@ -605,7 +606,7 @@ fn test_calculate_sha256_reports_missing_and_unreadable_files() -> anyhow::Resul
 fn test_check_modification_reports_an_unreadable_tracked_path() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
-    let mut tracker = FileTracker::new(temp_dir.path())?;
+    let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
     let path = temp_dir.path().join("now-a-directory");
     tracker.record_installation_with_owners(&path, "sha".into(), 5, &[], &[], "agent".into());
     fs::create_dir_all(&path)?;
@@ -620,7 +621,7 @@ fn test_save_reports_unwritable_tracker_locations() -> anyhow::Result<()>
     let blocked_dir = temp_dir.path().join("blocked");
     fs::create_dir_all(&blocked_dir)?;
     fs::write(blocked_dir.join(SLOPCTL_DIR), "a file where the .slopctl directory belongs")?;
-    assert!(FileTracker::new(&blocked_dir)?.save().is_err() == true, "the .slopctl directory cannot be created");
+    assert!(FileTracker::new(&blocked_dir, crate::test_support::fixed_now)?.save().is_err() == true, "the .slopctl directory cannot be created");
 
     let blocked_file = temp_dir.path().join("blocked-file");
     fs::create_dir_all(blocked_file.join(SLOPCTL_DIR).join(TRACKER_FILE).join("child"))?;
@@ -629,7 +630,8 @@ fn test_save_reports_unwritable_tracker_locations() -> anyhow::Result<()>
         metadata_path: blocked_file.join(SLOPCTL_DIR).join(TRACKER_FILE),
         metadata:      HashMap::new(),
         unparseable:   Cell::new(false),
-        warnings:      Vec::new()
+        warnings:      Vec::new(),
+        now:           crate::test_support::fixed_now
     };
     assert!(tracker.save().is_err() == true, "tracker.yml is a directory");
     Ok(())
@@ -644,13 +646,13 @@ fn test_save_backs_up_an_unreadable_tracker_only_if_it_still_exists() -> anyhow:
     fs::create_dir_all(tracker_path.parent().expect("parent"))?;
 
     fs::write(&tracker_path, "not: [valid")?;
-    let tracker = FileTracker::new(workspace)?;
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     fs::remove_file(&tracker_path)?;
     tracker.save()?;
     assert!(tracker_path.with_extension(format!("yml.{}", TRACKER_BACKUP_EXTENSION)).exists() == false, "nothing to back up once the file is gone");
 
     fs::write(&tracker_path, "not: [valid")?;
-    let tracker = FileTracker::new(workspace)?;
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     fs::create_dir_all(tracker_path.with_extension(format!("yml.{}", TRACKER_BACKUP_EXTENSION)).join("occupied"))?;
     assert!(tracker.save().is_err() == true, "the backup cannot replace a non-empty directory");
     Ok(())
@@ -681,17 +683,24 @@ fn test_migrate_from_global_handles_unusable_legacy_input() -> anyhow::Result<()
     let global = temp_dir.path().join(LEGACY_TRACKER_FILE);
 
     fs::create_dir_all(&global)?;
-    assert!(FileTracker::new(&workspace)?.migrate_from_global(&global, true).is_err() == true, "an unreadable legacy file is an error");
+    assert!(
+        FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true).is_err() == true,
+        "an unreadable legacy file is an error"
+    );
     fs::remove_dir_all(&global)?;
 
     fs::write(&global, "{ not json")?;
-    assert_eq!(FileTracker::new(&workspace)?.migrate_from_global(&global, true)?, 0, "invalid JSON is treated as empty");
+    assert_eq!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true)?, 0, "invalid JSON is treated as empty");
 
     fs::write(&global, legacy_json(&[(&temp_dir.path().join("outside.md"), &workspace_canon)]))?;
-    assert_eq!(FileTracker::new(&workspace)?.migrate_from_global(&global, true)?, 0, "entries outside the workspace are skipped");
+    assert_eq!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true)?, 0, "entries outside the workspace are skipped");
 
     let missing_workspace = temp_dir.path().join("gone");
-    assert_eq!(FileTracker::new(&missing_workspace)?.migrate_from_global(&global, true)?, 0, "a workspace that does not exist matches nothing");
+    assert_eq!(
+        FileTracker::new(&missing_workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true)?,
+        0,
+        "a workspace that does not exist matches nothing"
+    );
     Ok(())
 }
 
@@ -708,14 +717,14 @@ fn test_migrate_from_global_reports_write_failures() -> anyhow::Result<()>
 
     fs::write(workspace.join(SLOPCTL_DIR), "blocks the tracker directory")?;
     fs::write(&global, legacy_json(&as_refs))?;
-    assert!(FileTracker::new(&workspace)?.migrate_from_global(&global, true).is_err() == true, "the migrated tracker cannot be saved");
+    assert!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true).is_err() == true, "the migrated tracker cannot be saved");
     fs::remove_file(workspace.join(SLOPCTL_DIR))?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&global, fs::Permissions::from_mode(0o444))?;
-        let result = FileTracker::new(&workspace)?.migrate_from_global(&global, true);
+        let result = FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true);
         fs::set_permissions(&global, fs::Permissions::from_mode(0o644))?;
         assert!(result.is_err() == true, "the pruned legacy file cannot be written");
     }
@@ -734,7 +743,7 @@ fn test_load_normalizes_empty_owners_from_the_tracker_file() -> anyhow::Result<(
          language\n"
     )?;
 
-    let tracker = FileTracker::new(workspace)?;
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&workspace.join("a.md")).expect("entry is loaded");
     assert_eq!(metadata.lang, vec!["Rust++".to_string()], "empty owners and legacy sentinels written by hand are dropped");
     assert!(metadata.agent.is_empty() == true);
@@ -746,7 +755,7 @@ fn test_load_normalizes_empty_owners_from_the_tracker_file() -> anyhow::Result<(
 fn test_set_origin_ignores_untracked_paths() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
-    let mut tracker = FileTracker::new(temp_dir.path())?;
+    let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
     tracker.set_origin(&temp_dir.path().join("untracked.md"), Some("fake-layer"));
     assert!(tracker.get_metadata(&temp_dir.path().join("untracked.md")).is_none() == true, "set_origin never creates entries");
     Ok(())

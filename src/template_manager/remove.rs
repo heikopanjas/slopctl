@@ -196,7 +196,7 @@ impl TemplateManager
         {
             self.ui.warnings(&[mismatch.to_string()]);
         }
-        let mut file_tracker = FileTracker::open(current_dir, &self.ui)?;
+        let mut file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         let remove_all = agent.is_none() && lang.is_none();
 
         let mut removal = Removal::default();
@@ -503,7 +503,7 @@ impl TemplateManager
     pub fn remove_source(&self, source: &str, force: bool, dry_run: bool, prompt: &mut dyn Prompt) -> Result<()>
     {
         let current_dir = &self.workspace;
-        let mut file_tracker = FileTracker::open(current_dir, &self.ui)?;
+        let mut file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         let tracked: Vec<PathBuf> = file_tracker
             .get_entries()
             .into_iter()
@@ -583,7 +583,7 @@ impl TemplateManager
         let catalogs = load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), current_dir)?;
         self.ui.warnings(&catalogs.warnings);
 
-        let mut file_tracker = FileTracker::open(current_dir, &self.ui)?;
+        let mut file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } =
             self.collect_purge_targets(&catalogs, &file_tracker, force)?;
 

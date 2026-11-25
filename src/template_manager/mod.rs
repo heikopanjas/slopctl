@@ -28,7 +28,7 @@ use crate::{
     download_manager::DownloadManager,
     file_tracker::{self, FileTracker, SLOPCTL_DIR},
     git,
-    github::{self, GitHub, RepoTarballCache, RepoTarballKey},
+    github::{self, RepoTarballCache, RepoTarballKey},
     model_defaults::MODEL_DEFAULTS_FILE,
     template_layer::{self, SourceManifest},
     ui::Ui,
@@ -53,15 +53,19 @@ pub struct TemplateManager
     /// The user's home directory, the target of `$userprofile` placeholders
     pub(crate) home:       PathBuf,
     /// Destination for every user-facing line
-    pub(crate) ui:         Ui
+    pub(crate) ui:         Ui,
+    /// Environment variable lookup; tests pass a fixed map instead of the process environment
+    pub(crate) env:        fn(&str) -> Option<String>,
+    /// Current time as RFC 3339, recorded in the tracker and in catalog manifests
+    pub(crate) now:        fn() -> String
 }
 
 impl TemplateManager
 {
     /// Creates a TemplateManager from the process environment
     ///
-    /// This is the one place that reads the working directory and the home directory;
-    /// everything else receives them through the manager. A missing home directory
+    /// This is the one place that reads the working directory, the home directory, the
+    /// environment and the clock; everything else receives them through the manager. A missing home directory
     /// resolves to an empty path, as `dirs` gives no further fallback.
     ///
     /// # Arguments
@@ -75,13 +79,16 @@ impl TemplateManager
     {
         let home = dirs::home_dir().unwrap_or_default();
         let workspace = std::env::current_dir()?;
+        let env: fn(&str) -> Option<String> = |key| std::env::var(key).ok();
         Ok(Self {
-            config_dir: crate::utils::global_cache_dir(&home),
-            global_dir: Some(crate::config::Config::get_global_dir(&home)),
+            config_dir: crate::utils::global_cache_dir(&home, env("XDG_CACHE_HOME")),
+            global_dir: Some(crate::config::Config::get_global_dir(&home, env("XDG_CONFIG_HOME"))),
             github: crate::github::GitHub::default(),
             workspace,
             home,
-            ui
+            ui,
+            env,
+            now: || chrono::Utc::now().to_rfc3339()
         })
     }
 
@@ -118,7 +125,7 @@ impl TemplateManager
     /// Returns an error if the fetch fails or the source holds no valid `templates.yml`
     pub fn download_or_copy_templates_from(&self, source: &CatalogSource) -> Result<()>
     {
-        fetch_catalog(&self.ui, source, &self.config_dir, &self.github)
+        fetch_catalog(self, source, &self.config_dir)
     }
 
     /// Fetches the template layers configured for a workspace
@@ -164,7 +171,7 @@ impl TemplateManager
     pub fn fetch_layer(&self, spec: &LayerSpec) -> Result<()>
     {
         self.ui.info(&format!("Fetching template layer '{}'...", spec.id.green()));
-        fetch_catalog(&self.ui, &CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id), &self.github)
+        fetch_catalog(self, &CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id))
     }
 
     /// Returns the path to the workspace-local `.slopctl/` directory
@@ -198,7 +205,7 @@ impl TemplateManager
         }
 
         // Loading a tracker that does not exist yet cannot fail; it shares the migration's error path.
-        let migrated = FileTracker::new(workspace).and_then(|mut tracker| tracker.migrate_from_global(&global_path, apply))?;
+        let migrated = FileTracker::new(workspace, self.now).and_then(|mut tracker| tracker.migrate_from_global(&global_path, apply))?;
         if migrated > 0 && apply == true
         {
             self.ui.info(&format!("Migrated {} tracked file(s) from global tracker", migrated));
@@ -274,17 +281,18 @@ impl<'a> CatalogSource<'a>
 /// so a failed fetch leaves the old cache intact and files dropped upstream do not linger.
 /// Agent and model defaults and the legacy tracker have their own update paths and are carried
 /// over when the new catalog does not ship them. Every fetch writes a [`SourceManifest`].
+/// `manager` supplies the output sink, GitHub access and clock.
 ///
 /// # Errors
 ///
 /// Returns an error if the source is invalid, the fetch fails, the catalog declares the wrong id,
 /// or the cache cannot be replaced
-pub(crate) fn fetch_catalog(ui: &Ui, source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<()>
+pub(crate) fn fetch_catalog(manager: &TemplateManager, source: &CatalogSource, dest: &Path) -> Result<()>
 {
     // Staging and the retired copy live next to the cache, so the swap is a rename on one file system.
     let parent = dest.with_file_name("");
     let staging = fs::create_dir_all(&parent).and_then(|()| tempfile::Builder::new().prefix(".slopctl-staging-").tempdir_in(&parent))?;
-    let config = fetch_catalog_into(ui, source, staging.path(), github)?;
+    let config = fetch_catalog_into(manager, source, staging.path())?;
 
     if let Some(expected) = source.expected_id
     {
@@ -333,8 +341,9 @@ fn swap_dirs(staging: &Path, dest: &Path, retired: &Path, rename: fn(&Path, &Pat
 ///
 /// Git URLs are cloned with the user's `git`, other `http(s)` URLs are GitHub tree URLs downloaded
 /// over HTTP, and anything else is a local directory. URL-based skills are cached in every case.
-fn fetch_catalog_into(ui: &Ui, source: &CatalogSource, dest: &Path, github: &GitHub) -> Result<crate::bom::TemplateConfig>
+fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &Path) -> Result<crate::bom::TemplateConfig>
 {
+    let (ui, github) = (&manager.ui, &manager.github);
     let mut tarballs = RepoTarballCache::new();
     // The clone lives until the catalog is copied out of it.
     let checkout: tempfile::TempDir;
@@ -374,7 +383,7 @@ fn fetch_catalog_into(ui: &Ui, source: &CatalogSource, dest: &Path, github: &Git
         git_ref: source.git_ref.map(str::to_string),
         path: source.path.map(str::to_string),
         commit,
-        fetched: chrono::Utc::now().to_rfc3339(),
+        fetched: (manager.now)(),
         url_skills
     }
     .write(dest)?;

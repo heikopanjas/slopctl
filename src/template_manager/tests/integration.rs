@@ -281,7 +281,7 @@ fn test_init_bogus_with_rpp() -> anyhow::Result<()>
 
     // Tracker assertions use the fixture workspace, the same path the commands ran in
     let cwd = workspace.path().to_path_buf();
-    let tracker = FileTracker::new(&cwd)?;
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()));
 
     Ok(())
@@ -305,7 +305,7 @@ fn test_init_fake_with_rpp() -> anyhow::Result<()>
     assert!(cross_client_skills.exists() == true, "cross-client skill dir must exist");
     assert!(has_skill_md_under(&cross_client_skills) == true, "skills must be installed in .agents/skills/");
 
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()));
 
     Ok(())
@@ -330,7 +330,7 @@ fn test_init_foobar_with_cppscript() -> anyhow::Result<()>
     // CppScript includes cmake shared group — cmake-build-commands skill must be present
     assert!(cross_client_skills.join("cmake-build-commands/SKILL.md").exists() == true, "cmake skill inherited via shared include must exist");
 
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.get_installed_language(), Some("CppScript".to_string()));
 
     Ok(())
@@ -360,7 +360,7 @@ fn test_init_then_remove_agent_preserves_lang() -> anyhow::Result<()>
     assert!(workspace.path().join(".rpp.toml").exists() == true, "language config must survive agent removal");
     assert!(workspace.path().join("AGENTS.md").exists() == true, "AGENTS.md must survive agent removal");
 
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()), "tracker must still report language");
 
     Ok(())
@@ -386,7 +386,7 @@ fn test_init_then_remove_lang_preserves_agent() -> anyhow::Result<()>
     assert!(workspace.path().join(".bogus/instructions.md").exists() == true, "agent file must survive lang removal");
     assert!(workspace.path().join("AGENTS.md").exists() == true, "AGENTS.md must survive lang removal");
 
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_installed_language().is_none() == true, "tracker must report no language after removal");
 
     Ok(())
@@ -408,7 +408,7 @@ fn test_init_then_remove_agent_then_remove_lang_leaves_clean() -> anyhow::Result
     assert!(workspace.path().join(".rpp.toml").exists() == false, "language file must be gone");
     assert!(workspace.path().join(".fake").exists() == false, "agent marker dir must be gone");
 
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_installed_language().is_none() == true);
 
     let agent_entries = tracker.get_entries_by_category("agent");
@@ -457,7 +457,7 @@ fn test_init_agent_then_different_agent_coexist() -> anyhow::Result<()>
     assert!(workspace.path().join(".fake").exists() == true, "fake marker must exist after second init");
 
     // Both agents have tracked files
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let agent_entries = tracker.get_entries_by_category("agent");
     assert!(agent_entries.len() >= 2, "both agents should have tracked entries");
 
@@ -473,13 +473,13 @@ fn test_init_lang_then_different_lang_succeeds_when_targets_do_not_conflict() ->
     let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
-    assert_eq!(FileTracker::new(workspace.path())?.get_installed_language(), Some("Rust++".to_string()));
+    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_language(), Some("Rust++".to_string()));
 
     fixture.init(Some("fake"), Some("CppScript"))?;
 
     assert!(workspace.path().join(".rpp.toml").exists() == true, "first language file must remain");
     assert!(workspace.path().join(".cppscript-format").exists() == true, "second language file must be installed");
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let installed = tracker.get_installed_languages();
     assert_eq!(installed, vec!["CppScript".to_string(), "Rust++".to_string()]);
     let gitignore_meta = tracker.get_metadata(&workspace.path().join(".gitignore")).ok_or_else(|| anyhow::anyhow!("missing shared gitignore metadata"))?;
@@ -534,7 +534,7 @@ fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
     assert!(workspace.path().join(".rpp.toml").exists() == false);
     assert!(workspace.path().join(".gitignore").exists() == false);
     assert!(workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == false);
-    assert!(FileTracker::new(workspace.path())?.get_installed_language().is_none() == true);
+    assert!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_language().is_none() == true);
 
     // Now a different language must be accepted
     fixture.init(Some("fake"), Some("CppScript"))?;
@@ -542,7 +542,7 @@ fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
     assert!(workspace.path().join(".gitignore").exists() == true, "new language's shared file must appear");
     assert!(workspace.path().join(".agents/skills/cmake-build-commands/SKILL.md").exists() == true, "included language skill must appear");
     assert!(workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == false, "removed language skill must stay absent");
-    assert_eq!(FileTracker::new(workspace.path())?.get_installed_language(), Some("CppScript".to_string()));
+    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_language(), Some("CppScript".to_string()));
 
     Ok(())
 }
@@ -573,7 +573,7 @@ fn test_remove_last_cross_client_cleans_agents_skills() -> anyhow::Result<()>
     assert!(git_skill.exists() == true, "top-level skill must survive while still language-owned");
 
     // Language skills must survive (owned by Rust++, not by the agent)
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()), "language must still be installed");
 
     Ok(())
@@ -614,12 +614,12 @@ fn test_doctor_clean_after_init() -> anyhow::Result<()>
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
-    let entries_before = FileTracker::new(workspace.path())?.get_entries().len();
+    let entries_before = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_entries().len();
 
     // Doctor on a clean workspace must succeed and not modify the tracker
     fixture.doctor(false, false)?;
 
-    let entries_after = FileTracker::new(workspace.path())?.get_entries().len();
+    let entries_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_entries().len();
     assert_eq!(entries_before, entries_after, "doctor must not modify tracker on a clean workspace");
 
     Ok(())
@@ -642,13 +642,13 @@ fn test_doctor_detects_missing_file_after_deletion() -> anyhow::Result<()>
     fixture.doctor(false, false)?;
 
     // The tracker still has the entry (fix was not requested)
-    let tracker = FileTracker::new(&cwd)?;
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&rpp_file).is_some() == true, "tracker must still have the stale entry before fix");
 
     // Doctor with fix: prunes the stale tracker entry
     fixture.doctor(true, false)?;
 
-    let tracker_after = FileTracker::new(&cwd)?;
+    let tracker_after = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker_after.get_metadata(&rpp_file).is_none() == true, "tracker must prune missing file after doctor --fix");
 
     Ok(())
@@ -692,7 +692,7 @@ fn test_doctor_fix_strips_unmerged_marker() -> anyhow::Result<()>
     fs::write(&agents_md, format!("{}\n{}", TEMPLATE_MARKER, content))?;
 
     let new_sha = FileTracker::calculate_sha256(&agents_md)?;
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agents_md, new_sha, 5, "Rust++".into(), "all".into(), "main".into());
     tracker.save()?;
 
@@ -882,7 +882,7 @@ fn test_merge_writes_diverged_file_via_llm_hook() -> anyhow::Result<()>
     let final_content = fs::read_to_string(&agents_md)?;
     assert!(final_content.contains("merged way") == true, "AGENTS.md must contain the LLM-merged content");
 
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let meta = tracker.get_metadata(&agents_md);
     assert!(meta.is_some() == true, "merged file must be tracked");
 
@@ -974,7 +974,7 @@ fn test_init_installs_updates_file() -> anyhow::Result<()>
     assert!(content.contains(CHANGELOG_MARKER) == true, "installed UPDATES.md must carry the changelog marker");
 
     let cwd = workspace.path().to_path_buf();
-    let tracker = FileTracker::new(&cwd)?;
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&cwd.join("UPDATES.md")).expect("UPDATES.md must be tracked");
     assert!(metadata.is_unreferenced() == true, "integration file must have no language or agent owners");
     assert_eq!(metadata.category, "integration", "UPDATES.md must carry its templates.yml section category");
@@ -1070,7 +1070,7 @@ fn test_update_full_keeps_merged_file_until_template_changes() -> anyhow::Result
 
     fixture.manager().update_full(None, None, true, false)?;
     assert_eq!(fs::read_to_string(&target)?, "max_width = 120\n", "update --force replaces the merged file");
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.check_modification(&target)?, crate::file_tracker::FileStatus::Unmodified, "a forced refresh is a plain copy again");
 
     Ok(())
@@ -1089,7 +1089,7 @@ fn test_update_full_keeps_previously_registered_user_file() -> anyhow::Result<()
     let target = workspace.path().join(".rpp.toml");
     let user_content = "max_width = 100\n# my own settings\n";
     fs::write(&target, user_content)?;
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.remove_entry(&target);
     tracker.record_installation(&target, FileTracker::calculate_sha256(&target)?, 0, "none".into(), "all".into(), "command".into());
     tracker.save()?;
@@ -1113,7 +1113,7 @@ fn test_init_records_untracked_file_identical_to_template() -> anyhow::Result<()
 
     // An untracked copy of the template is recorded as installed, so a second init succeeds.
     fixture.init(Some("fake"), Some("Rust++"))?;
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&target).is_some_and(|metadata| metadata.has_lang("Rust++")) == true, "identical file must be recorded with its owner");
 
     // An untracked file that differs stays the user's: init refuses instead of taking it over.
@@ -1190,7 +1190,7 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
 
     // The first command that writes files performs the migration.
     manager.update_full(None, None, false, false)?;
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&workspace.path().join(".rpp.toml")).is_some_and(|metadata| metadata.has_lang("Rust++")) == true);
     assert!(legacy.exists() == false, "a migrated legacy tracker with no other workspaces is removed");
 
@@ -1212,7 +1212,7 @@ fn test_reinit_keeps_merged_file() -> anyhow::Result<()>
     // Regression (SPEC-10): init planned a plain Copy for the Unmodified-looking merged file.
     fixture.init(Some("fake"), Some("Rust++"))?;
     assert_eq!(fs::read_to_string(&target)?, merged, "init must keep a merge of the current template");
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.check_modification(&target)?, crate::file_tracker::FileStatus::Merged, "the tracker refresh must keep the merged state");
 
     fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 120\n")?;
@@ -1377,7 +1377,7 @@ fn test_init_in_agent_named_path_records_section_categories() -> anyhow::Result<
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
     let cwd = workspace.clone();
-    let tracker = FileTracker::new(&cwd)?;
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     let category_of = |rel: &str| tracker.get_metadata(&cwd.join(rel)).unwrap_or_else(|| panic!("{} must be tracked", rel)).category.clone();
 
     assert_eq!(category_of(".bogus/instructions.md"), "agent");
@@ -1520,7 +1520,7 @@ fn test_remove_native_agent_then_reinit_succeeds() -> anyhow::Result<()>
     fixture.remove_agent("bogus")?;
 
     let cwd = workspace.path().to_path_buf();
-    let tracker = FileTracker::new(&cwd)?;
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker.get_installed_agents().iter().any(|agent| agent == "bogus") == false, "removed agent must not linger as an owner anywhere in the tracker");
 
     // Re-adding the agent must not be rejected by the no-op init guard.
@@ -1541,7 +1541,7 @@ fn test_remove_native_agent_releases_owner_on_cross_client_copies() -> anyhow::R
     fixture.remove_agent("bogus")?;
 
     let cwd = workspace.path().to_path_buf();
-    let tracker = FileTracker::new(&cwd)?;
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     let shared = cwd.join(".agents/skills/git-workflow/SKILL.md");
     assert!(shared.exists() == true, "shared cross-client skill must survive native-agent removal");
     let meta = tracker.get_metadata(&shared).expect("shared skill must stay tracked");
@@ -1782,7 +1782,7 @@ fn test_update_full_explicit_uninstalled_agent_errors_with_init_hint() -> anyhow
 fn simulate_merge_resync(workspace: &Path, target: &Path) -> anyhow::Result<()>
 {
     let sha = FileTracker::calculate_sha256(target)?;
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation_with_owners(target, sha, 5, &[], &[], "integration".to_string());
     tracker.save()?;
     Ok(())
@@ -1793,7 +1793,7 @@ fn simulate_merge_resync(workspace: &Path, target: &Path) -> anyhow::Result<()>
 fn simulate_merge(workspace: &Path, target: &Path, merged: &str, template: &Path) -> anyhow::Result<()>
 {
     fs::write(target, merged)?;
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let installed_sha = FileTracker::calculate_sha256(target)?;
     let template_sha = FileTracker::calculate_sha256(template)?;
     let category = tracker.get_metadata(target).map(|metadata| metadata.category.clone()).unwrap_or_default();
@@ -1810,7 +1810,7 @@ fn simulate_merge(workspace: &Path, target: &Path, merged: &str, template: &Path
 /// recreating it. This is the exact precondition that hid a missing `CLAUDE.md`.
 fn forget_tracker_entry(workspace: &Path, target: &Path) -> anyhow::Result<()>
 {
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.remove_entry(target);
     tracker.save()?;
     Ok(())
@@ -1877,7 +1877,7 @@ fn test_init_overlay_agent_installs_and_tracks_owner() -> anyhow::Result<()>
     assert_eq!(fs::read_to_string(workspace.path().join(".overlayfake/instructions.md"))?, "overlay v1\n");
     assert!(workspace.path().join(".overlayfake/skills/helper/SKILL.md").exists() == true, "overlay skill must land in the overlay skill dir");
 
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_installed_agents().contains(&"overlayfake".to_string()) == true, "overlay agent must own tracker entries");
     Ok(())
 }
@@ -2010,7 +2010,7 @@ fn test_init_skill_listed_in_language_and_top_level_installs_once() -> anyhow::R
     fixture.init(Some("fake"), Some("Rust++"))?;
 
     assert!(workspace.path().join(".agents/skills/git-workflow/SKILL.md").exists() == true);
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let meta = tracker
         .get_metadata(&workspace.path().to_path_buf().join(".agents/skills/git-workflow/SKILL.md"))
         .ok_or_else(|| anyhow::anyhow!("git-workflow must be tracked"))?;
@@ -2109,7 +2109,7 @@ fn test_doctor_orphans_empty_after_multi_agent_init() -> anyhow::Result<()>
     fixture.init(None, Some("CppScript"))?;
 
     let cwd = workspace.path().to_path_buf();
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd);
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
     assert!(orphans.is_empty() == true, "a freshly initialized workspace has no orphans, got: {orphans:?}");
 
     Ok(())
@@ -2126,7 +2126,7 @@ fn test_doctor_reports_skill_dropped_from_catalog() -> anyhow::Result<()>
     fs::write(&templates, fs::read_to_string(&templates)?.replace("    skills:\n      - source: 'skills/rpp-coding-conventions'\n", ""))?;
 
     let cwd = workspace.path().to_path_buf();
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd);
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
     assert_eq!(orphans, vec![(crate::template_engine::normalize_path(&cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md")), None)]);
     fixture.doctor(false, false)?;
 
@@ -2210,7 +2210,7 @@ impl LayeredFixture
 
 fn origin_of(workspace: &Path, relative: &str) -> anyhow::Result<Option<String>>
 {
-    let tracker = FileTracker::new(workspace)?;
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     Ok(tracker.get_metadata(&workspace.join(relative)).ok_or_else(|| anyhow::anyhow!("{relative} must be tracked"))?.origin.clone())
 }
 
@@ -2256,13 +2256,13 @@ fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::R
     assert_eq!(origin_of(&cwd, ".agents/skills/rpp-coding-conventions/SKILL.md")?, Some("baseline".to_string()));
     assert!(cwd.join(".agents/skills/fake-review/SKILL.md").exists() == true, "update never deletes orphans");
 
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd);
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd);
     assert_eq!(orphans, vec![(crate::template_engine::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
 
     fixture.manager().remove_source("fake-layer", true, false, &mut crate::test_support::ScriptedPrompt::default())?;
     assert!(cwd.join(".agents/skills/fake-review").exists() == false, "remove --source deletes the layer's files");
     assert!(cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == true, "baseline files stay");
-    assert!(fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd).is_empty() == true);
+    assert!(fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?, &cwd).is_empty() == true);
 
     Ok(())
 }
@@ -2568,7 +2568,7 @@ fn test_remove_source_previews_reports_and_forgets_deleted_files() -> anyhow::Re
     manager.remove_source("baseline", true, false, &mut no_answers())?;
     assert!(workspace.join(".rpp.toml").exists() == false);
     assert!(workspace.join("UPDATES.md").is_file() == true, "a file with a user log is kept");
-    assert!(FileTracker::new(&workspace)?.get_metadata(&workspace.join(".gitignore")).is_none() == true);
+    assert!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.get_metadata(&workspace.join(".gitignore")).is_none() == true);
     Ok(())
 }
 
@@ -2636,7 +2636,7 @@ fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyh
     manager.remove_purge(false, true, &mut no_answers())?;
 
     // Only a modified file is left from the baseline, and only one deleted file is still tracked.
-    let mut tracker = FileTracker::new(&workspace)?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     let others: Vec<std::path::PathBuf> = tracker
         .get_entries()
         .into_iter()
@@ -2651,7 +2651,7 @@ fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyh
     fs::write(workspace.join(".rpp.toml"), "max_width = 99\n")?;
     fs::remove_file(workspace.join(".gitignore"))?;
     manager.remove_source("baseline", false, true, &mut no_answers())?;
-    let mut tracker = FileTracker::new(&workspace)?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     tracker.remove_entry(&workspace.join(".gitignore"));
     tracker.save()?;
     manager.remove_source("baseline", false, true, &mut no_answers())?;
@@ -2665,7 +2665,7 @@ fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyh
     empty.manager().remove_purge(false, true, &mut no_answers())?;
     fs::remove_file(workspace.join("AGENTS.md"))?;
     fs::write(workspace.join("UPDATES.md"), format!("# Log\n{}\n", CHANGELOG_MARKER))?;
-    let mut tracker = FileTracker::new(&workspace)?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(&workspace.join("UPDATES.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "integration".into());
     tracker.save()?;
     empty.manager().remove_purge(false, true, &mut no_answers())?;
@@ -2862,7 +2862,7 @@ fn test_list_global_shows_agents_languages_skills_and_installed_extras() -> anyh
 
     // A tracked skill the catalog no longer lists
     let workspace = fixture.workspace().path();
-    let mut tracker = FileTracker::new(workspace)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(&workspace.join(".agents/skills/retired/SKILL.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "skill".into());
     tracker.save()?;
     manager.list_global()?;
@@ -3165,7 +3165,7 @@ fn test_init_shares_or_refuses_files_owned_by_another_language() -> anyhow::Resu
     fixture.init(Some("fake"), Some("Rust++"))?;
     let rpp = fixture.workspace().path().join(".rpp.toml");
     fs::write(&rpp, "merged = true\n")?;
-    let mut tracker = FileTracker::new(fixture.workspace().path())?;
+    let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&rpp).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
     tracker.record_installation_with_template(
         &rpp,
@@ -3299,7 +3299,7 @@ fn test_init_handles_deleted_shared_and_modified_files_on_another_install() -> a
     let fixture = IntegrationFixture::new()?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     let gitignore = fixture.workspace().path().join(".gitignore");
-    let mut tracker = FileTracker::new(fixture.workspace().path())?;
+    let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&gitignore).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
     tracker.record_installation_with_template(&gitignore, metadata.original_sha.clone(), "old-template".into(), 5, &metadata.lang, &metadata.agent, metadata.category);
     tracker.save()?;

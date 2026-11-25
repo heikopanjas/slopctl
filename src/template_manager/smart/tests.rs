@@ -67,7 +67,7 @@ fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
          default_model: test-ollama-model\n"
     )?;
 
-    let mut tracker = crate::FileTracker::new(workspace.path())?;
+    let mut tracker = crate::FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(
         &workspace.path().join("AGENTS.md"),
         "sha".into(),
@@ -114,7 +114,7 @@ fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
          default_model: test-ollama-model\n"
     )?;
 
-    let mut tracker = crate::FileTracker::new(workspace.path())?;
+    let mut tracker = crate::FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(
         &workspace.path().join("AGENTS.md"),
         "sha".into(),
@@ -183,26 +183,13 @@ fn test_smart_doctor_reports_setup_errors() -> anyhow::Result<()>
 #[test]
 fn test_smart_doctor_without_a_provider_reports_the_missing_configuration() -> anyhow::Result<()>
 {
-    let _env = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let server = mockito::Server::new();
     let (_dir, manager) = smart_setup(&server, "ollama")?;
     std::fs::remove_file(crate::config::Config::get_workspace_path(&manager.workspace))?;
 
-    let saved: Vec<(&str, Option<String>)> =
-        ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MISTRAL_API_KEY"].into_iter().map(|key| (key, std::env::var(key).ok())).collect();
-    for (key, _) in &saved
-    {
-        unsafe { std::env::remove_var(key) };
-    }
+    // The test manager's environment is empty, so no API key can be detected.
     let result = manager.smart_doctor();
-    for (key, value) in saved
-    {
-        if let Some(value) = value
-        {
-            unsafe { std::env::set_var(key, value) };
-        }
-    }
-    assert!(result.is_err() == true, "no configured provider and no API key in the environment");
+    assert!(result.is_err_and(|e| e.to_string().contains("No LLM provider") == true) == true, "no configured provider and no API key in the environment");
     Ok(())
 }
 

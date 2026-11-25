@@ -247,12 +247,13 @@ pub struct TemplateEngine
     github:     github::GitHub,
     workspace:  PathBuf,
     home:       PathBuf,
-    ui:         Ui
+    ui:         Ui,
+    now:        fn() -> String
 }
 
 impl TemplateEngine
 {
-    /// Creates an engine for a manager's template cache, GitHub access, workspace, home directory, and output sink
+    /// Creates an engine for a manager's template cache, GitHub access, workspace, home directory, output sink, and clock
     pub fn new(manager: &crate::TemplateManager) -> Self
     {
         Self {
@@ -260,7 +261,8 @@ impl TemplateEngine
             github:     manager.github.clone(),
             workspace:  manager.workspace.clone(),
             home:       manager.home.clone(),
-            ui:         manager.ui.clone()
+            ui:         manager.ui.clone(),
+            now:        manager.now
         }
     }
 
@@ -800,7 +802,7 @@ impl TemplateEngine
             let Some(agent_name) = options.agent &&
             agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == false
         {
-            let installed_languages = FileTracker::open(workspace, &self.ui).map(|tracker| tracker.get_installed_languages()).unwrap_or_default();
+            let installed_languages = FileTracker::open(workspace, &self.ui, self.now).map(|tracker| tracker.get_installed_languages()).unwrap_or_default();
             self.hydrate_language_skills_for_native_agent(
                 agent_name, &agent_skill_dir, config, agent_catalog, workspace, userprofile, &installed_languages, temp_path, &mut files_to_copy
             )?;
@@ -1065,7 +1067,7 @@ impl TemplateEngine
         let ctx = &resolved.context;
 
         let workspace = &self.workspace;
-        let mut file_tracker = FileTracker::open(workspace, &self.ui)?;
+        let mut file_tracker = FileTracker::open(workspace, &self.ui, self.now)?;
 
         // Anything but a file in the way of AGENTS.md is reported by preflight.
         let skip_agents_md = ctx.target.is_file() == true && is_file_customized(&ctx.target)? == true;

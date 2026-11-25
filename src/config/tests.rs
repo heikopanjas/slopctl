@@ -230,12 +230,9 @@ fn test_config_load_global_missing_file() -> anyhow::Result<()>
 #[test]
 fn test_config_global_path_follows_xdg() -> anyhow::Result<()>
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = PathBuf::from("/home/user");
-    unsafe { env::set_var("XDG_CONFIG_HOME", "/tmp/test-xdg") };
-    let with_xdg = Config::global_path_in(&Config::get_global_dir(&home));
-    unsafe { env::remove_var("XDG_CONFIG_HOME") };
-    let without_xdg = Config::get_global_dir(&home);
+    let with_xdg = Config::global_path_in(&Config::get_global_dir(&home, Some("/tmp/test-xdg".to_string())));
+    let without_xdg = Config::get_global_dir(&home, None);
     assert_eq!(with_xdg, PathBuf::from("/tmp/test-xdg/slopctl/config.yml"));
     assert_eq!(without_xdg, PathBuf::from("/home/user/.config/slopctl"), "without XDG_CONFIG_HOME the home directory is used");
     Ok(())
@@ -278,11 +275,8 @@ fn test_config_workspace_load_missing_returns_default() -> anyhow::Result<()>
 #[test]
 fn test_effective_config_workspace_wins() -> anyhow::Result<()>
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let global_dir = tempfile::TempDir::new()?;
     let ws_dir = tempfile::TempDir::new()?;
-    unsafe { env::set_var("XDG_CONFIG_HOME", global_dir.path()) };
-
     let mut global = Config::default();
     global.set("templates.uri", "https://global.example.com")?;
     global.set("merge.provider", "openai")?;
@@ -296,18 +290,14 @@ fn test_effective_config_workspace_wins() -> anyhow::Result<()>
     assert_eq!(effective.get("templates.uri").ok_or_else(|| anyhow::anyhow!("not set"))?, "https://workspace.example.com");
     assert_eq!(effective.get("merge.provider").ok_or_else(|| anyhow::anyhow!("not set"))?, "openai");
 
-    unsafe { env::remove_var("XDG_CONFIG_HOME") };
     Ok(())
 }
 
 #[test]
 fn test_effective_config_get_with_origin() -> anyhow::Result<()>
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let global_dir = tempfile::TempDir::new()?;
     let ws_dir = tempfile::TempDir::new()?;
-    unsafe { env::set_var("XDG_CONFIG_HOME", global_dir.path()) };
-
     let mut global = Config::default();
     global.set("merge.provider", "openai")?;
     global.set("merge.model", "gpt-4o")?;
@@ -328,18 +318,14 @@ fn test_effective_config_get_with_origin() -> anyhow::Result<()>
 
     assert!(effective.get_with_origin("templates.uri").is_none() == true);
 
-    unsafe { env::remove_var("XDG_CONFIG_HOME") };
     Ok(())
 }
 
 #[test]
 fn test_effective_config_list_with_origin_deterministic_order() -> anyhow::Result<()>
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let global_dir = tempfile::TempDir::new()?;
     let ws_dir = tempfile::TempDir::new()?;
-    unsafe { env::set_var("XDG_CONFIG_HOME", global_dir.path()) };
-
     let mut global = Config::default();
     global.set("merge.provider", "openai")?;
     global.set("templates.uri", "https://global.example.com")?;
@@ -364,7 +350,6 @@ fn test_effective_config_list_with_origin_deterministic_order() -> anyhow::Resul
     assert_eq!(val, "openai");
     assert_eq!(*scope, ConfigScope::Global);
 
-    unsafe { env::remove_var("XDG_CONFIG_HOME") };
     Ok(())
 }
 
@@ -426,8 +411,7 @@ fn test_config_unset_merge_model() -> anyhow::Result<()>
 #[test]
 fn test_get_global_dir_is_parent_of_global_path() -> Result<()>
 {
-    let _lock = crate::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let global_dir = Config::get_global_dir(&PathBuf::from("/home/user"));
+    let global_dir = Config::get_global_dir(&PathBuf::from("/home/user"), None);
     assert_eq!(Config::global_path_in(&global_dir).parent(), Some(global_dir.as_path()));
     Ok(())
 }
