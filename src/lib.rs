@@ -35,6 +35,7 @@ pub mod app;
 mod bom;
 pub mod cli;
 mod config;
+mod decision;
 mod download_manager;
 mod file_tracker;
 mod git;

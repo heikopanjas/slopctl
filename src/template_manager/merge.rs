@@ -116,21 +116,16 @@ impl TemplateManager
     {
         let engine = TemplateEngine::new(self);
 
-        let update_options = UpdateOptions {
-            lang:             options.lang,
-            agent:            options.agent,
-            mission:          options.mission,
-            force:            false,
-            dry_run:          false,
-            partial:          None,
-            local_cache_only: false
-        };
-
         let workspace = &self.workspace;
 
         // Without --agent, union the resolved content across all detected agents so
         // every agent's instruction and prompt files participate in the merge.
         let catalogs = self.catalogs()?;
+        // A tracker error is reported after resolution errors, as resolution runs without it.
+        let tracker = self.open_tracker(dry_run == false);
+        let installed_languages = tracker.as_ref().map(FileTracker::get_installed_languages).unwrap_or_default();
+        let update_options =
+            UpdateOptions { lang: options.lang, agent: options.agent, mission: options.mission, installed_languages: &installed_languages, ..Default::default() };
         let mut content_map = HashMap::new();
         for agent_opt in super::partial_update::effective_agent_scope(options.agent, &catalogs, workspace)?
         {
@@ -140,7 +135,7 @@ impl TemplateManager
                 content_map.entry(target).or_insert(resolved);
             }
         }
-        let mut file_tracker = self.open_tracker(dry_run == false)?;
+        let mut file_tracker = tracker?;
         let classified = settle_current_merges(classify_files(&content_map, workspace)?, &file_tracker);
         let skills = collect_skills(&content_map);
 
@@ -219,35 +214,16 @@ impl TemplateManager
                     }
 
                     let llm = client.as_ref().expect("LlmClient required for diverged files");
-                    let output_path = if preview == true
+                    let (output_path, partial) = match plan_diverged(target, preview, &|path| path.exists())
                     {
-                        with_suffix(target, ".merged")
-                    }
-                    else
-                    {
-                        target.clone()
+                        | DivergedPlan::Merge { output, partial } => (output, partial),
+                        | DivergedPlan::Skip { path, reason } =>
+                        {
+                            let rel = display_path(&path, workspace);
+                            self.ui.item(Mark::Warn, &format!("{} {} {}", "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel).dimmed()));
+                            continue;
+                        }
                     };
-                    let partial = with_suffix(target, ".partial");
-
-                    // Leftovers of an earlier run are never overwritten.
-                    let leftover = if preview == true && output_path.exists() == true
-                    {
-                        Some((&output_path, ".merged already exists"))
-                    }
-                    else if partial.exists() == true
-                    {
-                        Some((&partial, ".partial exists from previous run"))
-                    }
-                    else
-                    {
-                        None
-                    };
-                    if let Some((path, reason)) = leftover
-                    {
-                        let rel = display_path(path, workspace);
-                        self.ui.item(Mark::Warn, &format!("{} {} {}", "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel).dimmed()));
-                        continue;
-                    }
 
                     let skill_context: &[(String, String)] = if *is_main == true
                     {
@@ -572,6 +548,48 @@ fn collect_skills(content_map: &HashMap<PathBuf, ResolvedContent>) -> Vec<(Strin
         .collect();
     skills.sort_by(|a, b| a.0.cmp(&b.0));
     skills
+}
+
+/// Where the merge of one diverged file goes, or why it is skipped
+#[derive(Debug, PartialEq, Eq)]
+enum DivergedPlan
+{
+    /// Merge into `output` (the target, or its `.merged` sidecar in preview), streaming into `partial`
+    Merge
+    {
+        output: PathBuf, partial: PathBuf
+    },
+    /// A leftover of an earlier run is in the way; it is never overwritten
+    Skip
+    {
+        path: PathBuf, reason: &'static str
+    }
+}
+
+/// Plans the merge of a diverged `target`; `exists` says which paths are already on disk
+fn plan_diverged(target: &Path, preview: bool, exists: &dyn Fn(&Path) -> bool) -> DivergedPlan
+{
+    let output = if preview == true
+    {
+        with_suffix(target, ".merged")
+    }
+    else
+    {
+        target.to_path_buf()
+    };
+    let partial = with_suffix(target, ".partial");
+    if preview == true && exists(&output) == true
+    {
+        DivergedPlan::Skip { path: output, reason: ".merged already exists" }
+    }
+    else if exists(&partial) == true
+    {
+        DivergedPlan::Skip { path: partial, reason: ".partial exists from previous run" }
+    }
+    else
+    {
+        DivergedPlan::Merge { output, partial }
+    }
 }
 
 /// Returns `path` with `suffix` appended to its file name, e.g. the `.merged` sidecar or `.partial` recovery file

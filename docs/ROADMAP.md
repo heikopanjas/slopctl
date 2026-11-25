@@ -25,7 +25,7 @@ coverage gate passes. Tick a phase in both files when it merges.
 | [x] | 1 | `feature/output-sink` | injectable `Ui` sink and helpers, loader warnings as data |
 | [x] | 2 | `feature/env-and-clock-injection` | environment, clock and throttle injection; no env writes in tests |
 | [x] | 3 | `feature/dry-core` | config key tables, `Provenance`, `Owner` enum, placeholder and utils helpers |
-| [ ] | 4 | `feature/dry-commands` | catalog walks, session helpers, skip reports, remove/verify/doctor dedup |
+| [x] | 4 | `feature/dry-commands` | catalog walks, session helpers, skip reports, remove/verify/doctor dedup |
 | [ ] | 5 | `feature/pure-decisions` | pure plan/classify tables for init, update, merge, remove |
 | [ ] | 6 | `feature/engine-split` | `template_engine/` submodules, init executor to `template_manager/init.rs` |
 | [ ] | 7 | `feature/module-compaction` | defaults module, smart into doctor, renames, `pub(crate)` API |

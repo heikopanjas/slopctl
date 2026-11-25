@@ -783,3 +783,32 @@ fn test_load_normalizes_empty_owners_from_the_tracker_file() -> anyhow::Result<(
     assert_eq!(metadata.ref_count, 1);
     Ok(())
 }
+
+#[test]
+fn test_partition_legacy_keeps_entries_of_other_workspaces()
+{
+    let legacy = |workspace: Option<&str>| LegacyMetadata {
+        original_sha:     "sha".into(),
+        template_version: 5,
+        installed_date:   "2026-01-01T00:00:00+00:00".into(),
+        lang:             Some("Rust++".into()),
+        category:         "language".into(),
+        workspace:        workspace.map(str::to_string)
+    };
+    let entries: HashMap<String, LegacyMetadata> = [
+        ("/ws/.rpp.toml".to_string(), legacy(Some("/ws"))),
+        ("/other/.rpp.toml".to_string(), legacy(Some("/other"))),
+        ("/elsewhere/.rpp.toml".to_string(), legacy(Some("/ws"))),
+        ("/ws/unowned.md".to_string(), legacy(None))
+    ]
+    .into_iter()
+    .collect();
+
+    let (migrated, remaining) = partition_legacy(entries, Path::new("/ws"));
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated[0].0, ".rpp.toml", "keys become workspace-relative");
+    assert_eq!((migrated[0].1.lang.clone(), migrated[0].1.ref_count), (vec!["Rust++".to_string()], 1));
+    let mut kept: Vec<&String> = remaining.keys().collect();
+    kept.sort();
+    assert_eq!(kept, ["/elsewhere/.rpp.toml", "/other/.rpp.toml", "/ws/unowned.md"], "other workspaces, paths outside it and unowned entries stay");
+}

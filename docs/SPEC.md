@@ -706,6 +706,8 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
    - Modified or not tracked: refresh only with `--force`.
 6. Write, prune stale copies (modified and merged ones only with `--force`), save the tracker.
 
+Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_install` over the same target facts. A directory at a target fails both with "target '...' exists as a directory" (until v23.5.1 `update` failed on hashing it instead).
+
 **Partial update** (`update_partial`, `partial_update.rs:45`):
 1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every detected agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
 2. `--file` matches language files, integration files, agent instructions and prompts. `--skill` matches agent, language and top-level skills. A missing cached source is a hard error.

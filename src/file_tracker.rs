@@ -203,7 +203,7 @@ impl FileMetadata
 }
 
 /// Status of a tracked file
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileStatus
 {
     /// File was never tracked by slopctl
@@ -603,63 +603,14 @@ impl FileTracker
         }
 
         let contents = fs::read_to_string(global_tracker_path)?;
-
-        #[derive(Serialize, Deserialize)]
-        struct LegacyMetadata
-        {
-            original_sha:     String,
-            template_version: u32,
-            installed_date:   String,
-            lang:             Option<String>,
-            category:         String,
-            #[serde(default)]
-            workspace:        Option<String>
-        }
-
         let global_entries: HashMap<String, LegacyMetadata> = serde_json::from_str(&contents).unwrap_or_else(|_| HashMap::new());
-
-        let workspace_canon = crate::utils::normalize_path(&self.workspace);
-        let workspace_str = workspace_canon.to_string_lossy();
-
-        let mut migrated_keys: Vec<String> = Vec::new();
-        let mut count = 0usize;
-
-        for (abs_path, legacy) in &global_entries
-        {
-            if legacy.workspace.as_deref() == Some(workspace_str.as_ref())
-            {
-                let abs = PathBuf::from(abs_path);
-                let relative = if let Ok(rel) = abs.strip_prefix(&workspace_canon)
-                {
-                    rel.to_string_lossy().replace('\\', "/")
-                }
-                else
-                {
-                    continue;
-                };
-
-                let mut metadata = FileMetadata {
-                    original_sha: legacy.original_sha.clone(),
-                    template_version: legacy.template_version,
-                    installed_date: legacy.installed_date.clone(),
-                    lang: legacy.lang.iter().cloned().collect(),
-                    category: legacy.category.clone(),
-                    ..Default::default()
-                };
-                metadata.normalize_ownership();
-                self.metadata.insert(relative, metadata);
-
-                migrated_keys.push(abs_path.clone());
-                count += 1;
-            }
-        }
+        let (migrated, remaining) = partition_legacy(global_entries, &crate::utils::normalize_path(&self.workspace));
+        let count = migrated.len();
+        self.metadata.extend(migrated);
 
         if count > 0 && apply == true
         {
             self.save()?;
-
-            let remaining: HashMap<String, LegacyMetadata> = global_entries.into_iter().filter(|(k, _)| migrated_keys.contains(k) == false).collect();
-
             if remaining.is_empty() == true
             {
                 let _ = fs::remove_file(global_tracker_path);
@@ -672,6 +623,54 @@ impl FileTracker
 
         Ok(count)
     }
+}
+
+/// One entry of the legacy global tracker (`installed_files.json`), keyed by absolute path
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct LegacyMetadata
+{
+    original_sha:     String,
+    template_version: u32,
+    installed_date:   String,
+    lang:             Option<String>,
+    category:         String,
+    #[serde(default)]
+    workspace:        Option<String>
+}
+
+/// Splits legacy entries into those of `workspace` (converted, keyed relative to it) and the rest
+///
+/// An entry belongs to the workspace when it names it and its path lies inside it.
+fn partition_legacy(entries: HashMap<String, LegacyMetadata>, workspace: &Path) -> (Vec<(String, FileMetadata)>, HashMap<String, LegacyMetadata>)
+{
+    let workspace_str = workspace.to_string_lossy();
+    let mut migrated = Vec::new();
+    let mut remaining = HashMap::new();
+    for (abs_path, legacy) in entries
+    {
+        let relative = Path::new(&abs_path).strip_prefix(workspace).ok().map(|rel| rel.to_string_lossy().replace('\\', "/"));
+        match relative
+        {
+            | Some(relative) if legacy.workspace.as_deref() == Some(workspace_str.as_ref()) =>
+            {
+                let mut metadata = FileMetadata {
+                    original_sha: legacy.original_sha,
+                    template_version: legacy.template_version,
+                    installed_date: legacy.installed_date,
+                    lang: legacy.lang.into_iter().collect(),
+                    category: legacy.category,
+                    ..Default::default()
+                };
+                metadata.normalize_ownership();
+                migrated.push((relative, metadata));
+            }
+            | Some(_) | None =>
+            {
+                remaining.insert(abs_path, legacy);
+            }
+        }
+    }
+    (migrated, remaining)
 }
 
 /// Returns the path to the legacy global tracker file

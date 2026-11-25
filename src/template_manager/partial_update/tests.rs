@@ -355,6 +355,40 @@ fn test_update_full_refreshes_unmodified_files() -> anyhow::Result<()>
 }
 
 #[test]
+fn test_update_full_reports_a_directory_at_a_target() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    setup_config(config_dir.path())?;
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    fs::create_dir_all(workspace.path().join(".rpp.toml"))?;
+
+    let result = manager.update_full(Some("Rust++"), None, false, false);
+    assert!(result.is_err_and(|e| e.to_string().contains(".rpp.toml' exists as a directory") == true) == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_update_full_reports_an_unreadable_target() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let config_dir = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    setup_config(config_dir.path())?;
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    manager.update_full(Some("Rust++"), None, false, false)?;
+    let target = workspace.path().join(".rpp.toml");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o000))?;
+
+    let result = manager.update_full(Some("Rust++"), None, false, false);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644))?;
+    assert!(result.is_err() == true, "a target that cannot be hashed is an error");
+    Ok(())
+}
+
+#[test]
 fn test_update_full_skips_modified_file_without_error() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;

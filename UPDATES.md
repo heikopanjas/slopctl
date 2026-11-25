@@ -4,6 +4,30 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-26 (v23.5.1, pure decision functions)
+
+- refactor phase 5: new `src/decision.rs` holds the install and refresh
+  decisions; `inspect_target` gathers the facts about a target once,
+  `plan_install` and `classify_refresh` decide over them without I/O
+- removal (`keep_reason`), merge (`plan_diverged`) and legacy tracker
+  migration (`partition_legacy`) get the same treatment
+- table tests list every `FileStatus` and flag combination exactly once;
+  the helper fails on gaps or overlapping rows
+- resolution reads no tracker anymore: callers pass the installed
+  languages in `UpdateOptions.installed_languages`
+- user-visible: a directory at an `update` target reports "exists as a
+  directory" like `init`, instead of a hashing error; `init` reads the
+  tracker once, so a broken tracker warns once instead of twice
+- not done from the plan: no separate URL-skill fetch stage, as
+  resolution against the cache already runs offline; no report structs
+  for `status` and `templates --list`, since output capture already
+  makes their lines assertable and a struct layer would duplicate them
+- rationale: every branch of these rules was only reachable through a
+  filesystem fixture; now each rule is one function with a full table
+- phase 4 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.5.0 to 23.5.1 (PATCH - internal refactor, two small
+  message fixes)
+
 ### 2026-11-26 (v23.5.0, command-level DRY)
 
 - refactor phase 4: `TemplateManager` session helpers (`catalogs`,

@@ -1,10 +1,10 @@
 use std::{fs, path::PathBuf};
 
-use super::{KeepReason, PurgeTargets, TemplateManager, split_user_owned};
+use super::{KeepReason, PurgeTargets, TemplateManager, keep_reason, split_user_owned};
 use crate::{
     agent_defaults::AGENT_DEFAULTS_FILE,
     bom::BillOfMaterials,
-    file_tracker::{AGENT_ALL, FileTracker, LANG_NONE},
+    file_tracker::{AGENT_ALL, FileStatus, FileTracker, LANG_NONE},
     template_engine,
     test_support::{RecordInstallation, ScriptedPrompt}
 };
@@ -1150,4 +1150,25 @@ fn purge_targets(manager: &TemplateManager, force: bool) -> anyhow::Result<Purge
 {
     let catalogs = crate::agent_overlay::load_effective_catalogs_lenient(&manager.config_dir, manager.global_dir.as_deref(), &manager.workspace)?;
     manager.collect_purge_targets(&catalogs, &FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?, force)
+}
+
+#[test]
+fn test_keep_reason_covers_every_status_and_force()
+{
+    let table = [
+        (FileStatus::NotTracked, false, Some(KeepReason::Untracked)),
+        (FileStatus::NotTracked, true, Some(KeepReason::Untracked)),
+        (FileStatus::Unmodified, false, None),
+        (FileStatus::Unmodified, true, None),
+        (FileStatus::Modified, false, Some(KeepReason::Modified)),
+        (FileStatus::Modified, true, None),
+        (FileStatus::Merged, false, Some(KeepReason::Modified)),
+        (FileStatus::Merged, true, None),
+        (FileStatus::Deleted, false, None),
+        (FileStatus::Deleted, true, None)
+    ];
+    for (status, force, expected) in table
+    {
+        assert_eq!(keep_reason(status, force), expected, "{:?} with force {}", status, force);
+    }
 }

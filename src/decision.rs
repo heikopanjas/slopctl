@@ -1,0 +1,194 @@
+//! Install and refresh decisions as pure functions over pre-computed facts about a target
+//!
+//! [`inspect_target`] does the I/O once per target (tracker status and hashing); [`plan_install`]
+//! and [`classify_refresh`] only look at the resulting [`TargetState`], so every combination is
+//! unit-tested as a table without a filesystem.
+
+use std::path::Path;
+
+use crate::{
+    Result,
+    file_tracker::{FileStatus, FileTracker, Provenance},
+    template_engine::is_changelog_protected
+};
+
+/// What a target path looks like on disk and in the tracker
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetState
+{
+    /// Nothing exists at the target
+    Missing,
+    /// A directory exists where a file belongs
+    Directory,
+    /// The target carries the changelog marker; only `merge` may refresh it
+    ChangelogProtected,
+    /// A file exists at the target
+    File(FileFacts)
+}
+
+/// Facts about an existing target file
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileFacts
+{
+    /// Tracker status of the file
+    pub status:          FileStatus,
+    /// The tracker records the file as installed from the current template
+    pub current:         bool,
+    /// The file's content is byte-identical to the template
+    pub identical:       bool,
+    /// Recording the file for the new provenance would add an owner it does not have yet
+    pub adds_new_owners: bool
+}
+
+/// Gathers the facts about `target` for a template whose content hashes to `source_sha`
+///
+/// # Errors
+///
+/// Returns an error if the tracker status of an existing file cannot be determined or the file cannot be hashed
+pub(crate) fn inspect_target(tracker: &FileTracker, target: &Path, source_sha: &str, provenance: &Provenance) -> Result<TargetState>
+{
+    require!(target.is_dir() == false, Ok(TargetState::Directory));
+    require!(target.exists() == true, Ok(TargetState::Missing));
+    require!(is_changelog_protected(target) == false, Ok(TargetState::ChangelogProtected));
+
+    // The target is an existing file that was just inspected; hashing it shares the status check's error path.
+    let (status, target_sha) = tracker.check_modification(target).and_then(|status| FileTracker::calculate_sha256(target).map(|sha| (status, sha)))?;
+    Ok(TargetState::File(FileFacts {
+        status,
+        current: tracker.is_current(target, source_sha),
+        identical: target_sha == source_sha,
+        adds_new_owners: tracker.get_metadata(target).is_none_or(|metadata| metadata.would_add_owners(provenance))
+    }))
+}
+
+/// What `init` does with one resolved file
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlannedFileActionKind
+{
+    /// Write the template
+    Copy,
+    /// Keep the file and only record it (with the new owners) in the tracker
+    RefreshTracker,
+    /// Keep the locally modified file; `merge` is the update path
+    SkipModified,
+    /// Keep the changelog-marker file; `merge` is the only refresh path
+    SkipChangelog
+}
+
+/// Why `init` cannot install a file; any conflict fails the whole preflight
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallConflict
+{
+    /// A directory is in the way
+    Directory,
+    /// An untracked file that differs from the template
+    Untracked,
+    /// A pristine file owned by another language or agent with different template content
+    OwnedElsewhere,
+    /// A locally changed file that would gain a new owner
+    LocalChanges
+}
+
+impl InstallConflict
+{
+    /// The preflight message for `target`
+    pub(crate) fn describe(self, target: &Path) -> String
+    {
+        match self
+        {
+            | Self::Directory => format!("target '{}' exists as a directory", target.display()),
+            | Self::Untracked => format!(
+                "target '{}' already exists, was not installed by slopctl, and differs from the template; use 'slopctl merge' to combine it or move it aside",
+                target.display()
+            ),
+            | Self::OwnedElsewhere => format!(
+                "target '{}' is already owned by another language or agent with different template content; use 'slopctl merge' to combine it",
+                target.display()
+            ),
+            | Self::LocalChanges =>
+            {
+                format!("target '{}' has local modifications and cannot be shared with a new language or agent; use 'slopctl merge' to combine it", target.display())
+            }
+        }
+    }
+}
+
+/// Decides what `init` does with a target
+///
+/// An unmodified or merged file is current while its template is unchanged; only its owners need
+/// recording. An untracked file is the user's: only content identical to the template is recorded
+/// as an install, because then "slopctl installed this" is true. Already-owned modified files never
+/// block an install; they are kept unless `force` is set.
+///
+/// # Errors
+///
+/// Returns the conflict that makes the target uninstallable
+pub(crate) fn plan_install(state: &TargetState, force: bool) -> std::result::Result<PlannedFileActionKind, InstallConflict>
+{
+    let facts = match state
+    {
+        | TargetState::Directory => return Err(InstallConflict::Directory),
+        | TargetState::Missing => return Ok(PlannedFileActionKind::Copy),
+        | TargetState::ChangelogProtected => return Ok(PlannedFileActionKind::SkipChangelog),
+        | TargetState::File(facts) => facts
+    };
+    match facts.status
+    {
+        | FileStatus::Unmodified | FileStatus::Merged if facts.current == true => Ok(PlannedFileActionKind::RefreshTracker),
+        | FileStatus::NotTracked if facts.identical == true => Ok(PlannedFileActionKind::RefreshTracker),
+        | FileStatus::NotTracked => Err(InstallConflict::Untracked),
+        | FileStatus::Unmodified if facts.adds_new_owners == true => Err(InstallConflict::OwnedElsewhere),
+        | FileStatus::Unmodified | FileStatus::Deleted => Ok(PlannedFileActionKind::Copy),
+        | FileStatus::Modified | FileStatus::Merged if facts.adds_new_owners == true => Err(InstallConflict::LocalChanges),
+        | FileStatus::Modified | FileStatus::Merged if force == true => Ok(PlannedFileActionKind::Copy),
+        | FileStatus::Modified | FileStatus::Merged => Ok(PlannedFileActionKind::SkipModified)
+    }
+}
+
+/// What a full `update` does with a target
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RefreshBucket
+{
+    /// Write the template
+    Refresh,
+    /// Installed from the current template already
+    UpToDate,
+    /// Locally modified or untracked; `--force` overwrites
+    SkipModified,
+    /// Merged file whose template changed; `merge` updates, `--force` overwrites
+    SkipMerged,
+    /// Changelog-marker file; `merge` only, `--force` does not override
+    SkipChangelog,
+    /// Missing agent file of an agent slopctl never installed; `init --agent` adds it
+    SkipAgent
+}
+
+/// Decides what a full `update` does with a target
+///
+/// `may_create` says whether a missing target may be created (see the agent creation gate).
+///
+/// # Errors
+///
+/// Returns [`InstallConflict::Directory`] when a directory is in the way
+pub(crate) fn classify_refresh(state: &TargetState, force: bool, may_create: bool) -> std::result::Result<RefreshBucket, InstallConflict>
+{
+    let facts = match state
+    {
+        | TargetState::Directory => return Err(InstallConflict::Directory),
+        | TargetState::Missing if may_create == true => return Ok(RefreshBucket::Refresh),
+        | TargetState::Missing => return Ok(RefreshBucket::SkipAgent),
+        | TargetState::ChangelogProtected => return Ok(RefreshBucket::SkipChangelog),
+        | TargetState::File(facts) => facts
+    };
+    Ok(match facts.status
+    {
+        | FileStatus::Unmodified | FileStatus::Merged if facts.current == true => RefreshBucket::UpToDate,
+        | FileStatus::Unmodified | FileStatus::Deleted => RefreshBucket::Refresh,
+        | FileStatus::Merged if force == true => RefreshBucket::Refresh,
+        | FileStatus::Merged => RefreshBucket::SkipMerged,
+        | FileStatus::Modified | FileStatus::NotTracked if force == true => RefreshBucket::Refresh,
+        | FileStatus::Modified | FileStatus::NotTracked => RefreshBucket::SkipModified
+    })
+}
+
+#[cfg(test)] mod tests;

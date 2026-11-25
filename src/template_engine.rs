@@ -16,7 +16,8 @@ use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
     bom::{self, TemplateConfig},
-    file_tracker::{AGENT_ALL, FileStatus, FileTracker, LANG_NONE, Provenance},
+    decision::{self, PlannedFileActionKind},
+    file_tracker::{AGENT_ALL, FileTracker, LANG_NONE, Provenance},
     github,
     ui::{Mark, Ui},
     utils::{copy_file_with_mkdir, normalize_path, write_file_with_mkdir}
@@ -47,19 +48,21 @@ pub struct PartialSelectors<'a>
 pub struct UpdateOptions<'a>
 {
     /// Programming language or framework identifier (None = no language setup)
-    pub lang:             Option<&'a str>,
+    pub lang:                Option<&'a str>,
     /// AI coding agent identifier (None = no agent-specific files)
-    pub agent:            Option<&'a str>,
+    pub agent:               Option<&'a str>,
     /// Custom mission statement to override template default
-    pub mission:          Option<&'a str>,
+    pub mission:             Option<&'a str>,
     /// Force overwrite of local modifications without warning
-    pub force:            bool,
+    pub force:               bool,
     /// Preview changes without applying them
-    pub dry_run:          bool,
+    pub dry_run:             bool,
     /// When set, resolve only matching files and/or skills (partial update command)
-    pub partial:          Option<&'a PartialSelectors<'a>>,
+    pub partial:             Option<&'a PartialSelectors<'a>>,
     /// When true, read only from the global template cache (no remote fetches)
-    pub local_cache_only: bool
+    pub local_cache_only:    bool,
+    /// Languages the workspace tracker records, for hydrating a native-only agent's skills
+    pub installed_languages: &'a [String]
 }
 
 impl UpdateOptions<'_>
@@ -196,15 +199,6 @@ struct PlannedFileAction
     index:      usize,
     source_sha: String,
     kind:       PlannedFileActionKind
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlannedFileActionKind
-{
-    Copy,
-    RefreshTracker,
-    SkipModified,
-    SkipChangelog
 }
 
 /// Checks if a local file has been customized by checking for the template marker
@@ -752,8 +746,7 @@ impl TemplateEngine
             let Some(agent_name) = options.agent &&
             agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == false
         {
-            let installed_languages = FileTracker::open(workspace, &self.ui, self.now).map(|tracker| tracker.get_installed_languages()).unwrap_or_default();
-            self.hydrate_language_skills_for_native_agent(&mut run, &agent_skill_dir, config, &installed_languages)?;
+            self.hydrate_language_skills_for_native_agent(&mut run, &agent_skill_dir, config, options.installed_languages)?;
         }
 
         let ctx = TemplateContext { source: main_source, target: main_target, fragments, template_version: config.version };
@@ -898,72 +891,8 @@ impl TemplateEngine
             let source_sha = FileTracker::calculate_sha256(&entry.source)?;
             Self::push_parent_conflict(&mut conflicts, &entry.target);
 
-            let kind = if entry.target.is_dir() == true
-            {
-                conflicts.push(format!("target '{}' exists as a directory", entry.target.display()));
-                None
-            }
-            else if entry.target.exists() == false
-            {
-                Some(PlannedFileActionKind::Copy)
-            }
-            else if is_changelog_protected(&entry.target) == true
-            {
-                // Changelog-marker files (e.g. UPDATES.md) hold a user-owned, append-only
-                // log below the marker. Keying protection on FileStatus::Modified alone
-                // misses the common case where 'merge' already re-recorded the tracker SHA,
-                // so key on the marker itself instead; 'merge' is the only refresh path.
-                Some(PlannedFileActionKind::SkipChangelog)
-            }
-            else
-            {
-                // The target is an existing file that was just inspected; hashing it shares the status check's error path.
-                let (status, target_sha) = file_tracker
-                    .check_modification(&entry.target)
-                    .and_then(|status| FileTracker::calculate_sha256(&entry.target).map(|target_sha| (status, target_sha)))?;
-                let metadata = file_tracker.get_metadata(&entry.target);
-                // An unmodified or merged file is current while its template is unchanged; only its owners need recording.
-                let current = file_tracker.is_current(&entry.target, &source_sha);
-                let adds_new_owners = metadata.is_none_or(|metadata| metadata.would_add_owners(&entry.provenance));
-                match status
-                {
-                    | FileStatus::Unmodified | FileStatus::Merged if current == true => Some(PlannedFileActionKind::RefreshTracker),
-                    // An untracked file is the user's. Only content identical to the template
-                    // is recorded as an install, because then "slopctl installed this" is true.
-                    | FileStatus::NotTracked if target_sha == source_sha => Some(PlannedFileActionKind::RefreshTracker),
-                    | FileStatus::NotTracked =>
-                    {
-                        conflicts.push(format!(
-                            "target '{}' already exists, was not installed by slopctl, and differs from the template; use 'slopctl merge' to combine it or move it \
-                             aside",
-                            entry.target.display()
-                        ));
-                        None
-                    }
-                    | FileStatus::Unmodified if adds_new_owners == true =>
-                    {
-                        conflicts.push(format!(
-                            "target '{}' is already owned by another language or agent with different template content; use 'slopctl merge' to combine it",
-                            entry.target.display()
-                        ));
-                        None
-                    }
-                    // The target exists, so it is never `Deleted` here.
-                    | FileStatus::Unmodified | FileStatus::Deleted => Some(PlannedFileActionKind::Copy),
-                    | FileStatus::Modified | FileStatus::Merged if adds_new_owners == true =>
-                    {
-                        conflicts.push(format!(
-                            "target '{}' has local modifications and cannot be shared with a new language or agent; use 'slopctl merge' to combine it",
-                            entry.target.display()
-                        ));
-                        None
-                    }
-                    | FileStatus::Modified | FileStatus::Merged if options.force == true => Some(PlannedFileActionKind::Copy),
-                    // Already-owned modified files never block an install: keep the local
-                    // version; 'slopctl merge' is the update path.
-                    | FileStatus::Modified | FileStatus::Merged => Some(PlannedFileActionKind::SkipModified)
-                }
-            };
+            let state = decision::inspect_target(file_tracker, &entry.target, &source_sha, &entry.provenance)?;
+            let kind = decision::plan_install(&state, options.force).map_err(|conflict| conflicts.push(conflict.describe(&entry.target))).ok();
             planned_files.extend(kind.map(|kind| PlannedFileAction { index, source_sha, kind }));
         }
 
@@ -1000,11 +929,12 @@ impl TemplateEngine
     /// - Copy operations fail
     pub fn update(&self, options: &UpdateOptions, catalogs: &EffectiveCatalogs) -> Result<()>
     {
-        let resolved = self.resolve_all_files_with(options, catalogs)?;
+        // A tracker error is reported after resolution errors, as resolution runs without it.
+        let tracker = FileTracker::open(&self.workspace, &self.ui, self.now);
+        let installed_languages = tracker.as_ref().map(FileTracker::get_installed_languages).unwrap_or_default();
+        let resolved = self.resolve_all_files_with(&UpdateOptions { installed_languages: &installed_languages, ..*options }, catalogs)?;
         let ctx = &resolved.context;
-
-        let workspace = &self.workspace;
-        let mut file_tracker = FileTracker::open(workspace, &self.ui, self.now)?;
+        let mut file_tracker = tracker?;
 
         // Anything but a file in the way of AGENTS.md is reported by preflight.
         let skip_agents_md = ctx.target.is_file() == true && is_file_customized(&ctx.target)? == true;

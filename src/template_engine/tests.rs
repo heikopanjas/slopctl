@@ -1043,16 +1043,10 @@ fn test_hydrate_language_skills_when_adding_native_agent() -> anyhow::Result<()>
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &["bogus"])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None)])?;
 
-    // Simulate prior language install: tracker records rust++ lang skill in cross-client dir
-    let cross_skill = workspace.path().join(".agents/skills/rpp-skill/SKILL.md");
-    fs::create_dir_all(cross_skill.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
-    fs::write(&cross_skill, "# Skill")?;
-    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&cross_skill, "sha1".into(), 5, "Rust++".into(), AGENT_ALL.into(), "skill".into());
-    tracker.save()?;
-
+    // A prior language install: the caller passes the languages its tracker records.
     let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
-    let options = UpdateOptions { agent: Some("bogus"), ..Default::default() };
+    let installed = ["Rust++".to_string()];
+    let options = UpdateOptions { agent: Some("bogus"), installed_languages: &installed, ..Default::default() };
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 

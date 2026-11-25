@@ -11,6 +11,7 @@ use super::TemplateManager;
 use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
+    decision::{self, RefreshBucket, TargetState},
     file_tracker::{FileStatus, FileTracker},
     template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions},
     ui::{Mark, Ui},
@@ -253,62 +254,26 @@ impl TemplateManager
         let mut origin_switches: Vec<String> = Vec::new();
         for (target, entry) in &candidates
         {
-            if target.exists() == false
+            let state =
+                FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(&tracker, target, &source_sha, &entry.provenance))?;
+            let may_create = may_create_missing(entry, target, &tracker, &installed_agents);
+            let bucket = decision::classify_refresh(&state, force, may_create).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
+            if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
             {
-                if may_create_missing(entry, target, &tracker, &installed_agents) == true
-                {
-                    to_refresh.push((target, entry));
-                }
-                else
+                origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
+            }
+            match bucket
+            {
+                | RefreshBucket::Refresh => to_refresh.push((target, entry)),
+                | RefreshBucket::UpToDate => up_to_date += 1,
+                | RefreshBucket::SkipModified => skips.modified.push(display_path(target, workspace)),
+                | RefreshBucket::SkipMerged => skips.merged.push(display_path(target, workspace)),
+                | RefreshBucket::SkipChangelog => skips.changelog.push(display_path(target, workspace)),
+                | RefreshBucket::SkipAgent =>
                 {
                     for owner in &entry.provenance.agent
                     {
                         *skips.agent.entry(owner.clone()).or_insert(0) += 1;
-                    }
-                }
-            }
-            else if template_engine::is_changelog_protected(target) == true
-            {
-                // Changelog-marker files (e.g. UPDATES.md) hold a user-owned, append-only
-                // log below the marker. Keying protection on FileStatus::Modified alone
-                // misses the common case where 'merge' already re-recorded the tracker SHA,
-                // so key on the marker itself instead; 'merge' is the only refresh path,
-                // and unlike ordinary modified files, --force does not override this.
-                skips.changelog.push(display_path(target, workspace));
-            }
-            else
-            {
-                // An unmodified or merged file is current while the template it came from is unchanged.
-                // For an unmodified file that template is its installed content (`template_sha()`).
-                let (status, source_sha) =
-                    tracker.check_modification(target).and_then(|status| FileTracker::calculate_sha256(&entry.source).map(|source_sha| (status, source_sha)))?;
-                let current = tracker.is_current(target, &source_sha);
-                match status
-                {
-                    | FileStatus::Unmodified | FileStatus::Merged if current == true => up_to_date += 1,
-                    | FileStatus::Unmodified | FileStatus::Deleted =>
-                    {
-                        origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
-                        to_refresh.push((target, entry));
-                    }
-                    // Once the template of a merged file moves on, 'merge' is the update path and --force overwrites.
-                    | FileStatus::Merged if force == true =>
-                    {
-                        origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
-                        to_refresh.push((target, entry));
-                    }
-                    | FileStatus::Merged => skips.merged.push(display_path(target, workspace)),
-                    | FileStatus::Modified | FileStatus::NotTracked =>
-                    {
-                        origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
-                        if force == true
-                        {
-                            to_refresh.push((target, entry));
-                        }
-                        else
-                        {
-                            skips.modified.push(display_path(target, workspace));
-                        }
                     }
                 }
             }
@@ -400,12 +365,20 @@ impl TemplateManager
         let effective_agents = effective_agent_scope(agent, catalogs, &self.workspace)?;
 
         let engine = TemplateEngine::new(self);
+        let installed_languages = tracker.get_installed_languages();
         let mut resolved_sets: Vec<ResolvedFiles> = Vec::with_capacity(effective_langs.len() * effective_agents.len());
         for lang_opt in &effective_langs
         {
             for agent_opt in &effective_agents
             {
-                let options = UpdateOptions { lang: lang_opt.as_deref(), agent: agent_opt.as_deref(), partial, local_cache_only: true, ..Default::default() };
+                let options = UpdateOptions {
+                    lang: lang_opt.as_deref(),
+                    agent: agent_opt.as_deref(),
+                    partial,
+                    local_cache_only: true,
+                    installed_languages: &installed_languages,
+                    ..Default::default()
+                };
                 resolved_sets.push(engine.resolve_all_files_with(&options, catalogs)?);
             }
         }

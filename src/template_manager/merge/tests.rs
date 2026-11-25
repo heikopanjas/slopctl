@@ -491,3 +491,24 @@ fn test_classify_files_template_half_differs_is_diverged() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn test_plan_diverged_skips_leftovers_of_an_earlier_run()
+{
+    let target = Path::new("/ws/AGENTS.md");
+    let merged = PathBuf::from("/ws/AGENTS.md.merged");
+    let partial = PathBuf::from("/ws/AGENTS.md.partial");
+    let nothing = |_: &Path| false;
+    let only_merged = |path: &Path| path == Path::new("/ws/AGENTS.md.merged");
+    let only_partial = |path: &Path| path == Path::new("/ws/AGENTS.md.partial");
+
+    assert_eq!(plan_diverged(target, false, &nothing), DivergedPlan::Merge { output: target.to_path_buf(), partial: partial.clone() });
+    assert_eq!(plan_diverged(target, true, &nothing), DivergedPlan::Merge { output: merged.clone(), partial: partial.clone() });
+    assert_eq!(plan_diverged(target, true, &only_merged), DivergedPlan::Skip { path: merged, reason: ".merged already exists" });
+    assert_eq!(
+        plan_diverged(target, false, &only_merged),
+        DivergedPlan::Merge { output: target.to_path_buf(), partial: partial.clone() },
+        "a sidecar only matters in preview"
+    );
+    assert_eq!(plan_diverged(target, false, &only_partial), DivergedPlan::Skip { path: partial, reason: ".partial exists from previous run" });
+}

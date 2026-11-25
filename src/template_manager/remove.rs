@@ -69,21 +69,35 @@ fn split_user_owned(candidates: Vec<PathBuf>, tracker: &FileTracker, force: bool
     let mut kept = Vec::new();
     for file in candidates
     {
-        if tracker.is_outside_workspace(&file) == true
+        // Outside files are kept before their status is read; they are not this workspace's to inspect.
+        let reason = if tracker.is_outside_workspace(&file) == true
         {
-            kept.push((file, KeepReason::OutsideWorkspace));
+            Some(KeepReason::OutsideWorkspace)
         }
         else
         {
-            match tracker.check_modification(&file)?
-            {
-                | FileStatus::NotTracked => kept.push((file, KeepReason::Untracked)),
-                | FileStatus::Modified | FileStatus::Merged if force == false => kept.push((file, KeepReason::Modified)),
-                | FileStatus::Unmodified | FileStatus::Modified | FileStatus::Merged | FileStatus::Deleted => deletable.push(file)
-            }
+            keep_reason(tracker.check_modification(&file)?, force)
+        };
+        match reason
+        {
+            | Some(reason) => kept.push((file, reason)),
+            | None => deletable.push(file)
         }
     }
     Ok((deletable, kept))
+}
+
+/// Why a workspace file with tracker `status` stays on disk, or `None` when removal may delete it
+///
+/// Untracked files are never deleted; modified and merged files only with `force`.
+fn keep_reason(status: FileStatus, force: bool) -> Option<KeepReason>
+{
+    match status
+    {
+        | FileStatus::NotTracked => Some(KeepReason::Untracked),
+        | FileStatus::Modified | FileStatus::Merged if force == false => Some(KeepReason::Modified),
+        | FileStatus::Unmodified | FileStatus::Modified | FileStatus::Merged | FileStatus::Deleted => None
+    }
 }
 
 /// Prints the files a removal keeps, with the reason for each
