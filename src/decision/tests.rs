@@ -151,7 +151,7 @@ fn test_inspect_target_reports_each_state() -> anyhow::Result<()>
 
     assert_eq!(inspect_target(&tracker, &dir.path().join("missing.md"), &sha, &provenance)?, TargetState::Missing);
     assert_eq!(inspect_target(&tracker, dir.path(), &sha, &provenance)?, TargetState::Directory);
-    std::fs::write(dir.path().join("UPDATES.md"), format!("# Log\n{}\n", crate::template_engine::CHANGELOG_MARKER))?;
+    std::fs::write(dir.path().join("UPDATES.md"), format!("# Log\n{}\n", crate::template_engine::markers::CHANGELOG_MARKER))?;
     assert_eq!(inspect_target(&tracker, &dir.path().join("UPDATES.md"), &sha, &provenance)?, TargetState::ChangelogProtected);
 
     std::fs::write(dir.path().join("copy.md"), "template\n")?;

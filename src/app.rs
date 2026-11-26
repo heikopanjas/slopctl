@@ -632,7 +632,7 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
     let targets: Vec<String> = lang.iter().chain(agent.iter()).map(|target| target.green().to_string()).collect();
     manager.ui.info(&format!("{} {}", prefix, targets.join(" with ")));
 
-    manager.fetch_layers(true, dry_run).and_then(|()| manager.update(&options))
+    manager.fetch_layers(true, dry_run).and_then(|()| manager.init(&options))
 }
 
 /// Runs `slopctl templates`: update (with defaults bootstrap and layers), then verify, then list, as requested

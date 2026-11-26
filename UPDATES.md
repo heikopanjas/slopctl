@@ -4,6 +4,27 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-26 (v23.5.2, engine split)
+
+- refactor phase 6: `template_engine.rs` (1282 lines) becomes
+  `template_engine/` with `mod.rs`, `resolve.rs`, `skills.rs` and
+  `markers.rs`; function bodies are moved, not rewritten
+- the install half of `init` (preflight, writing, tracking) moves to
+  `template_manager/init.rs` as `TemplateManager` methods, together with
+  the former `update.rs`; `TemplateManager::update` is now `init`, so
+  the file and method names match the command
+- tests moved with their code: marker tests to `markers/tests.rs`,
+  preflight and install tests to `init/tests.rs`; two shared fixture
+  helpers moved to `test_support.rs`
+- the engine's `now` field is gone; only the install half used it
+- not done from the plan: the `SkillPlacement` type that would unify the
+  forward and inverse skill directory rules is new design with a
+  behavior change, not a move, so it waits for its own change
+- rationale: one concern per file; resolution, placement and markers can
+  be read and changed without the install code around them
+- phase 5 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.5.1 to 23.5.2 (PATCH - file layout only)
+
 ### 2026-11-26 (v23.5.1, pure decision functions)
 
 - refactor phase 5: new `src/decision.rs` holds the install and refresh

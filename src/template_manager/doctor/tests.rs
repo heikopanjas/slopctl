@@ -111,7 +111,7 @@ fn test_modified_changelog_marker_file_not_flagged()
     // Tracked with a stale SHA so the file reads as Modified; the changelog
     // marker means the divergence is expected user-owned log content.
     let target = workspace.join("UPDATES.md");
-    let content = format!("# Log\n\n{}\n\n### 2025-01-01 (v0.1.0, entry)\n", template_engine::CHANGELOG_MARKER);
+    let content = format!("# Log\n\n{}\n\n### 2025-01-01 (v0.1.0, entry)\n", template_engine::markers::CHANGELOG_MARKER);
     fs::write(&target, &content).unwrap();
 
     let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now).unwrap();

@@ -314,3 +314,41 @@ pub(crate) fn write_minimal_catalog(config_dir: &std::path::Path)
     )
     .expect("write agent-defaults.yml");
 }
+
+/// Writes a catalog with one top-level skill `skills/<skill_source_name>` and the given agents, for skill routing tests
+/// Build a minimal config_dir whose top-level `skills:` section contains one skill.
+/// The agents list must include every agent name used in `--agent` for the test.
+pub(crate) fn setup_toplevel_skill_routing_config(config_dir: &std::path::Path, skill_source_name: &str, agents: &[&str]) -> anyhow::Result<()>
+{
+    use std::fs;
+    let agents_yaml = agents.iter().map(|a| format!("  {}: {{}}", a)).collect::<Vec<_>>().join("\n");
+    let yaml = format!(
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n{}\nlanguages: {{}}\nskills:\n  - source: 'skills/{}'\nintegration: \
+         {{}}\n",
+        agents_yaml, skill_source_name
+    );
+    fs::write(config_dir.join("templates.yml"), yaml)?;
+    fs::write(config_dir.join("AGENTS.md"), "<!-- SLOPCTL-TEMPLATE -->\n# Project\n")?;
+    let skill_dir = config_dir.join("skills").join(skill_source_name);
+    fs::create_dir_all(&skill_dir)?;
+    fs::write(skill_dir.join("SKILL.md"), "# Skill")?;
+    Ok(())
+}
+
+/// Writes `agent-defaults.yml` with `(name, reads_cross_client_skills, skill_dir override)` agents
+pub(crate) fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agents: &[(&str, bool, Option<&str>)]) -> anyhow::Result<()>
+{
+    let entries = agents
+        .iter()
+        .map(|(name, reads_cross_client_skills, skill_dir_override)| {
+            let skill = skill_dir_override.map(|d| format!("'{d}'")).unwrap_or_else(|| format!("'$workspace/.{name}/skills'"));
+            format!(
+                "  - name: {name}\n    markers:\n      - .{name}\n    prompt_dir: '$workspace/.{name}/prompts'\n    skill_dir: {skill}\n    \
+                 reads_cross_client_skills: {reads_cross_client_skills}\n"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    std::fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), format!("version: 1\nagents:\n{entries}"))?;
+    Ok(())
+}

@@ -8,7 +8,7 @@ use crate::{
     FileTracker, MergeOptions, TemplateManager, UpdateOptions,
     agent_defaults::AGENT_DEFAULTS_FILE,
     model_defaults::MODEL_DEFAULTS_FILE,
-    template_engine::{CHANGELOG_MARKER, TEMPLATE_MARKER},
+    template_engine::{TEMPLATE_MARKER, markers::CHANGELOG_MARKER},
     test_support::RecordInstallation
 };
 
@@ -212,13 +212,13 @@ providers:
     fn init(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
         let options = UpdateOptions { lang, agent, ..Default::default() };
-        self.manager().update(&options)
+        self.manager().init(&options)
     }
 
     fn init_force(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
         let options = UpdateOptions { lang, agent, force: true, ..Default::default() };
-        self.manager().update(&options)
+        self.manager().init(&options)
     }
 
     fn remove_all(&self) -> anyhow::Result<()>
@@ -1182,7 +1182,7 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
 
     // Regression (SPEC-48): the legacy migration saved tracker.yml and pruned the global file
     // before every dry-run branch, and 'merge -n' always saved the tracker.
-    manager.update(&dry_init)?;
+    manager.init(&dry_init)?;
     manager.update_full(None, None, false, true)?;
     // Untracked targets block a partial refresh without --force; the failing run must not write either.
     assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, true).is_err() == true);
@@ -2217,7 +2217,7 @@ impl LayeredFixture
     fn init(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
         let options = UpdateOptions { lang, agent, ..Default::default() };
-        self.manager().update(&options)
+        self.manager().init(&options)
     }
 }
 
@@ -2928,7 +2928,7 @@ impl IntegrationFixture
 
     fn init_with(&self, options: UpdateOptions) -> anyhow::Result<()>
     {
-        self.manager().update(&options)
+        self.manager().init(&options)
     }
 }
 
@@ -3019,7 +3019,7 @@ fn test_init_downloads_url_file_sources_and_url_skills() -> anyhow::Result<()>
     manager.github = crate::test_support::mock_github(&server);
     let workspace = fixture.workspace().path().to_path_buf();
 
-    manager.update(&init_options(Some("fake"), Some("Rust++")))?;
+    manager.init(&init_options(Some("fake"), Some("Rust++")))?;
     assert_eq!(fs::read_to_string(workspace.join("REMOTE.md"))?, "# Remote\n");
     assert!(workspace.join(".agents/skills/remote-skill/SKILL.md").is_file() == true);
 
@@ -3033,7 +3033,7 @@ fn test_init_downloads_url_file_sources_and_url_skills() -> anyhow::Result<()>
     assert!(missing.is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
 
     // Offline, the URL file is only a warning but the URL skill fails the install
-    assert!(fixture.manager().update(&UpdateOptions { force: true, ..init_options(Some("fake"), Some("Rust++")) }).is_err() == true);
+    assert!(fixture.manager().init(&UpdateOptions { force: true, ..init_options(Some("fake"), Some("Rust++")) }).is_err() == true);
     Ok(())
 }
 
@@ -3043,7 +3043,7 @@ fn test_init_reports_missing_or_unusable_main_templates() -> anyhow::Result<()>
     let empty = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     let no_cache = crate::test_support::manager_in(empty.path().join("templates"), workspace.path());
-    assert!(no_cache.update(&init_options(Some("fake"), None)).is_err() == true);
+    assert!(no_cache.init(&init_options(Some("fake"), None)).is_err() == true);
 
     let fixture = IntegrationFixture::new()?;
     fixture.edit_catalog(|catalog| catalog.replace("main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", ""))?;
@@ -3272,9 +3272,9 @@ fn test_engine_reports_a_missing_cache_and_tracker_behind_loaded_catalogs() -> a
     let engine = crate::TemplateEngine::new(&manager);
 
     crate::test_support::break_tracker(&manager.workspace);
-    assert!(engine.update(&init_options(Some("fake"), Some("Rust++")), &catalogs).is_err() == true);
+    assert!(manager.install(&engine, &init_options(Some("fake"), Some("Rust++")), &catalogs).is_err() == true);
     fs::remove_file(manager.config_dir.join("templates.yml"))?;
-    let missing = engine.update(&init_options(Some("fake"), Some("Rust++")), &catalogs);
+    let missing = manager.install(&engine, &init_options(Some("fake"), Some("Rust++")), &catalogs);
     assert!(missing.is_err_and(|e| e.to_string().contains("Global templates not found")) == true);
     Ok(())
 }
@@ -3372,10 +3372,10 @@ fn test_hydration_reports_language_skills_it_cannot_download() -> anyhow::Result
     let _skills = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("rpp-remote/SKILL.md", b"# Remote\n")).create();
     let mut manager = fixture.manager();
     manager.github = crate::test_support::mock_github(&server);
-    manager.update(&init_options(Some("fake"), Some("Rust++")))?;
+    manager.init(&init_options(Some("fake"), Some("Rust++")))?;
 
     // Adding the native-only agent offline hydrates the language skill from its URL
-    assert!(fixture.manager().update(&init_options(Some("bogus"), None)).is_err() == true);
+    assert!(fixture.manager().init(&init_options(Some("bogus"), None)).is_err() == true);
     Ok(())
 }
 

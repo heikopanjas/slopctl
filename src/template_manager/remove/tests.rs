@@ -629,7 +629,7 @@ fn test_purge_skips_modified_changelog_marker_file() -> anyhow::Result<()>
     // Tracked with a stale SHA so the file reads as Modified; the marker
     // means the local changes are user-owned log entries.
     let updates = workspace.path().join("UPDATES.md");
-    fs::write(&updates, format!("# Log\n\n{}\n\n### 2026-01-01 (v1.0.0, entry)\n\n- user entry\n", template_engine::CHANGELOG_MARKER))?;
+    fs::write(&updates, format!("# Log\n\n{}\n\n### 2026-01-01 (v1.0.0, entry)\n\n- user entry\n", template_engine::markers::CHANGELOG_MARKER))?;
 
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&updates, "stale-sha".into(), 5, LANG_NONE.into(), "all".into(), "integration".into());
@@ -652,7 +652,7 @@ fn test_purge_force_queues_modified_changelog_marker_file() -> anyhow::Result<()
     write_synthetic_agent_defaults(data_dir.path(), &[("bogus", true, None, None)])?;
 
     let updates = workspace.path().join("UPDATES.md");
-    fs::write(&updates, format!("# Log\n\n{}\n\n### 2026-01-01 (v1.0.0, entry)\n\n- user entry\n", template_engine::CHANGELOG_MARKER))?;
+    fs::write(&updates, format!("# Log\n\n{}\n\n### 2026-01-01 (v1.0.0, entry)\n\n- user entry\n", template_engine::markers::CHANGELOG_MARKER))?;
 
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&updates, "stale-sha".into(), 5, LANG_NONE.into(), "all".into(), "integration".into());

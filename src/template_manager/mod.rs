@@ -3,13 +3,13 @@
 mod agents;
 mod catalog_file;
 mod doctor;
+mod init;
 mod list;
 mod merge;
 mod models;
 mod partial_update;
 mod remove;
 mod smart;
-mod update;
 mod verify;
 
 use std::{

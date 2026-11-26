@@ -1,10 +1,15 @@
-use std::{fs, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf}
+};
 
 use super::*;
 use crate::{
-    agent_overlay::load_effective_catalogs,
+    Result,
+    agent_overlay::{EffectiveCatalogs, load_effective_catalogs},
     file_tracker::{AGENT_ALL, LANG_NONE},
-    test_support::RecordInstallation
+    test_support::{setup_toplevel_skill_routing_config, write_synthetic_agent_defaults}
 };
 
 /// Loads the effective catalogs for the engine's workspace without global configuration, as a command would
@@ -12,12 +17,6 @@ fn catalogs_for(engine: &TemplateEngine) -> Result<EffectiveCatalogs>
 {
     crate::template_manager::require_global_templates(engine.config_dir())?;
     load_effective_catalogs(engine.config_dir(), None, &engine.workspace)
-}
-
-/// `TemplateEngine::update` with the catalogs a command would load
-fn update_with_catalogs(engine: &TemplateEngine, options: &UpdateOptions) -> Result<()>
-{
-    engine.update(options, &catalogs_for(engine)?)
 }
 
 /// `TemplateEngine::resolve_all_files_with` with the catalogs a command would load
@@ -63,69 +62,7 @@ fn rf(source: &str, target: &str) -> ResolvedFile
 
 // -- file_contains_changelog_marker --
 
-#[test]
-fn test_file_contains_changelog_marker_present_true()
-{
-    let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("UPDATES.md");
-    fs::write(&path, format!("# Log\n\n{}\n\n### entry\n", CHANGELOG_MARKER)).unwrap();
-    assert!(file_contains_changelog_marker(&path) == true);
-}
-
-#[test]
-fn test_file_contains_changelog_marker_absent_false()
-{
-    let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("plain.md");
-    fs::write(&path, "# Log\n\nno marker here\n").unwrap();
-    assert!(file_contains_changelog_marker(&path) == false);
-}
-
-#[test]
-fn test_file_contains_changelog_marker_missing_file_false()
-{
-    let dir = tempfile::TempDir::new().unwrap();
-    assert!(file_contains_changelog_marker(&dir.path().join("missing.md")) == false);
-}
-
-#[test]
-fn test_file_contains_changelog_marker_inline_mention_false()
-{
-    // Documentation that explains the marker syntax (e.g. the recent-updates
-    // skill) mentions it inline, not as a standalone line; it must not be
-    // mistaken for an actual changelog-marker file.
-    let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("SKILL.md");
-    fs::write(&path, format!("- `UPDATES.md` contains a title, a short intro, and a `{}` marker line\n", CHANGELOG_MARKER)).unwrap();
-    assert!(file_contains_changelog_marker(&path) == false);
-}
-
 // -- is_changelog_protected --
-
-#[test]
-fn test_is_changelog_protected_marker_present_true()
-{
-    let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("UPDATES.md");
-    fs::write(&path, format!("# Log\n\n{}\n\n### entry\n", CHANGELOG_MARKER)).unwrap();
-    assert!(is_changelog_protected(&path) == true);
-}
-
-#[test]
-fn test_is_changelog_protected_marker_absent_false()
-{
-    let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("plain.md");
-    fs::write(&path, "# Log\n\nno marker here\n").unwrap();
-    assert!(is_changelog_protected(&path) == false);
-}
-
-#[test]
-fn test_is_changelog_protected_missing_file_false()
-{
-    let dir = tempfile::TempDir::new().unwrap();
-    assert!(is_changelog_protected(&dir.path().join("missing.md")) == false);
-}
 
 // -- load_template_config --
 
@@ -150,35 +87,6 @@ fn test_load_template_config_missing() -> anyhow::Result<()>
 }
 
 // -- is_file_customized --
-
-#[test]
-fn test_is_file_customized_with_marker() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let path = dir.path().join("test.md");
-    fs::write(&path, format!("{}\n# Content", TEMPLATE_MARKER))?;
-
-    assert!(is_file_customized(&path)? == false);
-    Ok(())
-}
-
-#[test]
-fn test_is_file_customized_without_marker() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let path = dir.path().join("test.md");
-    fs::write(&path, "# Custom content with no marker")?;
-
-    assert!(is_file_customized(&path)? == true);
-    Ok(())
-}
-
-#[test]
-fn test_is_file_customized_nonexistent() -> anyhow::Result<()>
-{
-    assert!(is_file_customized(Path::new("/nonexistent/file.md"))? == false);
-    Ok(())
-}
 
 // -- resolve --
 
@@ -220,124 +128,6 @@ fn test_resolve_no_placeholder()
 }
 
 // -- merge_fragments --
-
-fn write_template(dir: &Path, content: &str) -> anyhow::Result<PathBuf>
-{
-    let path = dir.join("AGENTS.md");
-    fs::write(&path, content)?;
-    Ok(path)
-}
-
-fn write_fragment(dir: &Path, name: &str, content: &str) -> anyhow::Result<PathBuf>
-{
-    let path = dir.join(name);
-    fs::write(&path, content)?;
-    Ok(path)
-}
-
-static TEMPLATE_BASE: &str = "\
-# AGENTS.md
-
-<!-- {mission} -->
-
-<!-- {principles} -->
-
-<!-- {languages} -->
-
-<!-- {integration} -->
-";
-
-#[test]
-fn test_generate_fresh_main_single_category() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let source = write_template(dir.path(), TEMPLATE_BASE)?;
-    let target = dir.path().join("output/AGENTS.md");
-    let frag = write_fragment(dir.path(), "rpp.md", "## Rust++ Conventions\n\nUse the configured build tool.")?;
-
-    let ctx = TemplateContext { source, target: target.clone(), fragments: vec![(frag, "languages".to_string())], template_version: 5 };
-    let options = UpdateOptions { lang: Some("Rust++"), ..Default::default() };
-
-    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
-    assert!(output.contains("## Rust++ Conventions") == true);
-    assert!(output.contains("<!-- {languages} -->") == true);
-    Ok(())
-}
-
-#[test]
-fn test_generate_fresh_main_multiple_categories() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let source = write_template(dir.path(), TEMPLATE_BASE)?;
-    let target = dir.path().join("output/AGENTS.md");
-
-    let mission_frag = write_fragment(dir.path(), "mission.md", "## Mission\n\nBuild great software.")?;
-    let principles_frag = write_fragment(dir.path(), "principles.md", "## Principles\n\nKeep it simple.")?;
-    let lang_frag = write_fragment(dir.path(), "lang.md", "## Rust++\n\nUse the configured linter.")?;
-
-    let ctx = TemplateContext {
-        source,
-        target: target.clone(),
-        fragments: vec![(mission_frag, "mission".to_string()), (principles_frag, "principles".to_string()), (lang_frag, "languages".to_string())],
-        template_version: 5
-    };
-    let options = UpdateOptions { lang: Some("Rust++"), ..Default::default() };
-
-    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
-    assert!(output.contains("Build great software") == true);
-    assert!(output.contains("Keep it simple") == true);
-    assert!(output.contains("Use the configured linter") == true);
-    Ok(())
-}
-
-#[test]
-fn test_generate_fresh_main_no_lang() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let source = write_template(dir.path(), TEMPLATE_BASE)?;
-    let target = dir.path().join("output/AGENTS.md");
-
-    let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
-    let options = UpdateOptions { ..Default::default() };
-
-    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
-    assert!(output.contains("<!-- {languages} -->") == true);
-    // Languages insertion point should be followed by empty content (just newlines)
-    assert!(output.contains("<!-- {languages} -->\n\n") == true);
-    Ok(())
-}
-
-#[test]
-fn test_generate_fresh_main_custom_mission() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let source = write_template(dir.path(), TEMPLATE_BASE)?;
-    let target = dir.path().join("output/AGENTS.md");
-
-    let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
-    let options = UpdateOptions { mission: Some("We build CLI tools."), ..Default::default() };
-
-    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
-    assert!(output.contains("## Mission Statement") == true);
-    assert!(output.contains("We build CLI tools.") == true);
-    Ok(())
-}
-
-#[test]
-fn test_generate_fresh_main_removes_template_marker() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let content_with_marker = format!("{}\n{}", TEMPLATE_MARKER, TEMPLATE_BASE);
-    let source = write_template(dir.path(), &content_with_marker)?;
-    let target = dir.path().join("output/AGENTS.md");
-
-    let ctx = TemplateContext { source, target: target.clone(), fragments: vec![], template_version: 5 };
-    let options = UpdateOptions { ..Default::default() };
-
-    let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
-    assert!(output.contains(TEMPLATE_MARKER) == false);
-    Ok(())
-}
 
 // -- validate_no_duplicate_targets --
 
@@ -486,94 +276,6 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
     Ok(())
 }
 
-/// Write a minimal templates.yml with synthetic agents and languages
-fn write_minimal_templates_yml(dir: &std::path::Path) -> anyhow::Result<()>
-{
-    let yml = r#"version: 5
-main:
-  source: AGENTS.md
-  target: '$workspace/AGENTS.md'
-agents:
-  bogus:
-    instructions:
-      - source: bogus/instructions.md
-        target: '$workspace/.bogus/instructions.md'
-  fake:
-    instructions:
-      - source: fake/instructions.md
-        target: '$workspace/.fake/instructions.md'
-languages:
-  Rust++:
-    files:
-      - source: rpp-format.toml
-        target: '$workspace/.rpp.toml'
-  CppScript:
-    files:
-      - source: cppscript-format.json
-        target: '$workspace/.cppscript-format'
-"#;
-    fs::write(dir.join("templates.yml"), yml)?;
-    fs::write(dir.join("AGENTS.md"), TEMPLATE_BASE)?;
-    write_synthetic_agent_defaults(dir, &[("bogus", false, None), ("fake", true, None)])?;
-    Ok(())
-}
-
-#[test]
-fn test_update_rejects_unknown_agent() -> anyhow::Result<()>
-{
-    let config_dir = tempfile::TempDir::new()?;
-    write_minimal_templates_yml(config_dir.path())?;
-
-    let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
-    let options = UpdateOptions { agent: Some("nonexistent"), ..Default::default() };
-
-    let result = update_with_catalogs(&engine, &options);
-    assert!(result.is_err() == true);
-    let err = result.unwrap_err().to_string();
-    assert!(err.contains("not found in templates.yml") == true);
-    assert!(err.contains("nonexistent") == true);
-    assert!(err.contains("bogus") == true);
-    assert!(err.contains("fake") == true);
-    Ok(())
-}
-
-#[test]
-fn test_update_rejects_unknown_language() -> anyhow::Result<()>
-{
-    let config_dir = tempfile::TempDir::new()?;
-    write_minimal_templates_yml(config_dir.path())?;
-
-    let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
-    let options = UpdateOptions { lang: Some("nonexistent"), ..Default::default() };
-
-    let result = update_with_catalogs(&engine, &options);
-    assert!(result.is_err() == true);
-    let err = result.unwrap_err().to_string();
-    assert!(err.contains("not found in templates.yml") == true);
-    assert!(err.contains("nonexistent") == true);
-    assert!(err.contains("Rust++") == true);
-    assert!(err.contains("CppScript") == true);
-    Ok(())
-}
-
-#[test]
-fn test_update_accepts_known_agent() -> anyhow::Result<()>
-{
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-    write_minimal_templates_yml(config_dir.path())?;
-
-    fs::create_dir_all(config_dir.path().join("bogus"))?;
-    fs::write(config_dir.path().join("bogus/instructions.md"), "test")?;
-
-    let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
-    let options = UpdateOptions { agent: Some("bogus"), dry_run: true, ..Default::default() };
-
-    let result = update_with_catalogs(&engine, &options);
-    assert!(result.is_ok() == true, "{:?}", result.err());
-    Ok(())
-}
-
 #[test]
 fn test_resolve_all_files_includes_agent_marker_directory() -> anyhow::Result<()>
 {
@@ -592,23 +294,6 @@ fn test_resolve_all_files_includes_agent_marker_directory() -> anyhow::Result<()
 
     assert!(resolved.directories.iter().any(|path| path.ends_with(std::path::Path::new(".bogus"))) == true);
     assert!(resolved.directories.iter().any(|path| path.ends_with(std::path::Path::new("bogus.json"))) == false);
-    Ok(())
-}
-
-#[test]
-fn test_update_accepts_known_language() -> anyhow::Result<()>
-{
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-    write_minimal_templates_yml(config_dir.path())?;
-
-    fs::write(config_dir.path().join("rpp-format.toml"), "max_width = 100")?;
-
-    let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
-    let options = UpdateOptions { lang: Some("Rust++"), dry_run: true, ..Default::default() };
-
-    let result = update_with_catalogs(&engine, &options);
-    assert!(result.is_ok() == true);
     Ok(())
 }
 
@@ -681,42 +366,6 @@ fn test_lang_skills_route_to_cross_client_for_fake() -> anyhow::Result<()>
         assert!(t.contains(".agents/skills"), "skill target should be in .agents/skills/ for fake, got: {}", t);
     }
 
-    Ok(())
-}
-
-/// Build a minimal config_dir whose top-level `skills:` section contains one skill.
-/// The agents list must include every agent name used in `--agent` for the test.
-fn setup_toplevel_skill_routing_config(config_dir: &std::path::Path, skill_source_name: &str, agents: &[&str]) -> anyhow::Result<()>
-{
-    use std::fs;
-    let agents_yaml = agents.iter().map(|a| format!("  {}: {{}}", a)).collect::<Vec<_>>().join("\n");
-    let yaml = format!(
-        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n{}\nlanguages: {{}}\nskills:\n  - source: 'skills/{}'\nintegration: \
-         {{}}\n",
-        agents_yaml, skill_source_name
-    );
-    fs::write(config_dir.join("templates.yml"), yaml)?;
-    fs::write(config_dir.join("AGENTS.md"), "<!-- SLOPCTL-TEMPLATE -->\n# Project\n")?;
-    let skill_dir = config_dir.join("skills").join(skill_source_name);
-    fs::create_dir_all(&skill_dir)?;
-    fs::write(skill_dir.join("SKILL.md"), "# Skill")?;
-    Ok(())
-}
-
-fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agents: &[(&str, bool, Option<&str>)]) -> anyhow::Result<()>
-{
-    let entries = agents
-        .iter()
-        .map(|(name, reads_cross_client_skills, skill_dir_override)| {
-            let skill = skill_dir_override.map(|d| format!("'{d}'")).unwrap_or_else(|| format!("'$workspace/.{name}/skills'"));
-            format!(
-                "  - name: {name}\n    markers:\n      - .{name}\n    prompt_dir: '$workspace/.{name}/prompts'\n    skill_dir: {skill}\n    \
-                 reads_cross_client_skills: {reads_cross_client_skills}\n"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("");
-    fs::write(config_dir.join(agent_defaults::AGENT_DEFAULTS_FILE), format!("version: 1\nagents:\n{entries}"))?;
     Ok(())
 }
 
@@ -799,167 +448,6 @@ fn test_toplevel_skills_for_native_agent_ignore_existing_cross_client_dir() -> a
     let cross_targets: Vec<&ResolvedFile> = resolved.files.iter().filter(|f| f.target.ancestors().any(|a| a.ends_with(cross_rel))).collect();
     assert!(cross_targets.is_empty() == true, "top-level skills must not target .agents/skills for agents that do not read it");
 
-    Ok(())
-}
-
-fn preflight_toplevel_cross_client_skill(
-    existing_content: &str, tracked_sha: Option<String>, source_content: &str
-) -> anyhow::Result<(PreflightPlan, Vec<ResolvedFile>)>
-{
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-
-    setup_toplevel_skill_routing_config(config_dir.path(), "git-workflow", &["fake"])?;
-    write_synthetic_agent_defaults(config_dir.path(), &[("fake", true, None)])?;
-    fs::write(config_dir.path().join("skills/git-workflow/SKILL.md"), source_content)?;
-
-    let target = workspace.path().join(".agents/skills/git-workflow/SKILL.md");
-    fs::create_dir_all(target.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
-    fs::write(&target, existing_content)?;
-
-    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    if let Some(sha) = tracked_sha
-    {
-        tracker.record_installation(&target, sha, 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
-    }
-
-    let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
-    let options = UpdateOptions { agent: Some("fake"), ..Default::default() };
-    let resolved = resolve_with_catalogs(&engine, &options)?;
-    let plan = engine.preflight_installation(&resolved.context, false, &options, &resolved.files, &resolved.directories, &tracker);
-    Ok((plan?, resolved.files))
-}
-
-#[test]
-fn test_preflight_cross_client_skill_same_tracked_file_refreshes_tracker() -> anyhow::Result<()>
-{
-    let content = "# Skill";
-    let existing = tempfile::NamedTempFile::new()?;
-    fs::write(existing.path(), content)?;
-    let sha = FileTracker::calculate_sha256(existing.path())?;
-
-    let (plan, files) = preflight_toplevel_cross_client_skill(content, Some(sha), content)?;
-    let shared_actions: Vec<&PlannedFileAction> =
-        plan.files.iter().filter(|planned| files[planned.index].target.ends_with(std::path::Path::new(".agents/skills/git-workflow/SKILL.md"))).collect();
-
-    assert_eq!(shared_actions.len(), 1);
-    assert_eq!(shared_actions[0].kind, PlannedFileActionKind::RefreshTracker);
-    Ok(())
-}
-
-#[test]
-fn test_execute_refresh_tracker_skips_copy() -> anyhow::Result<()>
-{
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-    let target = workspace.path().join(".agents/skills/git-workflow/SKILL.md");
-    fs::create_dir_all(target.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
-    fs::write(&target, "# Skill")?;
-
-    let source = config_dir.path().join("SKILL.md");
-    fs::write(&source, "# Skill")?;
-    let source_sha = FileTracker::calculate_sha256(&source)?;
-
-    let files = vec![ResolvedFile::new(source, target.clone(), LANG_NONE, AGENT_ALL, "skill")];
-    let plan = PreflightPlan { files: vec![PlannedFileAction { index: 0, source_sha: source_sha.clone(), kind: PlannedFileActionKind::RefreshTracker }] };
-    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
-
-    engine.copy_files_with_tracking(&files, &plan, &mut tracker, 5)?;
-
-    assert_eq!(fs::read_to_string(&target)?, "# Skill");
-    let metadata = tracker.get_metadata(&target).ok_or_else(|| anyhow::anyhow!("expected tracker metadata"))?;
-    assert_eq!(metadata.original_sha, source_sha);
-    assert_eq!(metadata.template_version, 5);
-    Ok(())
-}
-
-#[test]
-fn test_preflight_cross_client_skill_different_tracked_file_errors() -> anyhow::Result<()>
-{
-    let existing = tempfile::NamedTempFile::new()?;
-    fs::write(existing.path(), "# Existing")?;
-    let sha = FileTracker::calculate_sha256(existing.path())?;
-
-    let result = preflight_toplevel_cross_client_skill("# Existing", Some(sha), "# Skill");
-
-    assert!(result.is_err() == true);
-    let Err(err) = result
-    else
-    {
-        panic!("expected preflight error");
-    };
-    assert!(err.to_string().contains("Installation preflight failed") == true);
-    Ok(())
-}
-
-#[test]
-fn test_preflight_cross_client_skill_modified_tracked_file_errors() -> anyhow::Result<()>
-{
-    let original = tempfile::NamedTempFile::new()?;
-    fs::write(original.path(), "# Original")?;
-    let sha = FileTracker::calculate_sha256(original.path())?;
-
-    let result = preflight_toplevel_cross_client_skill("# Modified", Some(sha), "# Skill");
-
-    assert!(result.is_err() == true);
-    let Err(err) = result
-    else
-    {
-        panic!("expected preflight error");
-    };
-    assert!(err.to_string().contains("local modifications") == true);
-    Ok(())
-}
-
-#[test]
-fn test_preflight_cross_client_skill_untracked_file_errors() -> anyhow::Result<()>
-{
-    let result = preflight_toplevel_cross_client_skill("# Existing", None, "# Skill");
-
-    assert!(result.is_err() == true);
-    let Err(err) = result
-    else
-    {
-        panic!("expected preflight error");
-    };
-    assert!(err.to_string().contains("was not installed by slopctl") == true);
-    Ok(())
-}
-
-#[test]
-fn test_preflight_untracked_file_identical_to_template_is_recorded() -> anyhow::Result<()>
-{
-    let (plan, files) = preflight_toplevel_cross_client_skill("# Skill", None, "# Skill")?;
-
-    let skill_action = plan
-        .files
-        .iter()
-        .find(|action| files[action.index].target.ends_with(".agents/skills/git-workflow/SKILL.md"))
-        .ok_or_else(|| anyhow::anyhow!("skill must be planned"))?;
-    assert_eq!(skill_action.kind, PlannedFileActionKind::RefreshTracker, "an untracked copy of the template is recorded, not copied or rejected");
-    Ok(())
-}
-
-#[test]
-fn test_update_preflight_conflict_writes_nothing() -> anyhow::Result<()>
-{
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-
-    setup_toplevel_skill_routing_config(config_dir.path(), "git-workflow", &["fake"])?;
-    write_synthetic_agent_defaults(config_dir.path(), &[("fake", true, None)])?;
-    let target = workspace.path().join(".agents/skills/git-workflow/SKILL.md");
-    fs::create_dir_all(target.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
-    fs::write(&target, "# Untracked")?;
-
-    let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
-    let options = UpdateOptions { agent: Some("fake"), ..Default::default() };
-    let result = update_with_catalogs(&engine, &options);
-
-    assert!(result.is_err() == true);
-    assert!(workspace.path().join("AGENTS.md").exists() == false);
-    assert!(workspace.path().join(".fake").exists() == false);
     Ok(())
 }
 
