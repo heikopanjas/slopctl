@@ -91,37 +91,24 @@ fn test_load_template_config_missing() -> anyhow::Result<()>
 // -- resolve --
 
 /// Engine whose workspace and home directory are the given paths
-fn engine_at(workspace: &str, home: &str) -> TemplateEngine
+fn engine_at(workspace: &str) -> TemplateEngine
 {
-    TemplateEngine::new(&crate::TemplateManager {
-        workspace: PathBuf::from(workspace),
-        home: PathBuf::from(home),
-        ..crate::test_support::manager(Path::new("/config"))
-    })
+    TemplateEngine::new(&crate::TemplateManager { workspace: PathBuf::from(workspace), ..crate::test_support::manager(Path::new("/config")) })
 }
 
 #[test]
 fn test_resolve_workspace()
 {
-    let engine = engine_at("/projects/myapp", "/home/user");
+    let engine = engine_at("/projects/myapp");
 
     let result = engine.resolve("$workspace/AGENTS.md");
     assert_eq!(result, PathBuf::from("/projects/myapp/AGENTS.md"));
 }
 
 #[test]
-fn test_resolve_userprofile()
-{
-    let engine = engine_at("/projects/myapp", "/home/user");
-
-    let result = engine.resolve("$userprofile/.bogus/prompts/init.md");
-    assert_eq!(result, PathBuf::from("/home/user/.bogus/prompts/init.md"));
-}
-
-#[test]
 fn test_resolve_no_placeholder()
 {
-    let engine = engine_at("/projects/myapp", "/home/user");
+    let engine = engine_at("/projects/myapp");
 
     let result = engine.resolve("relative/path.md");
     assert_eq!(result, PathBuf::from("relative/path.md"));
@@ -167,7 +154,7 @@ fn test_validate_same_source_different_targets()
 #[test]
 fn test_resolve_cross_client_skill_dir()
 {
-    let engine = engine_at("/projects/myapp", "/home/user");
+    let engine = engine_at("/projects/myapp");
 
     let result = engine.resolve(crate::agent_defaults::CROSS_CLIENT_SKILL_DIR);
     assert_eq!(result, PathBuf::from("/projects/myapp/.agents/skills"));
@@ -176,11 +163,11 @@ fn test_resolve_cross_client_skill_dir()
 #[test]
 fn test_skill_base_dir_with_agent_uses_agent_specific() -> anyhow::Result<()>
 {
-    let engine = engine_at("/projects/myapp", "/home/user");
+    let engine = engine_at("/projects/myapp");
 
     let catalog = crate::agent_defaults::parse_agent_catalog(
         r#"
-version: 1
+version: 2
 agents:
   - name: bogus
     markers:
@@ -199,7 +186,7 @@ agents:
 #[test]
 fn test_skill_base_dir_without_agent_uses_cross_client()
 {
-    let engine = engine_at("/projects/myapp", "/home/user");
+    let engine = engine_at("/projects/myapp");
 
     let result = engine.resolve(crate::agent_defaults::CROSS_CLIENT_SKILL_DIR);
     assert!(result.to_string_lossy().contains(".agents/skills") == true);

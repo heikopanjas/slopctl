@@ -534,7 +534,7 @@ impl FileTracker
         self.metadata.get_mut(&relative_key).is_some_and(|meta| meta.release_owner(kind, name))
     }
 
-    /// Returns true when a path lies outside the workspace (e.g. a `$userprofile` skill target)
+    /// Returns true when a path lies outside the workspace (a file an older slopctl installed into the home directory)
     ///
     /// Such files are shared with other projects and the user's own setup, so workspace
     /// commands may install and refresh them but never delete them (`docs/SPEC.md`, SPEC-25).

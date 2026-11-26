@@ -93,7 +93,6 @@ pub struct MainConfig
 /// The optional `target` field overrides the default install directory:
 /// - Absent: inferred from install context (agent/language routing)
 /// - `"$workspace"`: agent's workspace skill dir, or `.agents/skills/` if no agent
-/// - `"$userprofile"`: agent's userprofile skill dir, or `~/.agents/skills/` if no agent
 /// - Any full path (e.g. `"$workspace/.agents/skills"`): resolved as-is
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillDefinition
@@ -168,7 +167,35 @@ impl TemplateConfig
         let config_path = config_dir.join("templates.yml");
         require!(config_path.exists() == true, Err(anyhow::anyhow!("templates.yml not found in global template directory")));
         // A templates.yml that exists but cannot be read is reported like an invalid one.
-        crate::utils::read_yaml(&config_path)
+        crate::utils::read_yaml(&config_path).and_then(|config: Self| config.reject_userprofile_targets().map(|()| config))
+    }
+
+    /// Fails when any target uses the removed `$userprofile` placeholder: slopctl installs only into the workspace
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the first such target
+    fn reject_userprofile_targets(&self) -> Result<()>
+    {
+        let mappings = self
+            .preamble
+            .iter()
+            .chain(&self.principles)
+            .chain(&self.mission)
+            .chain(self.languages.values().flat_map(|lang| &lang.files))
+            .chain(self.shared.values().flat_map(|group| &group.files))
+            .chain(self.integration.values().flat_map(|group| &group.files))
+            .chain(self.agents.values().flat_map(|agent| agent.instructions.iter().chain(&agent.prompts)))
+            .map(|mapping| mapping.target.as_str());
+        let directories = self.agents.values().flat_map(|agent| &agent.directories).map(|directory| directory.target.as_str());
+        let skills = self.skill_lists().flatten().filter_map(|skill| skill.target.as_deref());
+        self.main
+            .iter()
+            .map(|main| main.target.as_str())
+            .chain(mappings)
+            .chain(directories)
+            .chain(skills)
+            .try_for_each(|target| crate::agent_defaults::reject_userprofile(target, "templates.yml target"))
     }
 
     /// The skill lists that install into shared skill directories: top-level, languages, shared
@@ -495,8 +522,8 @@ impl BillOfMaterials
 
     /// Resolve a target path placeholder to an actual workspace path
     ///
-    /// Only resolves $workspace placeholders. Returns None for $userprofile
-    /// and $instructions placeholders (those are not project-specific files).
+    /// Only resolves $workspace placeholders. Returns None for $instructions
+    /// placeholders (fragments merged into AGENTS.md, not standalone files).
     ///
     /// # Arguments
     ///
@@ -507,12 +534,6 @@ impl BillOfMaterials
     /// Some(PathBuf) if the path is workspace-relative, None otherwise
     pub fn resolve_workspace_path(target: &str) -> Option<PathBuf>
     {
-        // Skip userprofile paths (user-global, not project-specific)
-        if target.contains("$userprofile")
-        {
-            return None;
-        }
-
         // Skip instruction fragments (merged into AGENTS.md, not standalone files)
         if target.contains("$instructions")
         {

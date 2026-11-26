@@ -205,7 +205,6 @@ pub(crate) fn manager_in(config_dir: impl Into<std::path::PathBuf>, workspace: i
         global_dir: None,
         github:     offline_github(),
         workspace:  workspace.into(),
-        home:       test_home(),
         ui:         silent_ui(),
         env:        |_| None,
         now:        fixed_now
@@ -220,13 +219,6 @@ pub(crate) fn manager(config_dir: impl Into<std::path::PathBuf>) -> crate::Templ
     let config_dir = config_dir.into();
     let workspace = config_dir.join("workspace");
     manager_in(config_dir, workspace)
-}
-
-/// Home directory shared by tests: an empty temporary directory, created once per test run
-fn test_home() -> std::path::PathBuf
-{
-    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    HOME.get_or_init(|| tempfile::TempDir::new().expect("create a temporary home directory")).path().to_path_buf()
 }
 
 /// Builds a GitHub-style tarball containing a file at `repo_relative_path`
@@ -309,7 +301,7 @@ pub(crate) fn write_minimal_catalog(config_dir: &std::path::Path)
     std::fs::write(config_dir.join("AGENTS.md"), "# Project\n").expect("write AGENTS.md");
     std::fs::write(
         config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+        "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
          reads_cross_client_skills: true\n"
     )
     .expect("write agent-defaults.yml");
@@ -349,7 +341,7 @@ pub(crate) fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agent
         })
         .collect::<Vec<_>>()
         .join("");
-    std::fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), format!("version: 1\nagents:\n{entries}"))?;
+    std::fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), format!("version: 2\nagents:\n{entries}"))?;
     Ok(())
 }
 

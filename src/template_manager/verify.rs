@@ -484,12 +484,7 @@ fn collect_language_duplicate_target_issues(config: &TemplateConfig) -> Vec<Stri
 /// and stripping `$instructions` markers, for use in duplicate-target reporting only.
 fn resolve_target(target: &str, _config_dir: &Path) -> PathBuf
 {
-    let normalized = target
-        .replace("$workspace/", "")
-        .replace("$workspace\\", "")
-        .replace("$instructions", "<instructions>")
-        .replace("$userprofile/", "")
-        .replace("$userprofile\\", "");
+    let normalized = target.replace("$workspace/", "").replace("$workspace\\", "").replace("$instructions", "<instructions>");
     PathBuf::from(normalized)
 }
 

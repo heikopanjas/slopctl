@@ -41,13 +41,9 @@ impl TemplateEngine
     /// semantically consistent with the `None` case and avoids routing skills to a
     /// native agent dir when the agent also scans the cross-client dir.
     ///
-    /// Bare `"$userprofile"` resolves to the agent's userprofile skill dir, or to
-    /// `~/.agents/skills` as fallback. Use this when
-    /// you explicitly want a user-global (not workspace-local) installation.
-    ///
     /// Any full path (e.g. `"$workspace/.agents/skills"`) is resolved via
     /// `resolve` as-is. `None` also falls back to `default`.
-    fn resolve_skill_target(&self, run: &Resolution, target: Option<&str>, default: &Path) -> PathBuf
+    fn resolve_skill_target(&self, target: Option<&str>, default: &Path) -> PathBuf
     {
         let Some(t) = target
         else
@@ -63,15 +59,6 @@ impl TemplateEngine
             return default.to_path_buf();
         }
 
-        if t == agent_defaults::PLACEHOLDER_USERPROFILE
-        {
-            let raw = run
-                .agent
-                .map(|agent_name| agent_defaults::get_effective_userprofile_skill_dir_from_catalog(run.agent_catalog, agent_name))
-                .unwrap_or_else(|| agent_defaults::USERPROFILE_SKILL_DIR.to_string());
-            return self.resolve(&raw);
-        }
-
         self.resolve(t)
     }
 
@@ -81,7 +68,7 @@ impl TemplateEngine
     /// skills without `target` use `default`. Returns a `Vec` of `(dir, skills)`
     /// pairs in insertion order, preserving the original skill ordering within each group.
     pub(super) fn group_skills_by_target<'s>(
-        &self, run: &Resolution, skills: &'s [bom::SkillDefinition], default: &Path
+        &self, _run: &Resolution, skills: &'s [bom::SkillDefinition], default: &Path
     ) -> Vec<(PathBuf, Vec<&'s bom::SkillDefinition>)>
     {
         let mut order: Vec<PathBuf> = Vec::new();
@@ -89,7 +76,7 @@ impl TemplateEngine
 
         for skill in skills
         {
-            let dir = self.resolve_skill_target(run, skill.target.as_deref(), default);
+            let dir = self.resolve_skill_target(skill.target.as_deref(), default);
             if map.contains_key(&dir) == false
             {
                 order.push(dir.clone());
@@ -132,23 +119,16 @@ impl TemplateEngine
         {
             dirs.push(cross_client_dir.clone());
         }
-        // Native-only agents with a `$userprofile` skill dir get no workspace copy.
         dirs.extend(
             installed
                 .iter()
                 .filter(|agent_name| reads_cross_client(agent_name) == false)
                 .filter_map(|agent_name| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent_name))
-                .filter(|raw_skill_dir| raw_skill_dir.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true)
                 .map(|raw_skill_dir| self.resolve(raw_skill_dir))
         );
+        // Every installed agent contributes the cross-client dir or its own workspace skill dir, so the list is never empty.
         let mut seen = HashSet::new();
         dirs.retain(|dir| seen.insert(dir.clone()) == true);
-
-        if dirs.is_empty() == true
-        {
-            dirs.push(cross_client_dir);
-        }
-
         dirs
     }
 

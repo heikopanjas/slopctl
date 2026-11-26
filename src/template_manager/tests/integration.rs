@@ -121,7 +121,7 @@ mission:
         // ── agent-defaults.yml ───────────────────────────────────────────
         fs::write(
             d.join(AGENT_DEFAULTS_FILE),
-            r#"version: 1
+            r#"version: 2
 agents:
   - name: bogus
     markers:
@@ -2548,25 +2548,6 @@ fn test_remove_agent_never_deletes_agents_md_named_by_an_agent() -> anyhow::Resu
 }
 
 #[test]
-fn test_remove_agent_skips_a_skill_dir_in_the_user_profile() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let defaults = fs::read_to_string(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE))?
-        .replace("skill_dir: '$workspace/.bogus/skills'", "skill_dir: '$userprofile/.bogus/skills'");
-    fs::write(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE), defaults)?;
-    let manager = fixture.manager();
-    let shared = manager.home.join(".bogus/skills/shared/SKILL.md");
-    fs::create_dir_all(shared.with_file_name(""))?;
-    fs::write(&shared, "# Shared\n")?;
-    fs::create_dir_all(fixture.workspace().path().join(".bogus"))?;
-
-    manager.remove(Some("bogus"), None, true, false, &mut no_answers())?;
-    assert!(shared.is_file() == true, "skills in the user profile are shared by other projects");
-    fs::remove_dir_all(manager.home.join(".bogus"))?;
-    Ok(())
-}
-
-#[test]
 fn test_remove_source_previews_reports_and_forgets_deleted_files() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
@@ -2807,7 +2788,7 @@ fn test_verify_compares_a_git_baseline_by_commit() -> anyhow::Result<()>
                 ("AGENTS.md", "# Project\n"),
                 (
                     AGENT_DEFAULTS_FILE,
-                    "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+                    "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
                      $workspace/.bogus/skills\n    reads_cross_client_skills: false\n"
                 )
             ]
@@ -2959,55 +2940,49 @@ fn init_options<'a>(agent: Option<&'a str>, lang: Option<&'a str>) -> UpdateOpti
 fn test_init_places_skills_with_explicit_targets() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
-    fixture.cache_skill("profile-skill-engine")?;
     fixture.cache_skill("custom-skill-engine")?;
     fs::write(fixture.config_dir.path().join("single-skill-engine.md"), "# Single file skill\n")?;
     fixture.edit_catalog(|catalog| {
         catalog.replace(
             "skills:\n  - source: 'skills/git-workflow'\n",
-            "skills:\n  - source: 'skills/git-workflow'\n  - source: 'skills/profile-skill-engine'\n    target: '$userprofile'\n  - source: \
-             'skills/custom-skill-engine'\n    target: '$workspace/.custom/skills'\n  - source: single-skill-engine.md\n  - source: skills/ghost-engine\n"
+            "skills:\n  - source: 'skills/git-workflow'\n  - source: 'skills/custom-skill-engine'\n    target: '$workspace/.custom/skills'\n  - source: \
+             single-skill-engine.md\n  - source: skills/ghost-engine\n"
         )
     })?;
-    let manager = fixture.manager();
     let workspace = fixture.workspace().path();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     assert!(workspace.join(".custom/skills/custom-skill-engine/SKILL.md").is_file() == true);
     assert!(workspace.join(".agents/skills/single-skill-engine.md/single-skill-engine.md").is_file() == true, "a file skill is named after the file");
-    assert!(manager.home.join(".agents/skills/profile-skill-engine/SKILL.md").is_file() == true, "the user profile fallback");
 
     let other = IntegrationFixture::new()?;
     fs::copy(fixture.config_dir.path().join("templates.yml"), other.config_dir.path().join("templates.yml"))?;
-    other.cache_skill("profile-skill-engine")?;
     other.cache_skill("custom-skill-engine")?;
     fs::write(other.config_dir.path().join("single-skill-engine.md"), "# Single file skill\n")?;
     other.init(None, Some("Rust++"))?;
-    fs::remove_dir_all(manager.home.join(".agents/skills/profile-skill-engine"))?;
     Ok(())
 }
 
 #[test]
-fn test_native_agent_with_a_profile_skill_dir_gets_language_skills_in_the_shared_dir() -> anyhow::Result<()>
+fn test_userprofile_targets_and_skill_dirs_are_rejected() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
-    let defaults = fixture.config_dir.path().join(AGENT_DEFAULTS_FILE);
-    let content = fs::read_to_string(&defaults)?;
-    fs::write(
-        &defaults,
-        format!(
-            "{content}  - name: zed\n    markers:\n      - .zed\n    prompt_dir: '$workspace/.zed/prompts'\n    skill_dir: '$userprofile/.zed-engine/skills'\n    \
-             reads_cross_client_skills: false\n"
-        )
-    )?;
-    fixture.edit_catalog(|catalog| catalog.replace("  foobar: {}\n", "  foobar: {}\n  zed: {}\n"))?;
-    let manager = fixture.manager();
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n    target: '$userprofile'\n")
+    })?;
+    let skill_target = fixture.init(Some("fake"), Some("Rust++"));
+    assert!(skill_target.is_err_and(|e| e.to_string().contains("templates.yml target '$userprofile' uses $userprofile, which is no longer supported")) == true);
+    assert!(fixture.workspace().path().join("AGENTS.md").exists() == false, "nothing is installed");
 
-    fixture.init(Some("zed"), Some("Rust++"))?;
-    assert!(fixture.workspace().path().join(".agents/skills/rpp-coding-conventions/SKILL.md").is_file() == true);
-    fixture.init_force(Some("zed"), None)?;
-    assert!(manager.home.join(".zed-engine/skills/rpp-coding-conventions/SKILL.md").is_file() == true, "hydrated into the profile dir");
-    fs::remove_dir_all(manager.home.join(".zed-engine"))?;
+    let other = IntegrationFixture::new()?;
+    let defaults = fs::read_to_string(other.config_dir.path().join(AGENT_DEFAULTS_FILE))?
+        .replace("skill_dir: '$workspace/.bogus/skills'", "skill_dir: '$userprofile/.bogus/skills'");
+    fs::write(other.config_dir.path().join(AGENT_DEFAULTS_FILE), defaults)?;
+    let removal = other.manager().remove(Some("bogus"), None, true, false, &mut no_answers());
+    assert!(
+        removal.is_err_and(|e| e.to_string().contains("no longer supported: slopctl installs only into the workspace")) == true,
+        "even remove refuses the catalog"
+    );
     Ok(())
 }
 

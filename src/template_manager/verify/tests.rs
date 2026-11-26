@@ -217,7 +217,7 @@ fn test_collect_duplicate_target_issues_instructions_exempt() -> anyhow::Result<
 }
 
 const CATALOG_TEMPLATES: &str = "version: 5\nagents:\n  bogus:\n    instructions:\n      - source: bogus.md\n        target: $workspace/BOGUS.md\nlanguages: {}\n";
-const CATALOG_DEFAULTS: &str = "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+const CATALOG_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
                                 $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
 
 /// Writes shipped catalogs plus an optional `fake` workspace overlay and loads the effective catalogs

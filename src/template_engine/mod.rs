@@ -76,20 +76,18 @@ pub struct TemplateEngine
     config_dir: PathBuf,
     github:     github::GitHub,
     workspace:  PathBuf,
-    home:       PathBuf,
     ui:         Ui
 }
 
 impl TemplateEngine
 {
-    /// Creates an engine for a manager's template cache, GitHub access, workspace, home directory, and output sink
+    /// Creates an engine for a manager's template cache, GitHub access, workspace, and output sink
     pub fn new(manager: &crate::TemplateManager) -> Self
     {
         Self {
             config_dir: manager.config_dir.clone(),
             github:     manager.github.clone(),
             workspace:  manager.workspace.clone(),
-            home:       manager.home.clone(),
             ui:         manager.ui.clone()
         }
     }

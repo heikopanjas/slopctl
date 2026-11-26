@@ -209,7 +209,7 @@ fn test_apply_layers_merges_agent_defaults_by_name()
     let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nagents:\n  fake: {}\n");
     fs::write(
         layer_cache_dir(&fixture.config_dir, "fake-layer").join(AGENT_DEFAULTS_FILE),
-        "version: 1\nagents:\n  - name: fake\n    markers: [.fake]\n    prompt_dir: $workspace/.fake/prompts\n    skill_dir: $workspace/.fake/skills\n    \
+        "version: 2\nagents:\n  - name: fake\n    markers: [.fake]\n    prompt_dir: $workspace/.fake/prompts\n    skill_dir: $workspace/.fake/skills\n    \
          reads_cross_client_skills: true\n"
     )
     .unwrap();
@@ -335,7 +335,7 @@ fn test_apply_layers_records_a_replaced_main_template_and_agent_defaults() -> an
 {
     let fixture = Fixture::new();
     let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n");
-    let defaults = "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+    let defaults = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
                     $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
     fs::write(layer_cache_dir(&fixture.config_dir, "fake-layer").join(AGENT_DEFAULTS_FILE), defaults)?;
 

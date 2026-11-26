@@ -347,7 +347,7 @@ fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
     std::fs::write(workspace.path().join("AGENTS.md"), "# Project\n## Rules\nDo X.\nNever do X.\n")?;
     std::fs::write(
         config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
+        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
          '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
     )?;
     std::fs::write(
@@ -394,7 +394,7 @@ fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
     std::fs::write(workspace.path().join("AGENTS.md"), "# Clean file\n")?;
     std::fs::write(
         config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
+        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
          '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
     )?;
     std::fs::write(

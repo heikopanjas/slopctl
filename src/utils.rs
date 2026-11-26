@@ -153,7 +153,11 @@ pub(crate) struct CatalogKind
     /// One entry, e.g. `agent`
     pub entry:     &'static str,
     /// An entry in the duplicate-name error, e.g. `agent defaults entry`
-    pub duplicate: &'static str
+    pub duplicate: &'static str,
+    /// The schema version this slopctl reads
+    pub version:   u32,
+    /// Command that fetches a current copy, e.g. `agents`
+    pub command:   &'static str
 }
 
 /// Loads `file` from `dir` and validates it as a defaults catalog
@@ -178,14 +182,19 @@ pub(crate) fn parse_catalog<T: DeserializeOwned>(content: &str, validate: fn(&T)
     serde_yaml::from_str(content).map_err(anyhow::Error::from).and_then(|catalog| validate(&catalog).map(|()| catalog))
 }
 
-/// Checks the parts every defaults catalog shares: version 1, at least one entry, and unique non-empty names
+/// Checks the parts every defaults catalog shares: the expected version, at least one entry, and unique non-empty names
 ///
 /// # Errors
 ///
 /// Returns an error naming the first problem, worded for `kind`
 pub(crate) fn validate_named_entries(version: u32, names: &[&str], kind: &CatalogKind) -> Result<()>
 {
-    require!(version == 1, Err(anyhow::anyhow!("unsupported {} version: {}", kind.catalog, version)));
+    require!(
+        version == kind.version,
+        Err(anyhow::anyhow!(
+            "unsupported {} version: {} (this slopctl reads version {}; run 'slopctl {} --update')", kind.catalog, version, kind.version, kind.command
+        ))
+    );
     require!(names.is_empty() == false, Err(anyhow::anyhow!("{} catalog must contain at least one {}", kind.catalog, kind.entry)));
 
     let mut seen = std::collections::HashSet::new();

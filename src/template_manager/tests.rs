@@ -69,7 +69,7 @@ fn test_download_or_copy_templates_local_refetch_drops_stale_files() -> anyhow::
 
     let manager = crate::test_support::manager(config_dir.clone());
     manager.download_or_copy_templates(&source.path().to_string_lossy())?;
-    fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "version: 1\nagents: []\n")?;
+    fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "version: 2\nagents: []\n")?;
 
     fs::remove_file(source.path().join("skills/review/old.md"))?;
     manager.download_or_copy_templates(&source.path().to_string_lossy())?;
@@ -159,7 +159,6 @@ fn test_new_reads_the_process_environment_and_clock() -> anyhow::Result<()>
     assert_eq!(manager.config_dir, crate::utils::global_cache_dir(&home, std::env::var("XDG_CACHE_HOME").ok()));
     assert_eq!(manager.global_dir, Some(crate::config::Config::get_global_dir(&home, std::env::var("XDG_CONFIG_HOME").ok())));
     assert_eq!(manager.workspace, std::env::current_dir()?);
-    assert_eq!(manager.home, home);
     assert_eq!((manager.env)("PATH"), std::env::var("PATH").ok(), "the lookup reads the process environment");
     assert!(chrono::DateTime::parse_from_rfc3339(&(manager.now)()).is_ok() == true, "the clock reports RFC 3339 timestamps");
     Ok(())

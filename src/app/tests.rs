@@ -222,7 +222,7 @@ fn test_completions_write_to_the_ui_stdout() -> Result<()>
 
 // -- commands through `run` --
 
-const AGENT_DEFAULTS: &str = "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+const AGENT_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
                               $workspace/.bogus/skills\n    reads_cross_client_skills: false\n";
 const MODEL_DEFAULTS: &str = "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://127.0.0.1:1/api/chat\n    models_endpoint: \
                               http://127.0.0.1:1/api/tags\n    default_model: test-model\n";

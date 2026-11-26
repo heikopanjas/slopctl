@@ -32,7 +32,7 @@ fn setup_config_with_git_hook(config_dir: &Path, include_hook: bool) -> anyhow::
     fs::create_dir_all(&rpp_skill)?;
     fs::write(rpp_skill.join("SKILL.md"), "# Rust++ Conventions\n")?;
 
-    let defaults = "version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
+    let defaults = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
                     '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
     fs::write(config_dir.join(agent_defaults::AGENT_DEFAULTS_FILE), defaults)?;
     Ok(())

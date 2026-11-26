@@ -3,7 +3,7 @@ use tempfile::TempDir;
 use super::*;
 
 const SHIPPED_TEMPLATES: &str = "version: 5\nagents:\n  bogus: {}\nlanguages: {}\n";
-const SHIPPED_DEFAULTS: &str = "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+const SHIPPED_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
                                 $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
 const FAKE_OVERLAY: &str = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: \
                             false\ninstructions:\n  - source: instructions.md\n    target: $workspace/FAKE.md\nskills:\n  - source: skills/helper/\n";
@@ -23,9 +23,9 @@ fn write_overlay(root: &Path, name: &str, content: &str)
     fs::write(dir.join(AGENT_OVERLAY_FILE), content).unwrap();
 }
 
-fn parse(content: &str, scope: ConfigScope) -> Result<(AgentDefaultsEntry, AgentConfig)>
+fn parse(content: &str) -> Result<(AgentDefaultsEntry, AgentConfig)>
 {
-    parse_overlay(content, "fake", Path::new("/tmp/overlay/fake"), scope)
+    parse_overlay(content, "fake", Path::new("/tmp/overlay/fake"))
 }
 
 #[test]
@@ -132,20 +132,20 @@ fn test_load_overlay_root_missing_agent_yml_errors()
 #[test]
 fn test_parse_overlay_missing_name_uses_directory_name()
 {
-    let (defaults, _) = parse(FAKE_OVERLAY, ConfigScope::Workspace).unwrap();
+    let (defaults, _) = parse(FAKE_OVERLAY).unwrap();
     assert_eq!(defaults.name, "fake");
 }
 
 #[test]
 fn test_parse_overlay_name_mismatch_errors()
 {
-    assert!(parse(&format!("name: other\n{}", FAKE_OVERLAY), ConfigScope::Workspace).is_err() == true);
+    assert!(parse(&format!("name: other\n{}", FAKE_OVERLAY)).is_err() == true);
 }
 
 #[test]
 fn test_parse_overlay_unknown_key_errors()
 {
-    let err = parse(&format!("{}skils: []\n", FAKE_OVERLAY), ConfigScope::Workspace).unwrap_err().to_string();
+    let err = parse(&format!("{}skils: []\n", FAKE_OVERLAY)).unwrap_err().to_string();
     assert!(err.contains("skils") == true);
 }
 
@@ -153,41 +153,41 @@ fn test_parse_overlay_unknown_key_errors()
 fn test_parse_overlay_missing_markers_errors()
 {
     let content = FAKE_OVERLAY.replace("markers: [.fake]\n", "");
-    assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
+    assert!(parse(&content).is_err() == true);
 }
 
 #[test]
 fn test_parse_overlay_invalid_skill_dir_placeholder_errors()
 {
     let content = FAKE_OVERLAY.replace("$workspace/.fake/skills", "/etc/skills");
-    assert!(parse(&content, ConfigScope::Global).is_err() == true);
+    assert!(parse(&content).is_err() == true);
 }
 
 #[test]
 fn test_parse_overlay_url_source_errors()
 {
     let content = FAKE_OVERLAY.replace("skills/helper/", "https://example.com/skill");
-    assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
+    assert!(parse(&content).is_err() == true);
 }
 
 #[test]
 fn test_parse_overlay_parent_dir_source_errors()
 {
     let content = FAKE_OVERLAY.replace("instructions.md", "../secret.md");
-    assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
+    assert!(parse(&content).is_err() == true);
 }
 
 #[test]
 fn test_parse_overlay_absolute_source_errors()
 {
     let content = FAKE_OVERLAY.replace("instructions.md", "/etc/passwd");
-    assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
+    assert!(parse(&content).is_err() == true);
 }
 
 #[test]
 fn test_parse_overlay_relative_sources_rebased_absolute()
 {
-    let (_, config) = parse(FAKE_OVERLAY, ConfigScope::Workspace).unwrap();
+    let (_, config) = parse(FAKE_OVERLAY).unwrap();
     let source = Path::new(&config.instructions[0].source);
     assert!(source.is_absolute() == true);
     assert!(source.ends_with("fake/instructions.md") == true);
@@ -196,16 +196,15 @@ fn test_parse_overlay_relative_sources_rebased_absolute()
 #[test]
 fn test_parse_overlay_skill_trailing_separator_derives_name()
 {
-    let (_, config) = parse(FAKE_OVERLAY, ConfigScope::Workspace).unwrap();
+    let (_, config) = parse(FAKE_OVERLAY).unwrap();
     assert_eq!(config.skills[0].derive_name(), "helper");
 }
 
 #[test]
-fn test_parse_workspace_overlay_userprofile_target_errors()
+fn test_parse_overlay_userprofile_target_errors()
 {
     let content = FAKE_OVERLAY.replace("$workspace/FAKE.md", "$userprofile/FAKE.md");
-    assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
-    assert!(parse(&content, ConfigScope::Global).is_ok() == true);
+    assert!(parse(&content).is_err_and(|e| e.to_string().contains("no longer supported")) == true, "global and workspace overlays alike");
 }
 
 #[test]
@@ -267,7 +266,7 @@ fn test_catalog_mismatches_reports_both_directions()
     catalogs.agents.agents.push(AgentDefaultsEntry {
         name:                      "extra".to_string(),
         markers:                   vec![".extra".to_string()],
-        prompt_dir:                "$workspace/.extra".to_string(),
+        prompt_dir:                Some("$workspace/.extra".to_string()),
         skill_dir:                 "$workspace/.extra".to_string(),
         userprofile_skill_dir:     None,
         reads_cross_client_skills: true
@@ -363,12 +362,9 @@ fn test_load_overlay_root_reports_unreadable_roots_and_files() -> Result<()>
 #[test]
 fn test_parse_overlay_rejects_malformed_documents()
 {
-    assert!(parse("[]", ConfigScope::Global).is_err() == true, "an overlay must be a mapping");
-    assert!(parse("name: 5\nmarkers: [.fake]\n", ConfigScope::Global).is_err_and(|e| e.to_string().contains("name must be a string")) == true);
-    assert!(
-        parse("markers: 5\nprompt_dir: $workspace/p\nskill_dir: $workspace/s\nreads_cross_client_skills: true\n", ConfigScope::Global).is_err() == true,
-        "field types are checked"
-    );
+    assert!(parse("[]").is_err() == true, "an overlay must be a mapping");
+    assert!(parse("name: 5\nmarkers: [.fake]\n").is_err_and(|e| e.to_string().contains("name must be a string")) == true);
+    assert!(parse("markers: 5\nprompt_dir: $workspace/p\nskill_dir: $workspace/s\nreads_cross_client_skills: true\n").is_err() == true, "field types are checked");
 }
 
 #[test]
@@ -385,7 +381,7 @@ fn test_parse_workspace_overlay_rejects_targets_outside_the_workspace()
     ];
     for (yaml, expected) in cases
     {
-        let result = parse(&yaml, ConfigScope::Workspace);
+        let result = parse(&yaml);
         assert!(result.is_err_and(|e| e.to_string().contains(expected)) == true, "expected '{}' for:\n{}", expected, yaml);
     }
 }
@@ -393,6 +389,6 @@ fn test_parse_workspace_overlay_rejects_targets_outside_the_workspace()
 #[test]
 fn test_parse_overlay_reports_an_unusable_agent_directory()
 {
-    let result = parse_overlay(FAKE_OVERLAY, "fake", Path::new(""), ConfigScope::Global);
+    let result = parse_overlay(FAKE_OVERLAY, "fake", Path::new(""));
     assert!(result.is_err() == true, "an empty agent directory cannot be made absolute");
 }

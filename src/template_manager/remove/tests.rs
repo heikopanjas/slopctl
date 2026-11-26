@@ -23,7 +23,7 @@ fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agents: &[(&str,
         })
         .collect::<Vec<_>>()
         .join("");
-    fs::write(config_dir.join(AGENT_DEFAULTS_FILE), format!("version: 1\nagents:\n{entries}"))?;
+    fs::write(config_dir.join(AGENT_DEFAULTS_FILE), format!("version: 2\nagents:\n{entries}"))?;
     Ok(())
 }
 
@@ -74,12 +74,6 @@ fn test_resolve_workspace_path_skips_instructions()
 {
     assert!(BillOfMaterials::resolve_workspace_path("$instructions").is_none() == true);
     assert!(BillOfMaterials::resolve_workspace_path("$instructions/rpp.md").is_none() == true);
-}
-
-#[test]
-fn test_resolve_workspace_path_skips_userprofile()
-{
-    assert!(BillOfMaterials::resolve_workspace_path("$userprofile/.bogus/init.md").is_none() == true);
 }
 
 #[test]
@@ -664,34 +658,6 @@ fn test_purge_force_queues_modified_changelog_marker_file() -> anyhow::Result<()
     assert!(targets.changelog_skipped.is_empty() == true, "with --force no changelog file is skipped");
     assert!(targets.files.iter().any(|f| f.ends_with("UPDATES.md")) == true, "with --force the changelog file must be queued for deletion");
 
-    Ok(())
-}
-
-#[test]
-fn test_remove_agent_skips_userprofile_skill_scan() -> anyhow::Result<()>
-{
-    let data_dir = tempfile::TempDir::new()?;
-    let workspace = tempfile::TempDir::new()?;
-
-    write_synthetic_agent_defaults(data_dir.path(), &[("bogus", true, Some("$userprofile/.bogus/skills"), None)])?;
-
-    // Track an agent file so remove --agent has something to find.
-    let agent_file = workspace.path().join(".bogus/instructions.md");
-    fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
-    fs::write(&agent_file, "Read AGENTS.md")?;
-
-    // Track the instruction file so remove has something to find.
-    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&agent_file, "sha1".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
-    tracker.save()?;
-
-    // Use dry-run to inspect what would be removed without side effects.
-    // The key assertion is that this succeeds without attempting to scan
-    // the userprofile-based skill directory.
-    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("bogus"), None, false, true, &mut crate::test_support::ScriptedPrompt::default());
-
-    assert!(result.is_ok() == true);
     Ok(())
 }
 

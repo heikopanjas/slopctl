@@ -64,9 +64,6 @@ changes meaning.
 - SPEC-23 (P1) cross-client-only agent wipes `.agents/skills`
 - SPEC-24 (P1) hydration covers one case and fails on a dropped language
 - SPEC-27 (P2) same-name agent skill variants duplicate
-- SPEC-25 open part (P1): `$userprofile` language and top-level skills land
-  in a directory that depends on the command's `--agent` flag. Decide
-  item 3.1 first; removing `$userprofile` closes this by deletion
 - deferred since v22.5.0 and covered by this track: per-target-directory
   skill ownership, symmetric init hydration when a cross-client agent joins
   a native-only workspace, and a `doctor` check for orphaned owners
@@ -114,18 +111,27 @@ Since v20.0.0 `$userprofile` is only an opt-in exception (explicit
 `target: '$userprofile'`, plus `userprofile_skill_dir` in
 `agent-defaults.yml`), kept for global or corporate policy skills.
 
-- **Status:** open. Check every supported agent for project-local
-  instructions and skills. If all of them support it, decide whether the
-  remaining policy use case justifies the feature.
+- **Status:** decided 2026-11-26: slopctl no longer installs into the home
+  directory. `$userprofile` goes; everything slopctl writes lives in the
+  workspace. Implemented in v24.0.0, which closes SPEC-25.
 - **Why it matters:** files outside the workspace are the source of
   SPEC-25. Workspaces track them although other projects share them, so
   `remove` must never delete them (fixed in v23.3.8), and `$userprofile`
   language skills still land in a directory that depends on the command's
   `--agent` flag (open, item 2.2). The slopctl-starter catalog uses no
   `$userprofile` target today.
-- **If it goes:** drop the `$userprofile` skill target and the
+- **Implementation:** drop the `$userprofile` skill target and the
   `userprofile_skill_dir` field (MAJOR version), and close the open part of
-  SPEC-25 by removal instead of a placement fix.
+  SPEC-25 by removal instead of a placement fix. Files earlier versions
+  installed outside the workspace stay protected from deletion. The
+  slopctl-starter catalog drops its `userprofile_skill_dir` entries and the
+  three home-directory `prompt_dir` values (vibe, goose, cline).
+- **Done in v24.0.0:** a `$userprofile` target in `templates.yml`, a layer
+  or an overlay, and a `userprofile_skill_dir` in `agent-defaults.yml`, is
+  a load error. `agent-defaults.yml` moved to version 2, where `prompt_dir`
+  is optional. In slopctl-starter, Vibe reads `$workspace/.vibe/prompts`,
+  and Goose and Cline have no `prompt_dir`. The new catalog and the new
+  binary must be published together, since each version rejects the other.
 
 ### 3.2 Third-party license manifest (optional)
 

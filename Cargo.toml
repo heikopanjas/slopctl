@@ -1,6 +1,6 @@
 [package]
 name = "slopctl"
-version = "23.6.0"
+version = "24.0.0"
 edition = "2024"
 homepage = "https://slopctl.me"
 repository = "https://github.com/heikopanjas/slopctl"

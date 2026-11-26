@@ -179,12 +179,11 @@ impl TemplateManager
             {
                 self.ui.item(Mark::Info, &format!("origin: {}", overlay.dir.display().to_string().yellow()));
             }
-            self.ui.item(Mark::Info, &format!("prompts: {}", agent.prompt_dir.yellow()));
-            self.ui.item(Mark::Info, &format!("skills: {}", agent.skill_dir.yellow()));
-            if let Some(userprofile_skill_dir) = &agent.userprofile_skill_dir
+            if let Some(prompt_dir) = &agent.prompt_dir
             {
-                self.ui.item(Mark::Info, &format!("userprofile skills: {}", userprofile_skill_dir.yellow()));
+                self.ui.item(Mark::Info, &format!("prompts: {}", prompt_dir.yellow()));
             }
+            self.ui.item(Mark::Info, &format!("skills: {}", agent.skill_dir.yellow()));
             self.ui.item(Mark::Info, &format!("cross-client skills: {}", agent.reads_cross_client_skills.to_string().green()));
             let markers = agent.markers.join(", ");
             self.ui.item(Mark::Info, &format!("markers: {}", markers.yellow()));

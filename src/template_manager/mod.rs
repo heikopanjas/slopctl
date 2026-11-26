@@ -49,8 +49,6 @@ pub struct TemplateManager
     pub(crate) github:     crate::github::GitHub,
     /// Workspace the commands operate on (the working directory at startup)
     pub(crate) workspace:  PathBuf,
-    /// The user's home directory, the target of `$userprofile` placeholders
-    pub(crate) home:       PathBuf,
     /// Destination for every user-facing line
     pub(crate) ui:         Ui,
     /// Environment variable lookup; tests pass a fixed map instead of the process environment
@@ -84,7 +82,6 @@ impl TemplateManager
             global_dir: Some(crate::config::Config::get_global_dir(&home, env("XDG_CONFIG_HOME"))),
             github: crate::github::GitHub::default(),
             workspace,
-            home,
             ui,
             env,
             now: || chrono::Utc::now().to_rfc3339()

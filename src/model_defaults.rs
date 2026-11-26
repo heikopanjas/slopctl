@@ -109,7 +109,9 @@ pub fn validate_model_catalog(catalog: &ModelCatalog) -> Result<()>
     crate::utils::validate_named_entries(catalog.version, &names, &crate::utils::CatalogKind {
         catalog:   "model defaults",
         entry:     "provider",
-        duplicate: "provider entry"
+        duplicate: "provider entry",
+        version:   1,
+        command:   "models"
     })?;
 
     for provider in &catalog.providers

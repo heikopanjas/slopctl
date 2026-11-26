@@ -4,6 +4,45 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-26 22:00 (v24.0.0, no installs into the home directory)
+
+- removed the `$userprofile` placeholder: a `$userprofile` target in
+  `templates.yml`, a layer or an overlay now fails to load, and every
+  catalog path must start with `$workspace`
+- removed `userprofile_skill_dir`; a catalog or overlay that still sets
+  it fails to load
+- `agent-defaults.yml` moved to version 2, where `prompt_dir` is
+  optional; a version 1 catalog fails with a hint to run
+  `slopctl agents --update`, and `models` names its own command
+- `TemplateManager` and `TemplateEngine` no longer store the home
+  directory; skill placement lost its home-directory branches and the
+  dead empty-list fallback
+- files an older slopctl installed into the home directory keep the
+  v23.3.8 protection: `remove` and stale-skill pruning never delete them
+- SPEC-25 closed by removal; roadmap 3.1 marked implemented
+- slopctl-starter: `agent-defaults.yml` version 2, no
+  `userprofile_skill_dir`, Vibe prompts in `$workspace/.vibe/prompts`,
+  no `prompt_dir` for Goose and Cline; the starter change and this
+  release must be published together, since each rejects the other
+- rationale: every supported agent reads project-local skills, and
+  files outside the workspace are shared with other projects
+- version bump: 23.6.0 to 24.0.0 (MAJOR - removed placeholder and
+  catalog field, catalog schema version 2)
+
+### 2026-11-26 20:00 (v23.6.0, decision: no installs into the home directory)
+
+- decided: slopctl installs only into the workspace; `$userprofile`
+  targets and the `userprofile_skill_dir` catalog field will be removed
+  (roadmap 3.1, not implemented yet)
+- rationale: every supported agent reads project-local skills now, and
+  files outside the workspace are shared with other projects, which is
+  the root of SPEC-25; removing the feature closes its open part instead
+  of a placement fix
+- AGENTS.md forbids new code or catalog entries that write outside the
+  workspace; the existing protection for files earlier versions put
+  there stays
+- no version bump: documentation only
+
 ### 2026-11-26 (v23.6.0, module compaction and API surface)
 
 - refactor phase 7: the crate exposes only `app::run_from_args` and

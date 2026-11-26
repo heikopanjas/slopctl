@@ -462,12 +462,6 @@ fn test_bom_get_agent_names()
 // -- BillOfMaterials::resolve_workspace_path --
 
 #[test]
-fn test_resolve_workspace_path_userprofile()
-{
-    assert!(BillOfMaterials::resolve_workspace_path("$userprofile/.bogus/prompts/init.md").is_none() == true);
-}
-
-#[test]
 fn test_resolve_workspace_path_instructions()
 {
     assert!(BillOfMaterials::resolve_workspace_path("$instructions").is_none() == true);
@@ -520,17 +514,16 @@ agents:
       - source: bogus/commands/init.md
         target: '$workspace/.bogus/commands/init.md'
   fake:
-    prompts:
-      - source: fake/init.md
-        target: '$userprofile/.fake/prompts/init.md'
+    instructions:
+      - source: fake/hint.md
+        target: '$instructions'
 "#;
     std::fs::write(&config_path, yaml)?;
 
     let bom = BillOfMaterials::from_template_config(&serde_yaml::from_str(&std::fs::read_to_string(&config_path)?)?);
     assert!(bom.has_agent("bogus") == true);
     assert_eq!(bom.get_agent_files("bogus").ok_or_else(|| anyhow::anyhow!("missing bogus agent files"))?.len(), 2);
-    // fake has only $userprofile paths, so all are skipped -> no entry
-    assert!(bom.has_agent("fake") == false);
+    assert!(bom.has_agent("fake") == false, "an agent whose only instruction is an AGENTS.md fragment has no files");
     Ok(())
 }
 

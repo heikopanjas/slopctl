@@ -455,7 +455,8 @@ fn may_create_missing(entry: &ResolvedFile, target: &Path, tracker: &FileTracker
 /// copies of a same-named skill as stale whenever `--agent` narrowed the scope (SPEC-22).
 /// When `narrowed`, pruning is further limited to the skill directories the selected set
 /// writes to, so a narrowed run never deletes outside its own scope. Files outside the
-/// workspace (`$userprofile` skills) are never pruned; other projects may use them (SPEC-25).
+/// workspace (left by slopctl versions that still installed into the home directory) are never pruned;
+/// other projects may use them (SPEC-25).
 fn collect_stale_skill_files(
     tracker: &FileTracker, workspace: &Path, requested_skills: &[String], selected: &BTreeMap<PathBuf, &ResolvedFile>, desired: &BTreeSet<PathBuf>, narrowed: bool
 ) -> Vec<PathBuf>

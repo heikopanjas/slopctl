@@ -74,7 +74,7 @@ fn test_installed_agent_names_detects_marker_only_agent() -> anyhow::Result<()>
     std::fs::create_dir(workspace.path().join(".bogus"))?;
     std::fs::write(
         config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
+        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
          '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
     )?;
 
@@ -93,7 +93,7 @@ fn test_installed_agent_names_detects_bogus_from_defaults() -> anyhow::Result<()
     std::fs::create_dir(workspace.path().join(".bogus"))?;
     std::fs::write(
         config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 1\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
+        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
          '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
     )?;
 

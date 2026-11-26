@@ -154,8 +154,9 @@ Target placeholders:
 | Placeholder | Resolves to |
 |---|---|
 | `$workspace` | The workspace root. As the whole skill `target`, it means "use placement" (same as omitting it). |
-| `$userprofile` | The home directory. As the whole skill `target`, it means the agent's `userprofile_skill_dir`, else `~/.agents/skills`. |
 | `$instructions` | Marks a fragment. The section the entry comes from (`mission`, `languages`, ...) selects the AGENTS.md marker it fills. |
+
+Every other target starts with `$workspace`. Since v24.0.0 a `$userprofile` target in `templates.yml`, a layer or an overlay is a load error ([SPEC-25](#spec-25)).
 
 Include resolution tracks the current include path as a stack, so a diamond is not a cycle. Identical entries reached twice are deduplicated; two different sources for one target are an error.
 
@@ -169,15 +170,15 @@ One source per skill name: top-level, language and shared skills install into th
 
 ### 4.2 `agent-defaults.yml`
 
-Parsed into `AgentCatalog { version: 1, agents: [...] }`. Agent order is the detection order.
+Parsed into `AgentCatalog { version: 2, agents: [...] }`. Agent order is the detection order. Version 2 (v24.0.0) made `prompt_dir` optional and dropped `userprofile_skill_dir`; any other version is rejected with a hint to run `slopctl agents --update`.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `name` | yes | Unique agent id. |
 | `markers` | yes, at least one | Workspace-relative directories that indicate the agent. No `$`, no `..`, no file extension. |
-| `prompt_dir` | yes | Where the agent reads prompts or commands. Used by `agents --list` and removal location checks. Installs use the catalog's own targets, not this field. |
+| `prompt_dir` | no | Where the agent reads prompts or commands. Used by `agents --list` and removal location checks. Installs use the catalog's own targets, not this field. |
 | `skill_dir` | yes | The agent's own skill directory. |
-| `userprofile_skill_dir` | no | Target for `$userprofile` skills. Default `~/.agents/skills`. |
+| `userprofile_skill_dir` | rejected | Removed in version 2. A catalog or overlay that still sets it fails to load. |
 | `reads_cross_client_skills` | yes | Whether the agent also reads `.agents/skills/`. |
 
 The cross-client directory is fixed: `$workspace/.agents/skills` (`agent_defaults::CROSS_CLIENT_SKILL_DIR`).
@@ -267,7 +268,7 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 | `category` | Catalog section the file came from. |
 | `origin` | Template system id. None for AGENTS.md, overlay files and migrated entries. |
 
-Paths outside the workspace (from `$userprofile` targets) are stored as absolute keys (`FileTracker::to_relative_key`).
+Paths outside the workspace are stored as absolute keys (`FileTracker::to_relative_key`). Only an older slopctl wrote such entries, through `$userprofile` targets; v24.0.0 installs nothing outside the workspace.
 
 An unreadable tracker loads as empty with a warning that names the backup. The next save moves it to `tracker.yml.bak` instead of overwriting it. The save prints nothing; until v23.4.10 it also printed "Backed up unreadable tracker".
 
@@ -444,15 +445,12 @@ This section answers the question this spec was started for: which skill copies 
 
 1. Start from the **detected** agents (marker directories) plus the agent named by `--agent`.
 2. Add `.agents/skills/` if any of them is a cross-client reader, or if the set is empty.
-3. Add each native-only agent's `skill_dir` if it starts with `$workspace`.
-4. If nothing was added, use `.agents/skills/`.
+3. Add each native-only agent's `skill_dir`. Every catalog path starts with `$workspace`, so this adds a workspace directory and the list is never empty.
 
 | Skill list | Target | Copies go to | Owners on each copy |
 |---|---|---|---|
 | agent `A` | placement | A's `skill_dir` | `agent: [A]` |
-| agent `A` | `$userprofile` | A's `userprofile_skill_dir`, else `~/.agents/skills` | `agent: [A]` |
 | language `L` | placement | every directory from the rule above | `lang: [L]` on every copy, including copies in native-only dirs |
-| language `L` | `$userprofile` | the `--agent` agent's userprofile dir, else `~/.agents/skills` | `lang: [L]` |
 | top level | placement | every directory from the rule above | `lang: [--lang]`, `agent: [--agent]` of the running command, on every copy |
 | any | full path | that path | as for the list |
 
@@ -542,6 +540,8 @@ Hydration: `init --agent <native-only>` **without** `--lang` copies the skills o
 > **Proposal.** Workspaces do not own files outside the workspace. `$userprofile` targets are installed and refreshed, recorded with `scope: user` for reporting, and never deleted by `remove`, which lists them instead. For language and top-level skills, `$userprofile` resolves to `~/.agents/skills` plus each installed native-only agent's `userprofile_skill_dir`, independent of the command's flags.
 >
 > **Deletion resolved in v23.3.8.** `FileTracker::is_outside_workspace` recognizes such files by their absolute tracker key, so no extra `scope` field is needed. `split_user_owned` keeps them in every `remove` mode, also with `--force`, and lists them as "outside the workspace and possibly used by other projects; delete it yourself if unused". `update`'s stale-skill pruning skips them too. They are still installed and refreshed. **Still open (P1):** the flag-dependent routing of `$userprofile` language and top-level skills described above, which belongs to the placement model ([section 10.2](#102-skill-placement-as-reconciliation)). Before fixing it, check the roadmap item on whether `$userprofile` installs are still needed (`docs/ROADMAP.md`); removing the feature would close this part too.
+>
+> **Closed in v24.0.0 by removal.** slopctl installs only into the workspace. A `$userprofile` target or a `userprofile_skill_dir` is a load error, so the flag-dependent routing no longer exists. Files an older slopctl installed into the home directory keep the v23.3.8 protection and are never deleted.
 
 > <a id="spec-26"></a>**SPEC-26** · P1 · update --skill
 >
@@ -1092,7 +1092,7 @@ Implemented in v23.3.4 as `original_sha` (installed) plus an optional `template_
 
 ### 10.4 Files outside the workspace
 
-`$userprofile` targets are installed and refreshed and never deleted by a workspace command ([SPEC-25](#spec-25), done in v23.3.8). The tracker's absolute key identifies them; no extra field is needed.
+slopctl installs nothing outside the workspace since v24.0.0 ([SPEC-25](#spec-25)). Files an older slopctl installed through `$userprofile` targets are never deleted by a workspace command (done in v23.3.8). The tracker's absolute key identifies them; no extra field is needed.
 
 ### 10.5 Safety guarantees
 
@@ -1114,7 +1114,7 @@ All issues are open unless marked resolved.
 | [SPEC-10](#spec-10) | P0 | tracker | `update`/`init` overwrite merged files | **resolved in v23.3.4** |
 | [SPEC-11](#spec-11) | P0 | registration | user files registered as pristine, then overwritten or deleted; runs from read-only commands | **resolved in v23.3.6** |
 | [SPEC-22](#spec-22) | P0 | update | `update --agent X` deletes other agents' same-named skills | **resolved in v23.3.7** |
-| [SPEC-25](#spec-25) | P0 | `$userprofile` | workspace `remove` deletes global skills | **deletion resolved in v23.3.8**; flag-dependent routing still open (P1) |
+| [SPEC-25](#spec-25) | P0 | `$userprofile` | workspace `remove` deletes global skills | **resolved**: deletion in v23.3.8, routing closed in v24.0.0 by removing `$userprofile` |
 | [SPEC-39](#spec-39) | P0 | remove | deletes untracked and modified user files | **resolved in v23.3.5** |
 | [SPEC-01](#spec-01) | P1 | config | malformed config silently ignored | hard error |
 | [SPEC-05](#spec-05) | P1 | URL skills | `init` downloads live, `update` reads cache by wrong name | rewrite baseline URL skills at fetch |
@@ -1164,7 +1164,7 @@ All issues are open unless marked resolved.
 
 ### Suggested order
 
-1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (deletion done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
+1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
 2. **One definition of installed** (10.1): [SPEC-19](#spec-19), [SPEC-46](#spec-46), [SPEC-31](#spec-31), [SPEC-38](#spec-38).
 3. **Skill placement** (10.2): [SPEC-18](#spec-18) (done), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27). This is a MAJOR version because skill ownership in the tracker changes meaning.
 4. **URL skills and identity**: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).

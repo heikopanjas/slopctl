@@ -30,7 +30,7 @@ slopctl is a command-line tool that helps you:
 - **Workspace health checks** – Detect and fix stale or broken managed files with `doctor --fix`; run `doctor --smart` for AI-assisted linting of `AGENTS.md`
 - **Enforce governance** – Built-in guardrails for no auto-commits and human confirmation
 - **Support multiple agents** – Compatible with every agent in the default catalog (see [Supported Agents](#supported-agents)), plus your own via [agent overlays](#adding-a-custom-agent)
-- **Flexible file placement** – Use placeholders (`$workspace`, `$userprofile`) for custom locations
+- **Flexible file placement** – Place files anywhere in the workspace with the `$workspace` placeholder; slopctl never writes outside the workspace
 - **Template versioning** – V5 templates with shared file groups (with skill propagation), composable languages, agent/language skill associations, and agent directories
 
 ## Philosophy
@@ -536,7 +536,6 @@ slopctl init --lang rust --dry-run
 - If `--dry-run` is specified, shows what would be created/modified without making changes
 - Files are placed according to `templates.yml` configuration with placeholder resolution:
   - `$workspace` resolves to current directory
-  - `$userprofile` resolves to user's home directory
 - Merges language-specific and integration fragments into AGENTS.md
 
 ### `remove` - Remove Agent, Language, or All Files
@@ -565,7 +564,7 @@ slopctl remove --source <id> [--force] [--dry-run]
 **Options:**
 
 - `--agent <string>` - AI coding agent (e.g., claude, copilot, codex, cursor)
-- `--lang <string>` - Language to remove disk files and language-associated skills for (e.g., rust, c++, shell, swift). Skips `$instructions` fragments (merged into AGENTS.md) and `$userprofile` paths unless tracked in the workspace.
+- `--lang <string>` - Language to remove disk files and language-associated skills for (e.g., rust, c++, shell, swift). Skips `$instructions` fragments (merged into AGENTS.md).
 - `--source <id>` - Remove every tracked file whose recorded template system is `<id>` (see [Adding Template Systems](#adding-template-systems-layers)); AGENTS.md and changelog-marker files are kept. Mutually exclusive with the other selectors.
 - `--all` - Remove all agent-specific files and skills (keeps AGENTS.md). Mutually exclusive with `--agent`, `--lang`, and `--purge`.
 - `--purge` - Remove all slopctl files including AGENTS.md (full cleanup). Mutually exclusive with `--agent`, `--lang`, and `--all`.
@@ -1038,7 +1037,7 @@ Currently configured in the default template catalog:
 
 Coding conventions and build commands are installed as [Agent Skills](https://agentskills.io) rather than fragments merged into AGENTS.md. A slim hint fragment is merged into AGENTS.md to inform agents that skills are available. Additional language templates can be added to `templates.yml` configuration.
 
-Supported agents are also data-driven: `agent-defaults.yml` defines agent filesystem conventions (prompt directories, skill directories, workspace detection markers). You can update these defaults with `slopctl agents --update` without recompiling slopctl.
+Supported agents are also data-driven: `agent-defaults.yml` defines agent filesystem conventions (prompt directories, skill directories, workspace detection markers). You can update these defaults with `slopctl agents --update` without recompiling slopctl. `prompt_dir` is optional, since not every agent reads prompt files. The catalog format is version 2; slopctl v24.0.0 and later reject a version 1 catalog and name `slopctl agents --update` as the fix.
 
 ## How It Works
 
@@ -1082,7 +1081,7 @@ A skill is a directory containing a `SKILL.md` file with YAML frontmatter (name,
 - **Language skills** (`languages.<name>.skills`): distributed by installed agents — one shared copy in `.agents/skills/` when any cross-client agent is installed; one copy per native-only agent skill dir (e.g. `.claude/skills/`) when native-only agents are installed; `.agents/skills/` only when no agents are installed
 - **Shared group skills** (`shared.<name>.skills`): propagated to any language that includes the shared group via `includes`; same distribution rules as language skills
 - **Language include skills**: skills from an included *language* are also propagated depth-first (e.g. `swiftui` including `swift` inherits `swift`'s skills); cycle detection prevents infinite recursion. See the [`includes` section](#includes-composable-languages-and-shared-groups) for full details.
-- **Top-level skills** (`skills`): same agent-aware distribution as language skills; optional `target: '$userprofile'` installs globally (e.g. `~/.codex/skills`)
+- **Top-level skills** (`skills`): same agent-aware distribution as language skills
 - GitHub skills are cached during `templates --update` via one tarball download per repository (not per file); `init` uses the same tarball path for URL-based skills not yet cached
 - Skills are tracked with the `"skill"` category in the file tracker for modification detection
 - The `templates --list` command shows available skills (including agent and language skill counts); `status` shows installed skills
@@ -1090,18 +1089,20 @@ A skill is a directory containing a `SKILL.md` file with YAML frontmatter (name,
 
 **Agent skill directory reference:**
 
-| Agent | Workspace skill dir | Userprofile skill dir | Reads `.agents/skills/` |
-| --- | --- | --- | --- |
-| Cursor | `.cursor/skills/` | — | ✓ |
-| Claude Code | `.claude/skills/` | `~/.claude/skills/` | ✗ |
-| Codex | `.codex/skills/` ¹ | `~/.codex/skills/` | ✓ |
-| Copilot | `.github/skills/` | `~/.copilot/skills/` | ✓ |
-| Mistral Vibe | `.vibe/skills/` ¹ | `~/.vibe/skills/` | ✓ |
-| OpenCode | `.opencode/skills/` | `~/.config/opencode/skills/` | ✓ |
-| Pi | `.pi/skills/` | `~/.pi/agent/skills/` | ✓ |
-| Kiro | `.kiro/skills/` | `~/.kiro/skills/` | ✗ |
-| Goose | `.goose/skills/` | `~/.agents/skills/` | ✓ |
-| Cline | `.cline/skills/` | `~/.cline/skills/` | ✗ |
+| Agent | Workspace skill dir | Reads `.agents/skills/` |
+| --- | --- | --- |
+| Cursor | `.cursor/skills/` | ✓ |
+| Claude Code | `.claude/skills/` | ✗ |
+| Codex | `.codex/skills/` ¹ | ✓ |
+| Copilot | `.github/skills/` | ✓ |
+| Mistral Vibe | `.vibe/skills/` ¹ | ✓ |
+| OpenCode | `.opencode/skills/` | ✓ |
+| Pi | `.pi/skills/` | ✓ |
+| Kiro | `.kiro/skills/` | ✗ |
+| Goose | `.goose/skills/` | ✓ |
+| Cline | `.cline/skills/` | ✗ |
+
+slopctl installs only into the workspace. Skills in the home directory (e.g. `~/.claude/skills/`) are the user's own; slopctl neither writes nor deletes them. Since v24.0.0 a `$userprofile` target or a `userprofile_skill_dir` in a catalog is an error.
 
 ¹ Codex and Mistral Vibe each scan both their native skill dir and `.agents/skills/`. slopctl installs their agent-specific skills to the native dir; language and top-level skills use `.agents/skills/` to avoid duplication with other cross-client agents.
 
@@ -1115,7 +1116,6 @@ A skill is a directory containing a `SKILL.md` file with YAML frontmatter (name,
 | `languages` / top-level `skills` in templates.yml — `target` omitted or `$workspace` | native-only agent(s) installed | each native agent skill dir |
 | `languages` / top-level `skills` in templates.yml — `target` omitted or `$workspace` | mixed cross-client + native-only | `.agents/skills/` plus each native-only copy |
 | `init --agent <native-only>` after language install | native-only agent added later | hydrates installed language skills from templates into agent native dir |
-| Any skill definition — `target: '$userprofile'` | any agent | agent's userprofile skill dir (global exception; see table above) |
 
 **Example per-agent skills in templates.yml:**
 
@@ -1167,7 +1167,7 @@ skills:
   - source: 'https://github.com/user/cursor-skills/tree/main/create-rule'
     # skill name derived from source: "create-rule"
   - source: 'skills/my-local-skill'
-    target: '$userprofile'   # optional: global policy install (e.g. ~/.codex/skills)
+    target: '$workspace/.agents/skills'   # optional: an explicit workspace skill directory
     # skill name derived from source: "my-local-skill"
 ```
 
@@ -1191,7 +1191,7 @@ When a user runs `slopctl init --agent cursor`, the `.cursor/plans` directory is
 
 Each entry in `directories` has a single field:
 
-- `target` — Destination path using the standard placeholders (`$workspace`, `$userprofile`)
+- `target` — Destination path below `$workspace`
 
 ### Template Configuration (templates.yml)
 
@@ -1216,7 +1216,7 @@ The [bundled `templates.yml`](https://github.com/heikopanjas/slopctl-starter/blo
 6. **integration**: Tool/workflow integration groups; entries can be AGENTS.md fragments (e.g. git workflow summary) or real workspace files (e.g. `UPDATES.md`) — installed on every init
 7. **principles**: Core principles and general guidelines fragments (merged into AGENTS.md)
 8. **mission**: Mission statement, purpose, and project overview fragments (merged into AGENTS.md)
-9. **skills**: Agent-agnostic skill definitions with `source` (name derived from path; installed to cross-client `.agents/skills/` for cross-client agents, native dir for native-only agents; optional `target: '$userprofile'` for global installation)
+9. **skills**: Agent-agnostic skill definitions with `source` (name derived from path; installed to cross-client `.agents/skills/` for cross-client agents, native dir for native-only agents; optional `target` naming another workspace directory)
 
 Each file entry specifies:
 
@@ -1230,7 +1230,6 @@ This is deliberate. Template sources are declarative supply-chain inputs, so slo
 **Placeholders:**
 
 - `$workspace` - Resolves to current directory
-- `$userprofile` - Resolves to user's home directory
 - `$instructions` - Indicates fragment to be merged into main AGENTS.md at insertion points
 
 **Fragment Merging:**
@@ -1457,7 +1456,7 @@ languages:
 2. **Local storage**: Templates are cached in platform-specific directory
 3. **Protection**: Template marker in AGENTS.md detects customization and prevents accidental overwrites
 4. **Updates**: Detect AGENTS.md customization and warn before overwriting
-5. **Placeholders**: `$workspace` and `$userprofile` resolve to appropriate paths
+5. **Placeholders**: `$workspace` resolves to the workspace; nothing is installed outside it
 
 ### Project Initialization
 
@@ -1552,7 +1551,7 @@ Add an agent that the default catalog does not ship by creating an overlay direc
 ```yaml
 # .slopctl/agents/myagent/agent.yml
 markers: [.myagent]                       # directories that signal the agent is in use
-prompt_dir: $workspace/.myagent/commands
+prompt_dir: $workspace/.myagent/commands   # optional: omit it if the agent has no prompt files
 skill_dir: $workspace/.myagent/skills
 reads_cross_client_skills: false          # true if the agent also scans .agents/skills/
 instructions:
@@ -1570,7 +1569,7 @@ Rules:
 - Overlays are add-only: a name that matches a shipped agent is an error
 - `name` is optional and must equal the directory name when given; unknown keys are rejected
 - `source` paths are relative to the agent directory. Absolute paths, `..` and URLs are rejected
-- Workspace overlays may only use `$workspace` targets and directories; global overlays may also use `$userprofile`
+- Overlays, global and workspace alike, may only use `$workspace` targets and directories
 - The default templates must still be installed (`slopctl templates --update`); a broken overlay makes slopctl commands fail with an error naming the file
 
 #### Example: add an agent called `acme`
@@ -1750,7 +1749,6 @@ It depends on how the skill is defined and which agents are installed. See the [
 - **Mixed agents**: both the shared `.agents/skills/` copy and native-only copies
 - **Adding a native-only agent after language install**: language skills are hydrated from templates into the agent's native skill dir
 - **Agent-specific skills** (`agents.<name>.skills`): always go to that agent's native workspace dir
-- **Template-defined skills with `target: '$userprofile'`**: agent's userprofile skill dir for explicit global policy installs (e.g. `~/.codex/skills/`)
 
 ## Links
 

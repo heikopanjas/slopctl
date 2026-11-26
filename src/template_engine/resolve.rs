@@ -132,10 +132,10 @@ impl TemplateEngine
         }
     }
 
-    /// Resolves `$workspace` and `$userprofile` in a catalog path against this engine's workspace and home
+    /// Resolves `$workspace` in a catalog path against this engine's workspace
     pub(super) fn resolve(&self, raw: &str) -> PathBuf
     {
-        agent_defaults::resolve_placeholder_path(raw, &self.workspace, &self.home)
+        agent_defaults::resolve_placeholder_path(raw, &self.workspace)
     }
 
     /// Resolves a source string to a local file path

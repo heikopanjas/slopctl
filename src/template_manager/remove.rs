@@ -38,7 +38,7 @@ enum KeepReason
     Untracked,
     /// The user changed the file, or it holds merged content, and `force` was not given
     Modified,
-    /// The file lies outside the workspace (e.g. a `$userprofile` skill) and may be shared
+    /// The file lies outside the workspace (installed by an older slopctl into the home directory) and may be shared
     OutsideWorkspace
 }
 
@@ -395,12 +395,10 @@ impl TemplateManager
         }
         removal.files.extend(owned);
 
-        // Skill directories catch untracked, manually placed skills. A `$userprofile` skill dir is
-        // user-global and may hold agent-internal files or other workspaces' skills, so it is skipped.
-        if let Some(raw_skill_dir) =
-            agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent_name).filter(|raw| raw.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true)
+        // Skill directories catch untracked, manually placed skills.
+        if let Some(raw_skill_dir) = agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent_name)
         {
-            scan_skill_dirs(&resolve_placeholder_path(raw_skill_dir, current_dir, &self.home), &mut removal.dirs, &mut removal.files);
+            scan_skill_dirs(&resolve_placeholder_path(raw_skill_dir, current_dir), &mut removal.dirs, &mut removal.files);
         }
 
         // Tracked skill files of this agent outside the standard skill directory tree
@@ -421,7 +419,7 @@ impl TemplateManager
                 .collect();
             if other_cross_client.is_empty() == true
             {
-                let cross_client_dir = resolve_placeholder_path(agent_defaults::CROSS_CLIENT_SKILL_DIR, current_dir, &self.home);
+                let cross_client_dir = resolve_placeholder_path(agent_defaults::CROSS_CLIENT_SKILL_DIR, current_dir);
                 let mut skill_files = Vec::new();
                 scan_skill_dirs(&cross_client_dir, &mut removal.dirs, &mut skill_files);
                 // Language skills survive agent removal. Untracked files are collected too; the
@@ -457,12 +455,12 @@ impl TemplateManager
         removal.dirs.extend(agent_defaults::all_workspace_marker_dirs(agent_catalog, current_dir));
     }
 
-    /// Adds every skill below the workspace skill directories, `$userprofile` ones excluded
+    /// Adds every skill below the workspace skill directories
     ///
     /// Catches untracked, manually placed skills that the catalog and tracker do not know.
     fn scan_all_skill_dirs(&self, catalogs: &EffectiveCatalogs, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>)
     {
-        for dir in agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, &self.workspace, &self.home)
+        for dir in agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, &self.workspace)
         {
             scan_skill_dirs(&dir, dirs, files);
         }
@@ -482,7 +480,7 @@ impl TemplateManager
             {
                 removal.files.extend(BillOfMaterials::resolve_workspace_path(&mapping.target).map(|path| current_dir.join(path)).filter(|path| path.exists() == true));
             }
-            let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir, &self.home);
+            let skill_search_dirs = agent_defaults::get_workspace_skill_search_dirs_from_catalog(&catalogs.agents, current_dir);
             for skill in bom::resolve_language_skills(lang_name, config).into_iter().flatten()
             {
                 for candidate in skill_search_dirs.iter().map(|dir| dir.join(skill.derive_name())).filter(|candidate| candidate.is_dir() == true)
@@ -692,7 +690,7 @@ impl TemplateManager
         // Every tracked file of the workspace (catches top-level skills and files from older slopctl versions)
         files_to_purge.extend(file_tracker.absolute_entries().map(|(path, _)| path).filter(|path| path.exists() == true));
 
-        // Workspace skill directories catch untracked, manually placed skills; `$userprofile` ones are left alone.
+        // Workspace skill directories catch untracked, manually placed skills.
         self.scan_all_skill_dirs(catalogs, &mut Vec::new(), &mut files_to_purge);
 
         files_to_purge.sort();
@@ -739,8 +737,7 @@ impl TemplateManager
             [agent_defaults::get_skill_dir_from_catalog(catalog, agent_name), agent_defaults::get_prompt_dir_from_catalog(catalog, agent_name)]
                 .into_iter()
                 .flatten()
-                .filter(|raw| raw.starts_with(agent_defaults::PLACEHOLDER_WORKSPACE) == true)
-                .map(|raw| resolve_placeholder_path(raw, &self.workspace, &self.home))
+                .map(|raw| resolve_placeholder_path(raw, &self.workspace))
         );
         dirs_list.sort();
         dirs_list.dedup();

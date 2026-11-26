@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::{
     Result,
-    agent_defaults::{self, AgentCatalog, AgentDefaultsEntry, PLACEHOLDER_WORKSPACE},
+    agent_defaults::{self, AgentCatalog, AgentDefaultsEntry},
     bom::{self, AgentConfig, TemplateConfig},
     config::{ConfigScope, EffectiveConfig, LayerSpec},
     file_tracker::SLOPCTL_DIR,
@@ -208,8 +208,7 @@ fn load_overlay_root(root: &Path, scope: ConfigScope) -> Result<BTreeMap<String,
             require!(file.is_file() == true, Err(anyhow::anyhow!("Overlay agent directory {} has no {}", agent_dir.display(), AGENT_OVERLAY_FILE)));
 
             let content = fs::read_to_string(&file)?;
-            let (defaults, config) =
-                parse_overlay(&content, &dir_name, &agent_dir, scope).map_err(|e| anyhow::anyhow!("Invalid overlay {}: {}", file.display(), e))?;
+            let (defaults, config) = parse_overlay(&content, &dir_name, &agent_dir).map_err(|e| anyhow::anyhow!("Invalid overlay {}: {}", file.display(), e))?;
             loaded.insert(defaults.name.clone(), LoadedOverlay { agent: OverlayAgent { name: defaults.name.clone(), scope, dir: agent_dir }, defaults, config });
         }
     }
@@ -218,7 +217,7 @@ fn load_overlay_root(root: &Path, scope: ConfigScope) -> Result<BTreeMap<String,
 }
 
 /// Parses, validates and rebases one `agent.yml`
-fn parse_overlay(content: &str, dir_name: &str, agent_dir: &Path, scope: ConfigScope) -> Result<(AgentDefaultsEntry, AgentConfig)>
+fn parse_overlay(content: &str, dir_name: &str, agent_dir: &Path) -> Result<(AgentDefaultsEntry, AgentConfig)>
 {
     let mut mapping: serde_yaml::Mapping = serde_yaml::from_str(content)?;
     let name_key = serde_yaml::Value::String("name".to_string());
@@ -235,46 +234,35 @@ fn parse_overlay(content: &str, dir_name: &str, agent_dir: &Path, scope: ConfigS
     let AgentOverlayFile { defaults, mut config, unknown } = serde_yaml::from_value(serde_yaml::Value::Mapping(mapping))?;
     require!(unknown.is_empty() == true, Err(anyhow::anyhow!("unknown keys: {}", unknown.keys().map(String::as_str).collect::<Vec<_>>().join(", "))));
 
-    agent_defaults::validate_agent_catalog(&AgentCatalog { version: 1, agents: vec![defaults.clone()] })?;
-
-    validate_target(&defaults.prompt_dir, "prompt_dir", scope)?;
-    validate_target(&defaults.skill_dir, "skill_dir", scope)?;
-    if let Some(dir) = &defaults.userprofile_skill_dir
-    {
-        validate_target(dir, "userprofile_skill_dir", scope)?;
-    }
+    // The catalog check also requires every directory to start with `$workspace`.
+    agent_defaults::validate_agent_catalog(&AgentCatalog { version: agent_defaults::AGENT_CATALOG_VERSION, agents: vec![defaults.clone()] })?;
 
     let base = std::path::absolute(agent_dir)?;
     for mapping in config.instructions.iter_mut().chain(config.prompts.iter_mut())
     {
-        validate_target(&mapping.target, "target", scope)?;
+        validate_target(&mapping.target, "target")?;
         mapping.source = crate::utils::rebase_source(&mapping.source, &base)?;
     }
     for skill in &mut config.skills
     {
         if let Some(target) = &skill.target
         {
-            validate_target(target, "skill target", scope)?;
+            validate_target(target, "skill target")?;
         }
         skill.source = crate::utils::rebase_source(&skill.source, &base)?;
     }
     for directory in &config.directories
     {
-        validate_target(&directory.target, "directory target", scope)?;
+        validate_target(&directory.target, "directory target")?;
     }
 
     Ok((defaults, config))
 }
 
-/// Validates a target placeholder path; workspace overlays may only write below `$workspace`
-fn validate_target(target: &str, field: &str, scope: ConfigScope) -> Result<()>
+/// Validates a target placeholder path: overlays, like catalogs, may only write below `$workspace`
+fn validate_target(target: &str, field: &str) -> Result<()>
 {
-    agent_defaults::validate_placeholder_path(target, field)?;
-    require!(
-        (scope == ConfigScope::Global || target.starts_with(PLACEHOLDER_WORKSPACE) == true) == true,
-        Err(anyhow::anyhow!("{} '{}' must start with {} in a workspace overlay", field, target, PLACEHOLDER_WORKSPACE))
-    );
-    Ok(())
+    agent_defaults::validate_placeholder_path(target, field)
 }
 
 impl EffectiveCatalogs
