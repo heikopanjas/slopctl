@@ -1,6 +1,6 @@
 # Refactor plan: testability, DRY, and compactness
 
-**Status:** proposed, 2026-11-19 (v23.4.8). Tick a phase in the table below when its branch is merged into `develop`.
+**Status:** completed 2026-11-26 (v23.6.0); proposed 2026-11-19 (v23.4.8). Each phase was ticked when its branch merged into `develop`; items a phase skipped on purpose are listed in its `UPDATES.md` entry.
 
 ## Context
 
@@ -26,7 +26,7 @@ Each phase is one `feature/<name>` branch off `develop`, merged with `--no-ff` o
 | [x] | 4 | `feature/dry-commands` | catalog walks, scope/session helpers, skip reports, remove/verify/doctor dedup | −300 |
 | [x] | 5 | `feature/pure-decisions` | pure plan/classify tables for init, update, merge, remove | neutral, +tests |
 | [x] | 6 | `feature/engine-split` | `template_engine/` submodules, init executor to `template_manager/init.rs` | neutral |
-| [ ] | 7 | `feature/module-compaction` | defaults module, smart→doctor, download_manager→fetch, rename update/partial_update, pub(crate) API | −100 |
+| [x] | 7 | `feature/module-compaction` | defaults module, smart→doctor, download_manager→fetch, rename update/partial_update, pub(crate) API | −100 |
 
 Line references below are against v23.4.8 (`develop` at `82c8b45`) and drift as phases land.
 

@@ -28,7 +28,7 @@ coverage gate passes. Tick a phase in both files when it merges.
 | [x] | 4 | `feature/dry-commands` | catalog walks, session helpers, skip reports, remove/verify/doctor dedup |
 | [x] | 5 | `feature/pure-decisions` | pure plan/classify tables for init, update, merge, remove |
 | [x] | 6 | `feature/engine-split` | `template_engine/` submodules, init executor to `template_manager/init.rs` |
-| [ ] | 7 | `feature/module-compaction` | defaults module, smart into doctor, renames, `pub(crate)` API |
+| [x] | 7 | `feature/module-compaction` | defaults module, smart into doctor, renames, `pub(crate)` API |
 
 Phases 4 and 7 carry small behavior changes and are MINOR bumps; the others
 are PATCH. Before Phase 1 starts, save the output of `status`, `doctor`,
