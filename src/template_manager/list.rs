@@ -85,12 +85,6 @@ impl TemplateManager
     /// Returns an error if the current directory cannot be determined or templates.yml cannot be loaded
     pub fn status(&self, verbose: bool) -> Result<()>
     {
-        self.list_workspace(verbose)
-    }
-
-    /// Show workspace state (default mode)
-    fn list_workspace(&self, verbose: bool) -> Result<()>
-    {
         let current_dir = &self.workspace;
         let _ = self.try_migrate_tracker(false);
 

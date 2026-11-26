@@ -99,7 +99,7 @@ struct AgentOverlayFile
 /// overlay is malformed, or an overlay name clashes with a shipped agent.
 pub fn load_effective_catalogs(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
-    let layers = configured_layers(global_dir, workspace)?;
+    let layers = EffectiveConfig::configured_layers(global_dir, workspace)?;
     load_effective_catalogs_from(
         config_dir,
         global_overlay_root(global_dir).as_deref(),
@@ -122,24 +122,12 @@ pub fn load_effective_catalogs(config_dir: &Path, global_dir: Option<&Path>, wor
 /// in [`EffectiveCatalogs::warnings`].
 pub fn load_effective_catalogs_lenient(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
-    let (layers, warnings) = match configured_layers(global_dir, workspace)
+    let (layers, warnings) = match EffectiveConfig::configured_layers(global_dir, workspace)
     {
         | Ok(layers) => (layers, Vec::new()),
         | Err(e) => (Vec::new(), vec![format!("Ignoring template layers: {}", e)])
     };
     load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, true, warnings)
-}
-
-/// Configured template layers for a workspace, in precedence order
-///
-/// `global_dir` is the global config directory, or `None` to use the workspace config only.
-///
-/// # Errors
-///
-/// Returns an error if a config file cannot be parsed or the layer configuration is invalid
-pub fn configured_layers(global_dir: Option<&Path>, workspace: &Path) -> Result<Vec<(LayerSpec, ConfigScope)>>
-{
-    EffectiveConfig::load(global_dir, workspace)?.layers()
 }
 
 /// Global overlay root inside the global config directory, if there is one

@@ -615,3 +615,24 @@ fn test_system_ids_allow_only_lowercase_letters_digits_hyphens_and_underscores()
     assert!(is_valid_system_id("Fake") == false, "uppercase is rejected");
     assert!(is_valid_system_id("fake.layer") == false, "a dot would split the config key");
 }
+
+#[test]
+fn test_configured_layers_reads_global_and_workspace_config() -> Result<()>
+{
+    let global = tempfile::TempDir::new()?;
+    let ws = tempfile::TempDir::new()?;
+    let mut global_config = Config::default();
+    global_config.set("templates.layers.fake-layer.uri", "/tmp/fake-layer")?;
+    global_config.save_global(global.path())?;
+    let mut workspace_config = Config::default();
+    workspace_config.set("templates.layers.bogus-layer.uri", "/tmp/bogus-layer")?;
+    workspace_config.save_workspace(ws.path())?;
+
+    let layers = EffectiveConfig::configured_layers(Some(global.path()), ws.path())?;
+    let ids: Vec<(&str, ConfigScope)> = layers.iter().map(|(spec, scope)| (spec.id.as_str(), *scope)).collect();
+    assert_eq!(ids, vec![("fake-layer", ConfigScope::Global), ("bogus-layer", ConfigScope::Workspace)], "global layers come first");
+
+    let workspace_only = EffectiveConfig::configured_layers(None, ws.path())?;
+    assert_eq!(workspace_only.len(), 1, "without a global config dir only workspace layers apply");
+    Ok(())
+}

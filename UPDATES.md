@@ -4,6 +4,32 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-26 (v23.6.0, module compaction and API surface)
+
+- refactor phase 7: the crate exposes only `app::run_from_args` and
+  `Result`; every other module is private and every re-export in
+  `lib.rs` is `pub(crate)`, so `dead_code` now sees test-only functions
+- deleted the test-only `has_agent`, `get_installed_language`,
+  `github::repo_relative_template_path`, `TemplateEngine::config_dir`
+  and `TemplateManager::verify(&str)`; `git::tests::make_repo` moved to
+  `test_support.rs`, and the `copy_dir_all` doctest became a unit test
+- `template_manager/defaults.rs` replaces `agents.rs`, `models.rs` and
+  `catalog_file.rs` and holds the `DefaultsCommand` table from `app.rs`;
+  `smart.rs` folded into `doctor.rs`, its only user
+- `download_manager.rs` became `cache_url_skills` next to `fetch_catalog`;
+  `UrlSkillNames` moved to `template_layer.rs` with the manifest
+- `partial_update.rs` is now `update.rs`, `scope.rs` holds the workspace
+  scope resolution, and `configured_layers` is
+  `EffectiveConfig::configured_layers`; `status` absorbed `list_workspace`
+- not done from the plan: sharing one URL skill fetch between the cache
+  and `install_skills`; both already share `discover_skills_at`
+- rationale: one file per command or concern, and an API surface that
+  matches the single binary that uses it
+- phase 6 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`;
+  phase 7, the last, is ticked when this branch merges
+- version bump: 23.5.2 to 23.6.0 (MINOR - file layout and library API
+  surface, as the plan notes)
+
 ### 2026-11-26 (v23.5.2, engine split)
 
 - refactor phase 6: `template_engine.rs` (1282 lines) becomes

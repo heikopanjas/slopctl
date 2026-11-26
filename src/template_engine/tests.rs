@@ -15,8 +15,8 @@ use crate::{
 /// Loads the effective catalogs for the engine's workspace without global configuration, as a command would
 fn catalogs_for(engine: &TemplateEngine) -> Result<EffectiveCatalogs>
 {
-    crate::template_manager::require_global_templates(engine.config_dir())?;
-    load_effective_catalogs(engine.config_dir(), None, &engine.workspace)
+    crate::template_manager::require_global_templates(&engine.config_dir)?;
+    load_effective_catalogs(&engine.config_dir, None, &engine.workspace)
 }
 
 /// `TemplateEngine::resolve_all_files_with` with the catalogs a command would load

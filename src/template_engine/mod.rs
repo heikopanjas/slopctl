@@ -4,10 +4,7 @@
 //! template generation, fragment merging, and placeholder resolution.
 //! Follows the agents.md standard: one AGENTS.md file that works across all agents.
 
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf}
-};
+use std::{collections::HashSet, path::PathBuf};
 
 use crate::{file_tracker::Provenance, github, ui::Ui};
 
@@ -95,12 +92,6 @@ impl TemplateEngine
             home:       manager.home.clone(),
             ui:         manager.ui.clone()
         }
-    }
-
-    /// Returns the path to the global template storage directory
-    pub fn config_dir(&self) -> &Path
-    {
-        &self.config_dir
     }
 }
 

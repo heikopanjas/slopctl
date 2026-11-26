@@ -1,15 +1,13 @@
 //! Template management functionality for slopctl
 
-mod agents;
-mod catalog_file;
+mod defaults;
 mod doctor;
 mod init;
 mod list;
 mod merge;
-mod models;
-mod partial_update;
 mod remove;
-mod smart;
+mod scope;
+mod update;
 mod verify;
 
 use std::{
@@ -18,6 +16,7 @@ use std::{
     path::{Path, PathBuf}
 };
 
+pub(crate) use defaults::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND};
 pub use merge::MergeOptions;
 use owo_colors::OwoColorize;
 
@@ -26,12 +25,11 @@ use crate::{
     agent_defaults::AGENT_DEFAULTS_FILE,
     agent_overlay::{EffectiveCatalogs, load_effective_catalogs, load_effective_catalogs_lenient},
     config::{EffectiveConfig, LayerSpec},
-    download_manager::DownloadManager,
     file_tracker::{self, FileTracker, SLOPCTL_DIR},
     git,
     github::{self, RepoTarballCache, RepoTarballKey},
     model_defaults::MODEL_DEFAULTS_FILE,
-    template_layer::{self, SourceManifest},
+    template_layer::{self, SourceManifest, UrlSkillNames},
     ui::Ui,
     utils::{copy_dir_all, plural}
 };
@@ -193,7 +191,7 @@ impl TemplateManager
     /// Returns an error if the layer configuration is invalid or a fetch fails
     pub fn fetch_layers(&self, only_missing: bool, dry_run: bool) -> Result<()>
     {
-        for (spec, scope) in crate::agent_overlay::configured_layers(self.global_dir.as_deref(), &self.workspace)?
+        for (spec, scope) in EffectiveConfig::configured_layers(self.global_dir.as_deref(), &self.workspace)?
         {
             let dir = template_layer::layer_cache_dir(&self.config_dir, &spec.id);
             let current = SourceManifest::read(&dir).ok().flatten().is_some_and(|manifest| manifest.matches(&spec) == true);
@@ -442,7 +440,7 @@ fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &
         (None, PathBuf::from(source.uri), source.path)
     };
     let config = copy_validated_catalog(ui, &catalog_root(&root, path)?, dest, source.uri)?;
-    let url_skills = DownloadManager::new(dest.to_path_buf(), github.clone(), ui.clone()).cache_url_skills(&mut tarballs, &config)?;
+    let url_skills = cache_url_skills(manager, dest, &mut tarballs, &config)?;
 
     SourceManifest {
         uri: source.uri.to_string(),
@@ -454,6 +452,47 @@ fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &
     }
     .write(dest)?;
     Ok(config)
+}
+
+/// Caches every URL-based skill of `config` into `dest/skills/<name>/`
+///
+/// One tarball is fetched per external repository; `tarballs` also holds tarballs fetched earlier in
+/// the run. A URL can yield several skills (a repository root containing many skill directories),
+/// so the discovered names are returned per URL; the catalog manifest records them.
+///
+/// # Errors
+///
+/// Returns an error if a skill URL is invalid or cannot be fetched
+fn cache_url_skills(manager: &TemplateManager, dest: &Path, tarballs: &mut RepoTarballCache, config: &crate::bom::TemplateConfig) -> Result<UrlSkillNames>
+{
+    let mut url_skills = UrlSkillNames::new();
+    for source in config.url_skill_sources()
+    {
+        url_skills.insert(source.to_string(), cache_url_skill(manager, dest, tarballs, source)?);
+    }
+    Ok(url_skills)
+}
+
+/// Caches the skills of one URL source into `dest/skills/<name>/` and returns their names
+///
+/// # Errors
+///
+/// Returns an error if the URL is not a GitHub URL, its tarball cannot be fetched, or a skill cannot be copied
+fn cache_url_skill(manager: &TemplateManager, dest: &Path, tarballs: &mut RepoTarballCache, source: &str) -> Result<Vec<String>>
+{
+    let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL for skill cache: {}", source))?;
+    manager.ui.info(&format!("Caching skills from {}...", source.yellow()));
+
+    let repo_root = tarballs.repo_root(&manager.github, &RepoTarballKey::from_github_url(&parsed))?;
+    let mut names = Vec::new();
+    for (skill_name, skill_path) in github::discover_skills_at(repo_root, &parsed, source, &manager.ui)
+    {
+        manager.ui.progress(&format!("Caching skill '{}'... ", skill_name.green()));
+        github::copy_skill_tree(&skill_path, &dest.join("skills").join(&skill_name))?;
+        manager.ui.done(true);
+        names.push(skill_name);
+    }
+    Ok(names)
 }
 
 /// Resolves the catalog directory inside a checkout or local source

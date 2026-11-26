@@ -8,21 +8,14 @@ use owo_colors::OwoColorize;
 
 use crate::{
     CatalogSource, Config, EffectiveConfig, MergeOptions, Result, TemplateManager, UpdateOptions,
-    agent_defaults::AGENT_DEFAULTS_FILE,
     cli::{Cli, Commands},
-    model_defaults::MODEL_DEFAULTS_FILE,
+    template_manager::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND},
     ui::Ui,
     utils::{LinePrompt, Prompt}
 };
 
 /// Default template source URL (V5 templates - agents.md standard)
 const DEFAULT_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/templates";
-
-/// Default agent defaults source URL
-const DEFAULT_AGENTS_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/defaults";
-
-/// Default model defaults source URL
-const DEFAULT_MODELS_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/defaults";
 
 /// A catalog source resolved from the CLI, config, or default, with its configured fallback
 ///
@@ -119,44 +112,6 @@ fn with_fallback(manager: &TemplateManager, source: &SourceChoice, what: &str, p
         | None => Err(e)
     })
 }
-
-/// A defaults catalog with its own `--update`/`--verify`/`--list` command (`agents`, `models`)
-struct DefaultsCommand
-{
-    /// Command name, also the config key prefix (`agents.uri`, `agents.fallbackUri`)
-    command:     &'static str,
-    /// Human-readable name, e.g. `agent defaults`
-    label:       &'static str,
-    /// Catalog file in the template cache
-    file:        &'static str,
-    default_uri: &'static str,
-    installed:   fn(&TemplateManager) -> bool,
-    install:     fn(&TemplateManager, &str) -> Result<()>,
-    verify:      fn(&TemplateManager, &str) -> Result<()>,
-    list:        fn(&TemplateManager) -> Result<()>
-}
-
-const AGENTS_COMMAND: DefaultsCommand = DefaultsCommand {
-    command:     "agents",
-    label:       "agent defaults",
-    file:        AGENT_DEFAULTS_FILE,
-    default_uri: DEFAULT_AGENTS_SOURCE_URL,
-    installed:   TemplateManager::has_agent_defaults,
-    install:     TemplateManager::download_or_copy_agent_defaults,
-    verify:      TemplateManager::verify_agents,
-    list:        TemplateManager::list_agents
-};
-
-const MODELS_COMMAND: DefaultsCommand = DefaultsCommand {
-    command:     "models",
-    label:       "model defaults",
-    file:        MODEL_DEFAULTS_FILE,
-    default_uri: DEFAULT_MODELS_SOURCE_URL,
-    installed:   TemplateManager::has_model_defaults,
-    install:     TemplateManager::download_or_copy_model_defaults,
-    verify:      TemplateManager::verify_models,
-    list:        TemplateManager::list_models_catalog
-};
 
 /// Resolves a defaults catalog source: CLI `from` > config `<command>.uri` > default URL
 ///

@@ -27,7 +27,6 @@ use crate::{
     agent_defaults::{self, AGENT_DEFAULTS_FILE, AgentCatalog},
     bom::{self, FileMapping, SkillDefinition, TemplateConfig},
     config::{ConfigScope, LayerSpec, is_valid_system_id},
-    download_manager::UrlSkillNames,
     github,
     utils::rebase_source
 };
@@ -40,6 +39,9 @@ pub const BASELINE_ID: &str = "baseline";
 
 /// Directory next to the baseline cache that holds one subdirectory per layer
 const LAYER_CACHE_DIR: &str = "layers";
+
+/// Skill names discovered per URL-based skill source, keyed by the source URL
+pub(crate) type UrlSkillNames = BTreeMap<String, Vec<String>>;
 
 /// Records where a cached template system was fetched from
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

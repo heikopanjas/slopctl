@@ -25,7 +25,7 @@ Each phase is one `feature/<name>` branch off `develop`, merged with `--no-ff` o
 | [x] | 3 | `feature/dry-core` | Config tables, Provenance, Owner enum, placeholder, utils helpers | −400 |
 | [x] | 4 | `feature/dry-commands` | catalog walks, scope/session helpers, skip reports, remove/verify/doctor dedup | −300 |
 | [x] | 5 | `feature/pure-decisions` | pure plan/classify tables for init, update, merge, remove | neutral, +tests |
-| [ ] | 6 | `feature/engine-split` | `template_engine/` submodules, init executor to `template_manager/init.rs` | neutral |
+| [x] | 6 | `feature/engine-split` | `template_engine/` submodules, init executor to `template_manager/init.rs` | neutral |
 | [ ] | 7 | `feature/module-compaction` | defaults module, smart→doctor, download_manager→fetch, rename update/partial_update, pub(crate) API | −100 |
 
 Line references below are against v23.4.8 (`develop` at `82c8b45`) and drift as phases land.

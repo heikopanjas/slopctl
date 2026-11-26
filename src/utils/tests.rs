@@ -343,3 +343,18 @@ fn test_plural_picks_the_form_by_count()
     assert_eq!(plural(0, "", "s"), "s");
     assert_eq!(plural(2, "", "s"), "s");
 }
+
+#[test]
+fn test_copy_dir_all_copies_a_tree_and_counts_its_files() -> anyhow::Result<()>
+{
+    let source = tempfile::TempDir::new()?;
+    std::fs::create_dir_all(source.path().join("nested/deeper"))?;
+    std::fs::write(source.path().join("top.md"), "top")?;
+    std::fs::write(source.path().join("nested/deeper/leaf.md"), "leaf")?;
+    let dest = tempfile::TempDir::new()?;
+
+    let copied = copy_dir_all(source.path(), &dest.path().join("copy"))?;
+    assert_eq!(copied, 2);
+    assert_eq!(std::fs::read_to_string(dest.path().join("copy/nested/deeper/leaf.md"))?, "leaf");
+    Ok(())
+}

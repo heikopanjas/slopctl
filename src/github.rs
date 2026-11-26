@@ -315,19 +315,6 @@ fn single_subdirectory(dest: &Path) -> Result<PathBuf>
     Err(anyhow::anyhow!("Expected one root directory in GitHub tarball, found {}", children.len()))
 }
 
-/// Joins a template-relative source path with an optional repository subpath prefix
-pub fn repo_relative_template_path(parsed: &GitHubUrl, source: &str) -> PathBuf
-{
-    if parsed.path.is_empty() == true
-    {
-        PathBuf::from(source)
-    }
-    else
-    {
-        Path::new(&parsed.path).join(source)
-    }
-}
-
 /// Discovers the skills a GitHub URL points at inside its extracted repository
 ///
 /// The URL's path selects a subdirectory of `repo_root`. Warns on `ui`, naming `source`, when no

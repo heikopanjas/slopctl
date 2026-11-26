@@ -127,7 +127,7 @@ impl TemplateManager
         let update_options =
             UpdateOptions { lang: options.lang, agent: options.agent, mission: options.mission, installed_languages: &installed_languages, ..Default::default() };
         let mut content_map = HashMap::new();
-        for agent_opt in super::partial_update::effective_agent_scope(options.agent, &catalogs, workspace)?
+        for agent_opt in super::scope::effective_agent_scope(options.agent, &catalogs, workspace)?
         {
             let per_agent_options = UpdateOptions { agent: agent_opt.as_deref(), ..update_options };
             for (target, resolved) in engine.build_target_content_map(&per_agent_options, &catalogs)?

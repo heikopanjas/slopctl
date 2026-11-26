@@ -451,6 +451,18 @@ impl EffectiveConfig
         Some(BaselineSource { uri, git_ref: config.templates.git_ref.clone(), path: config.templates.path.clone() })
     }
 
+    /// Configured template layers of a workspace, in precedence order
+    ///
+    /// Loads the workspace config and, with `global_dir`, the global config, then calls [`Self::layers`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a config file cannot be parsed or the layer configuration is invalid
+    pub fn configured_layers(global_dir: Option<&Path>, workspace: &Path) -> Result<Vec<(LayerSpec, ConfigScope)>>
+    {
+        Self::load(global_dir, workspace)?.layers()
+    }
+
     /// Configured template layers in precedence order: global layers, then workspace layers
     ///
     /// Unlike scalar keys, layers from both scopes are concatenated rather than shadowed.

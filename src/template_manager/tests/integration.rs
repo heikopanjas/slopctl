@@ -5,8 +5,9 @@
 use std::{fs, path::Path};
 
 use crate::{
-    FileTracker, MergeOptions, TemplateManager, UpdateOptions,
+    MergeOptions, TemplateManager, UpdateOptions,
     agent_defaults::AGENT_DEFAULTS_FILE,
+    file_tracker::FileTracker,
     model_defaults::MODEL_DEFAULTS_FILE,
     template_engine::{TEMPLATE_MARKER, markers::CHANGELOG_MARKER},
     test_support::RecordInstallation
@@ -250,7 +251,7 @@ providers:
     fn verify(&self) -> anyhow::Result<()>
     {
         let source = self.config_dir.path().to_string_lossy().to_string();
-        self.manager().verify(&source)
+        self.manager().verify_from(&crate::CatalogSource::uri(&source))
     }
 
     fn status(&self) -> anyhow::Result<()>
@@ -282,7 +283,7 @@ fn test_init_bogus_with_rpp() -> anyhow::Result<()>
     // Tracker assertions use the fixture workspace, the same path the commands ran in
     let cwd = workspace.path().to_path_buf();
     let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()));
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()));
 
     Ok(())
 }
@@ -306,7 +307,7 @@ fn test_init_fake_with_rpp() -> anyhow::Result<()>
     assert!(has_skill_md_under(&cross_client_skills) == true, "skills must be installed in .agents/skills/");
 
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()));
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()));
 
     Ok(())
 }
@@ -331,7 +332,7 @@ fn test_init_foobar_with_cppscript() -> anyhow::Result<()>
     assert!(cross_client_skills.join("cmake-build-commands/SKILL.md").exists() == true, "cmake skill inherited via shared include must exist");
 
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert_eq!(tracker.get_installed_language(), Some("CppScript".to_string()));
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("CppScript".to_string()));
 
     Ok(())
 }
@@ -361,7 +362,7 @@ fn test_init_then_remove_agent_preserves_lang() -> anyhow::Result<()>
     assert!(workspace.path().join("AGENTS.md").exists() == true, "AGENTS.md must survive agent removal");
 
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()), "tracker must still report language");
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()), "tracker must still report language");
 
     Ok(())
 }
@@ -387,7 +388,7 @@ fn test_init_then_remove_lang_preserves_agent() -> anyhow::Result<()>
     assert!(workspace.path().join("AGENTS.md").exists() == true, "AGENTS.md must survive lang removal");
 
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert!(tracker.get_installed_language().is_none() == true, "tracker must report no language after removal");
+    assert!(tracker.get_installed_languages().into_iter().next().is_none() == true, "tracker must report no language after removal");
 
     Ok(())
 }
@@ -409,7 +410,7 @@ fn test_init_then_remove_agent_then_remove_lang_leaves_clean() -> anyhow::Result
     assert!(workspace.path().join(".fake").exists() == false, "agent marker dir must be gone");
 
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert!(tracker.get_installed_language().is_none() == true);
+    assert!(tracker.get_installed_languages().into_iter().next().is_none() == true);
 
     let agent_entries = tracker.get_entries_by_category("agent");
     assert!(agent_entries.is_empty() == true, "no agent entries should remain in tracker");
@@ -489,7 +490,7 @@ fn test_init_lang_then_different_lang_succeeds_when_targets_do_not_conflict() ->
     let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
-    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_language(), Some("Rust++".to_string()));
+    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_languages().into_iter().next(), Some("Rust++".to_string()));
 
     fixture.init(Some("fake"), Some("CppScript"))?;
 
@@ -550,7 +551,7 @@ fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
     assert!(workspace.path().join(".rpp.toml").exists() == false);
     assert!(workspace.path().join(".gitignore").exists() == false);
     assert!(workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == false);
-    assert!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_language().is_none() == true);
+    assert!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_languages().into_iter().next().is_none() == true);
 
     // Now a different language must be accepted
     fixture.init(Some("fake"), Some("CppScript"))?;
@@ -558,7 +559,7 @@ fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
     assert!(workspace.path().join(".gitignore").exists() == true, "new language's shared file must appear");
     assert!(workspace.path().join(".agents/skills/cmake-build-commands/SKILL.md").exists() == true, "included language skill must appear");
     assert!(workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == false, "removed language skill must stay absent");
-    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_language(), Some("CppScript".to_string()));
+    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_languages().into_iter().next(), Some("CppScript".to_string()));
 
     Ok(())
 }
@@ -590,7 +591,7 @@ fn test_remove_last_cross_client_cleans_agents_skills() -> anyhow::Result<()>
 
     // Language skills must survive (owned by Rust++, not by the agent)
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()), "language must still be installed");
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()), "language must still be installed");
 
     Ok(())
 }
@@ -1553,8 +1554,8 @@ fn test_remove_native_agent_releases_owner_on_cross_client_copies() -> anyhow::R
     let shared = cwd.join(".agents/skills/git-workflow/SKILL.md");
     assert!(shared.exists() == true, "shared cross-client skill must survive native-agent removal");
     let meta = tracker.get_metadata(&shared).expect("shared skill must stay tracked");
-    assert!(meta.has_agent("bogus") == false, "cross-client copy must not keep the removed agent as owner");
-    assert!(meta.has_agent("fake") == true, "remaining agent ownership must be preserved");
+    assert!(meta.has_owner(crate::file_tracker::Owner::Agent, "bogus") == false, "cross-client copy must not keep the removed agent as owner");
+    assert!(meta.has_owner(crate::file_tracker::Owner::Agent, "fake") == true, "remaining agent ownership must be preserved");
 
     Ok(())
 }
@@ -2164,7 +2165,7 @@ impl LayeredFixture
     {
         let base = IntegrationFixture::new()?;
         let root = tempfile::TempDir::new()?;
-        crate::copy_dir_all(base.config_dir.path(), &root.path().join("templates"))?;
+        crate::utils::copy_dir_all(base.config_dir.path(), &root.path().join("templates"))?;
 
         let source = tempfile::TempDir::new()?;
         let s = source.path();
@@ -2679,7 +2680,14 @@ fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyh
     fs::remove_file(workspace.join("AGENTS.md"))?;
     fs::write(workspace.join("UPDATES.md"), format!("# Log\n{}\n", CHANGELOG_MARKER))?;
     let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
-    tracker.record_installation(&workspace.join("UPDATES.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "integration".into());
+    tracker.record_installation(
+        &workspace.join("UPDATES.md"),
+        "sha".into(),
+        5,
+        crate::file_tracker::LANG_NONE.into(),
+        crate::file_tracker::AGENT_ALL.into(),
+        "integration".into()
+    );
     tracker.save()?;
     empty.manager().remove_purge(false, true, &mut no_answers())?;
     fs::remove_file(workspace.join("UPDATES.md"))?;
@@ -2707,15 +2715,18 @@ fn test_verify_reports_problems_in_the_baseline_catalog() -> anyhow::Result<()>
     fs::write(&catalog, problems)?;
     let manager = fixture.manager();
 
-    let error = manager.verify(&fixture.config_dir.path().to_string_lossy()).err().map(|e| e.to_string()).unwrap_or_default();
+    let error = manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(error.contains("Verification found") == true, "{}", error);
-    assert!(manager.verify("https://github.com/owner").is_err() == true, "an unparsable GitHub source is only a warning, the catalog issues remain");
+    assert!(
+        manager.verify_from(&crate::CatalogSource::uri("https://github.com/owner")).is_err() == true,
+        "an unparsable GitHub source is only a warning, the catalog issues remain"
+    );
     let url_with_path = crate::CatalogSource { path: Some("catalog"), ..crate::CatalogSource::uri("https://github.com/owner") };
     assert!(manager.verify_from(&url_with_path).is_err() == true, "a URL source names its directory itself");
-    assert!(manager.verify(&fixture.config_dir.path().join("missing").to_string_lossy()).is_err() == true);
+    assert!(manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().join("missing").to_string_lossy())).is_err() == true);
 
     fs::write(&catalog, "version: [broken")?;
-    assert!(manager.verify(&fixture.config_dir.path().to_string_lossy()).is_err() == true);
+    assert!(manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())).is_err() == true);
     Ok(())
 }
 
@@ -2740,7 +2751,7 @@ fn test_verify_checks_template_layers_and_lists_overrides() -> anyhow::Result<()
     let fixture = LayeredFixture::new()?;
     let workspace = fixture.workspace().path().to_path_buf();
     let source = fixture.root.path().join("templates").to_string_lossy().into_owned();
-    let verify = || fixture.manager().verify(&source);
+    let verify = || fixture.manager().verify_from(&crate::CatalogSource::uri(&source));
     fixture.enable_layer(&workspace)?;
     verify()?;
 
@@ -2789,7 +2800,7 @@ fn test_verify_compares_a_git_baseline_by_commit() -> anyhow::Result<()>
 {
     let origin = tempfile::TempDir::new()?;
     let url =
-        crate::git::tests::make_repo(
+        crate::test_support::make_repo(
             origin.path(),
             &[
                 ("templates.yml", "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n"),
@@ -2876,7 +2887,14 @@ fn test_list_global_shows_agents_languages_skills_and_installed_extras() -> anyh
     // A tracked skill the catalog no longer lists
     let workspace = fixture.workspace().path();
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
-    tracker.record_installation(&workspace.join(".agents/skills/retired/SKILL.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "skill".into());
+    tracker.record_installation(
+        &workspace.join(".agents/skills/retired/SKILL.md"),
+        "sha".into(),
+        5,
+        crate::file_tracker::LANG_NONE.into(),
+        crate::file_tracker::AGENT_ALL.into(),
+        "skill".into()
+    );
     tracker.save()?;
     manager.list_global()?;
 
@@ -3269,7 +3287,7 @@ fn test_engine_reports_a_missing_cache_and_tracker_behind_loaded_catalogs() -> a
     let fixture = IntegrationFixture::new()?;
     let manager = fixture.manager();
     let catalogs = crate::agent_overlay::load_effective_catalogs(&manager.config_dir, None, &manager.workspace)?;
-    let engine = crate::TemplateEngine::new(&manager);
+    let engine = crate::template_engine::TemplateEngine::new(&manager);
 
     crate::test_support::break_tracker(&manager.workspace);
     assert!(manager.install(&engine, &init_options(Some("fake"), Some("Rust++")), &catalogs).is_err() == true);

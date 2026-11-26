@@ -9,7 +9,7 @@ fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
     let workspace = tempfile::TempDir::new()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.verify("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates");
+    let result = manager.verify_from(&crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"));
 
     assert!(result.is_err() == true);
     Ok(())

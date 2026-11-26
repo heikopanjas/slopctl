@@ -1,7 +1,7 @@
 use std::fs;
 
 use super::*;
-use crate::test_support::RecordInstallation;
+use crate::{agent_defaults, test_support::RecordInstallation};
 
 /// Writes a minimal global template catalog with one language file, one language
 /// skill, and one top-level skill, plus synthetic agent defaults for `bogus`.
@@ -571,7 +571,7 @@ fn test_update_commands_reject_unknown_languages_and_agents() -> anyhow::Result<
 
     // An agent installed earlier that the catalog no longer knows passes the install check but cannot be resolved.
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&workspace.path().join("GONE.md"), "sha".into(), 5, crate::LANG_NONE.into(), "gone".into(), "agent".into());
+    tracker.record_installation(&workspace.path().join("GONE.md"), "sha".into(), 5, crate::file_tracker::LANG_NONE.into(), "gone".into(), "agent".into());
     tracker.save()?;
     assert!(manager.update_full(None, Some("gone"), false, false).is_err() == true);
     Ok(())
@@ -745,7 +745,14 @@ fn test_update_full_does_not_create_files_for_agents_that_were_never_installed()
 
     // A tracked file is restored even when no installed agent owns it.
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&workspace.path().join("BOGUS.md"), "sha".into(), 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "agent".into());
+    tracker.record_installation(
+        &workspace.path().join("BOGUS.md"),
+        "sha".into(),
+        5,
+        crate::file_tracker::LANG_NONE.into(),
+        crate::file_tracker::AGENT_ALL.into(),
+        "agent".into()
+    );
     tracker.save()?;
     manager.update_full(None, None, false, false)?;
     assert_eq!(fs::read_to_string(workspace.path().join("BOGUS.md"))?, "# Bogus\n");
@@ -762,7 +769,14 @@ fn test_update_full_never_prunes_skill_files_outside_the_workspace() -> anyhow::
     fs::create_dir_all(shared.with_file_name(""))?;
     fs::write(&shared, "shared by other projects")?;
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&shared, FileTracker::calculate_sha256(&shared)?, 5, crate::LANG_NONE.into(), crate::AGENT_ALL.into(), "skill".into());
+    tracker.record_installation(
+        &shared,
+        FileTracker::calculate_sha256(&shared)?,
+        5,
+        crate::file_tracker::LANG_NONE.into(),
+        crate::file_tracker::AGENT_ALL.into(),
+        "skill".into()
+    );
     tracker.save()?;
 
     manager.update_full(None, None, false, false)?;
@@ -779,7 +793,7 @@ fn test_update_full_narrowed_still_resolves_the_whole_workspace() -> anyhow::Res
         .replace("languages:\n", "languages:\n  Cobol:\n    skills:\n      - source: 'skills/cobol-style'\n        target: '$workspace'\n");
     fs::write(config_dir.path().join("templates.yml"), catalog)?;
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&workspace.path().join("COBOL.md"), "sha".into(), 5, "Cobol".into(), crate::AGENT_ALL.into(), "language".into());
+    tracker.record_installation(&workspace.path().join("COBOL.md"), "sha".into(), 5, "Cobol".into(), crate::file_tracker::AGENT_ALL.into(), "language".into());
     tracker.save()?;
 
     let result = manager.update_full(Some("Rust++"), None, false, false);

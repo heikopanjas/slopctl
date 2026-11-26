@@ -92,4 +92,4 @@ fn run(mut command: Command, action: &str) -> Result<String>
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-#[cfg(test)] pub(crate) mod tests;
+#[cfg(test)] mod tests;

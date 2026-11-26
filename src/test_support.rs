@@ -282,7 +282,7 @@ pub(crate) trait RecordInstallation
     fn record_installation(&mut self, file_path: &std::path::Path, original_sha: String, template_version: u32, lang: String, agent: String, category: String);
 }
 
-impl RecordInstallation for crate::FileTracker
+impl RecordInstallation for crate::file_tracker::FileTracker
 {
     fn record_installation(&mut self, file_path: &std::path::Path, original_sha: String, template_version: u32, lang: String, agent: String, category: String)
     {
@@ -351,4 +351,32 @@ pub(crate) fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agent
         .join("");
     std::fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), format!("version: 1\nagents:\n{entries}"))?;
     Ok(())
+}
+
+/// Creates a repository with one commit on branch `main` and returns its `file://` URL
+pub(crate) fn make_repo(dir: &std::path::Path, files: &[(&str, &str)]) -> String
+{
+    for (path, content) in files
+    {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
+    for args in [vec!["init", "--quiet", "--initial-branch", "main"], vec!["add", "."], vec![
+        "-c", "user.name=slopctl", "-c", "user.email=slopctl@example.invalid", "commit", "--quiet", "-m", "init",
+    ]]
+    {
+        let status = std::process::Command::new("git").current_dir(dir).args(args).status().unwrap();
+        assert!(status.success() == true);
+    }
+    // file URLs need forward slashes and a leading `/` before a Windows drive letter
+    let path = dir.to_string_lossy().replace('\\', "/");
+    if path.starts_with('/') == true
+    {
+        format!("file://{}", path)
+    }
+    else
+    {
+        format!("file:///{}", path)
+    }
 }

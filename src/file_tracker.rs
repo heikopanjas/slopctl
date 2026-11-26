@@ -159,12 +159,6 @@ impl FileMetadata
         self.has_owner(Owner::Lang, lang)
     }
 
-    /// Returns true when this entry is owned by the given agent.
-    pub fn has_agent(&self, agent: &str) -> bool
-    {
-        self.has_owner(Owner::Agent, agent)
-    }
-
     /// Returns true if recording `provenance` would add an owner this entry does not have yet.
     pub fn would_add_owners(&self, provenance: &Provenance) -> bool
     {
@@ -474,12 +468,6 @@ impl FileTracker
     pub fn get_installed_languages(&self) -> Vec<String>
     {
         self.installed_owners(Owner::Lang)
-    }
-
-    /// Returns one installed language for compatibility with older call sites.
-    pub fn get_installed_language(&self) -> Option<String>
-    {
-        self.get_installed_languages().into_iter().next()
     }
 
     /// Returns the installed agents for this workspace, sorted

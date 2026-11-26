@@ -1,6 +1,7 @@
 mod integration;
 
 use super::*;
+use crate::bom::{SkillDefinition, TemplateConfig};
 
 /// Manager whose only role is to fetch with `github`: silent output and the fixed test clock
 fn fetcher(github: &crate::github::GitHub) -> TemplateManager
@@ -317,7 +318,7 @@ fn test_swap_dirs_rolls_back_a_failed_swap() -> anyhow::Result<()>
 fn test_fetch_catalog_clones_git_sources_and_records_the_commit() -> anyhow::Result<()>
 {
     let origin = tempfile::TempDir::new()?;
-    let url = crate::git::tests::make_repo(origin.path(), &[("catalog/templates.yml", "version: 5\nlanguages: {}\n"), ("catalog/AGENTS.md", "# Template\n")]);
+    let url = crate::test_support::make_repo(origin.path(), &[("catalog/templates.yml", "version: 5\nlanguages: {}\n"), ("catalog/AGENTS.md", "# Template\n")]);
     let cache = tempfile::TempDir::new()?;
     let dest = cache.path().join("templates");
     let source = CatalogSource { uri: &url, git_ref: Some("main"), path: Some("catalog"), expected_id: None };
@@ -419,5 +420,104 @@ fn test_fetch_catalog_reports_files_it_cannot_copy() -> anyhow::Result<()>
     let result =
         fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&source.path().to_string_lossy()), &cache.path().join("templates"));
     assert!(result.is_err() == true, "a dangling symlink cannot be copied");
+    Ok(())
+}
+
+// -- URL skill cache --
+
+fn make_skill(_name: &str, source: &str) -> SkillDefinition
+{
+    SkillDefinition { source: source.to_string(), target: None }
+}
+
+fn empty_config() -> TemplateConfig
+{
+    serde_yaml::from_str("version: 5\nlanguages: {}").unwrap()
+}
+
+#[test]
+fn test_collect_url_skill_sources_collects_urls()
+{
+    let mut config = empty_config();
+    config.skills = vec![make_skill("local", "skills/local-skill"), make_skill("remote", "https://github.com/user/repo")];
+
+    let sources: Vec<&str> = config.url_skill_sources().into_iter().collect();
+    assert_eq!(sources, vec!["https://github.com/user/repo"]);
+}
+
+#[test]
+fn test_download_url_skill_to_cache_uses_no_list_hook() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let tarball = crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n");
+
+    let mut server = mockito::Server::new();
+    let api = server.mock("GET", "/repos/user/repo/tarball/main").with_body(tarball).expect(1).create();
+
+    let manager = fetcher(&crate::test_support::mock_github(&server));
+    cache_url_skill(&manager, config_dir.path(), &mut RepoTarballCache::new(), "https://github.com/user/repo/tree/main")?;
+    api.assert();
+
+    assert!(config_dir.path().join("skills/fake-skill/SKILL.md").exists() == true);
+    Ok(())
+}
+
+/// Catalog whose top-level skills come from `urls`
+fn config_with_url_skills(urls: &[&str]) -> TemplateConfig
+{
+    let mut config = empty_config();
+    config.skills = urls.iter().map(|url| make_skill("remote", url)).collect();
+    config
+}
+
+#[test]
+fn test_cache_url_skills_downloads_each_url_once_and_records_its_skills() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let mut server = mockito::Server::new();
+    let tarball = server
+        .mock("GET", "/repos/user/repo/tarball/main")
+        .with_body(crate::test_support::github_tarball_at("skills/fake-skill/SKILL.md", b"# Fake skill\n"))
+        .expect(1)
+        .create();
+    let manager = fetcher(&crate::test_support::mock_github(&server));
+    let url = "https://github.com/user/repo/tree/main/skills";
+
+    let names = cache_url_skills(&manager, config_dir.path(), &mut RepoTarballCache::new(), &config_with_url_skills(&[url, url]))?;
+    tarball.assert();
+    assert_eq!(names.get(url), Some(&vec!["fake-skill".to_string()]));
+    assert!(config_dir.path().join("skills/fake-skill/SKILL.md").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_cache_url_skills_records_urls_without_skills() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let mut server = mockito::Server::new();
+    let _tarball = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("README.md", b"# Repo\n")).create();
+    let manager = fetcher(&crate::test_support::mock_github(&server));
+
+    let names = cache_url_skills(&manager, config_dir.path(), &mut RepoTarballCache::new(), &config_with_url_skills(&["https://github.com/user/repo"]))?;
+    assert_eq!(names.get("https://github.com/user/repo"), Some(&Vec::new()));
+    Ok(())
+}
+
+#[test]
+fn test_cache_url_skills_reports_invalid_urls_and_failed_downloads_and_copies() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let offline = fetcher(&crate::test_support::offline_github());
+    let cache = |manager: &TemplateManager, url: &str| cache_url_skills(manager, config_dir.path(), &mut RepoTarballCache::new(), &config_with_url_skills(&[url]));
+
+    assert!(cache(&offline, "https://example.com/skills").is_err_and(|e| e.to_string().contains("Invalid GitHub URL")) == true);
+    assert!(cache(&offline, "https://github.com/user/repo").is_err() == true, "the tarball cannot be downloaded");
+
+    let mut server = mockito::Server::new();
+    let _tarball =
+        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
+    fs::write(config_dir.path().join("skills"), "a file where the skills directory belongs")?;
+    let online = fetcher(&crate::test_support::mock_github(&server));
+    assert!(cache(&online, "https://github.com/user/repo").is_err() == true, "the skill cannot be copied");
     Ok(())
 }

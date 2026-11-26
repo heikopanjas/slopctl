@@ -48,19 +48,6 @@ pub fn global_cache_dir(home: &Path, xdg_cache: Option<String>) -> PathBuf
 /// - Directory creation fails
 /// - Reading directory entries fails
 /// - File or directory copy operations fail
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::Path;
-///
-/// use slopctl::copy_dir_all;
-///
-/// let src = Path::new("/path/to/source");
-/// let dst = Path::new("/path/to/dest");
-/// let copied = copy_dir_all(src, dst).expect("Failed to copy directory");
-/// println!("copied {} file(s)", copied);
-/// ```
 pub fn copy_dir_all(src: &Path, dst: &Path) -> Result<usize>
 {
     fs::create_dir_all(dst)?;

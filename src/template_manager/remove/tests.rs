@@ -237,7 +237,7 @@ fn test_remove_lang_fallback_removes_language_skills_but_keeps_main() -> anyhow:
     assert!(main_file.exists() == true);
     // Tracker consistency invariant: language must no longer be reported as installed
     let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert!(tracker_after.get_installed_language().is_none() == true, "tracker must report no language after remove --lang");
+    assert!(tracker_after.get_installed_languages().into_iter().next().is_none() == true, "tracker must report no language after remove --lang");
     Ok(())
 }
 
@@ -921,7 +921,7 @@ fn test_remove_lang_clears_installed_language_from_tracker() -> anyhow::Result<(
 
     // The critical invariant: status must no longer report CppScript
     let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert!(tracker_after.get_installed_language().is_none() == true, "status must report no language after remove --lang");
+    assert!(tracker_after.get_installed_languages().into_iter().next().is_none() == true, "status must report no language after remove --lang");
     Ok(())
 }
 
@@ -967,7 +967,7 @@ fn test_remove_lang_removes_native_agent_skill_copies() -> anyhow::Result<()>
     assert!(native_skill_file.exists() == false, "the native-agent copy must also be removed");
 
     let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert!(tracker_after.get_installed_language().is_none() == true, "tracker must report no language after remove --lang");
+    assert!(tracker_after.get_installed_languages().into_iter().next().is_none() == true, "tracker must report no language after remove --lang");
     Ok(())
 }
 
@@ -1041,7 +1041,7 @@ fn test_remove_agent_does_not_disturb_lang_artifacts() -> anyhow::Result<()>
 
     // Tracker must still report CppScript as installed
     let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert_eq!(tracker_after.get_installed_language(), Some("CppScript".to_string()), "tracker must still report language after agent removal");
+    assert_eq!(tracker_after.get_installed_languages().into_iter().next(), Some("CppScript".to_string()), "tracker must still report language after agent removal");
     Ok(())
 }
 
@@ -1065,7 +1065,7 @@ fn test_remove_lang_then_status_reports_no_lang() -> anyhow::Result<()>
 
     // Tracker must no longer report any language
     let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert!(tracker_after.get_installed_language().is_none() == true, "status must report no language after remove --lang");
+    assert!(tracker_after.get_installed_languages().into_iter().next().is_none() == true, "status must report no language after remove --lang");
     Ok(())
 }
 

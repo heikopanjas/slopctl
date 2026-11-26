@@ -10,9 +10,9 @@ use owo_colors::OwoColorize;
 use super::{CatalogSource, TemplateManager};
 use crate::{
     Result,
-    agent_overlay::{EffectiveCatalogs, configured_layers},
+    agent_overlay::EffectiveCatalogs,
     bom::{self, TemplateConfig},
-    config::LayerSpec,
+    config::{EffectiveConfig, LayerSpec},
     git,
     github::{GitHub, is_github_url, is_url, parse_github_url},
     template_layer::{self, SourceManifest},
@@ -22,31 +22,7 @@ use crate::{
 
 impl TemplateManager
 {
-    /// Verify local templates for YAML validity, file integrity, and source freshness
-    ///
-    /// Runs four sequential checks and prints results:
-    /// - **C – YAML structure**: parses `templates.yml`, validates version and required fields
-    /// - **A – Local file integrity**: every source file/directory declared in `templates.yml` must exist in the local template cache
-    /// - **L – Template layers**: per configured layer, cache state, structure, file integrity and freshness, plus the override report
-    /// - **D – Agent catalogs**: every agent must be in both `templates.yml` and `agent-defaults.yml`; overlay agents are listed and their sources and targets checked
-    /// - **B – Source freshness**: downloads (or reads) `templates.yml` from the configured source and compares its content with the local copy
-    ///
-    /// Returns `Ok(())` when all checks pass, or `Err` (non-zero exit) if any issue is found.
-    ///
-    /// # Arguments
-    ///
-    /// * `source` - URL or local path used as the template source for the freshness check
-    ///
-    /// # Errors
-    ///
-    /// Returns an error summarising the number of issues found, or an I/O error if a
-    /// critical operation fails before verification can complete.
-    pub fn verify(&self, source: &str) -> Result<()>
-    {
-        self.verify_from(&CatalogSource::uri(source))
-    }
-
-    /// [`Self::verify`] against a source with optional git `ref` and subdirectory `path`
+    /// Verifies the template cache against a source with optional git `ref` and subdirectory `path`
     ///
     /// # Errors
     ///
@@ -230,7 +206,7 @@ impl TemplateManager
     /// Section L: verify every configured template layer and the merged result
     fn verify_layers(&self, baseline_version: Option<u32>, issues: &mut Vec<String>)
     {
-        let layers = match configured_layers(self.global_dir.as_deref(), &self.workspace)
+        let layers = match EffectiveConfig::configured_layers(self.global_dir.as_deref(), &self.workspace)
         {
             | Ok(layers) => layers,
             | Err(e) =>

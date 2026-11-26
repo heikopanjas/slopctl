@@ -146,7 +146,7 @@ fn test_get_installed_language() -> anyhow::Result<()>
     fs::write(&project_file, b"test")?;
 
     tracker.record_installation(&project_file, "sha123".into(), 1, "Rust++".into(), AGENT_ALL.into(), "main".into());
-    let lang = tracker.get_installed_language();
+    let lang = tracker.get_installed_languages().into_iter().next();
     assert_eq!(lang, Some("Rust++".to_string()));
 
     Ok(())
@@ -357,7 +357,7 @@ fn test_clear_agent_owner_releases_across_categories() -> anyhow::Result<()>
 
     assert!(tracker.get_installed_agents().iter().any(|agent| agent == "bogus") == false, "owner must be released in every category");
     let meta = tracker.get_metadata(&skill_file).expect("entry must remain");
-    assert!(meta.has_agent("fake") == true, "other owners must be preserved");
+    assert!(meta.has_owner(crate::file_tracker::Owner::Agent, "fake") == true, "other owners must be preserved");
     assert_eq!(meta.ref_count, 1);
 
     Ok(())

@@ -71,15 +71,6 @@ fn test_parse_github_url_falls_back_to_main_for_other_pages() -> anyhow::Result<
     Ok(())
 }
 
-#[test]
-fn test_repo_relative_template_path_prefixes_only_a_subpath()
-{
-    let mut parsed = GitHubUrl { owner: "user".into(), repo: "repo".into(), branch: "main".into(), path: String::new() };
-    assert_eq!(repo_relative_template_path(&parsed, "templates.yml"), PathBuf::from("templates.yml"));
-    parsed.path = "sub/dir".into();
-    assert_eq!(repo_relative_template_path(&parsed, "templates.yml"), Path::new("sub/dir").join("templates.yml"));
-}
-
 thread_local! {
     /// Delays requested from the GitHub client's `sleep` on this test's thread (spy)
     static SLEEPS: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
