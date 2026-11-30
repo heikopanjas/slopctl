@@ -535,18 +535,36 @@ impl FileTracker
         self.metadata.iter().filter(|(_path_str, meta)| meta.category == category).map(|(path_str, meta)| (PathBuf::from(path_str), meta)).collect()
     }
 
-    /// Release an owner from every tracked entry.
+    /// Release an owner from every tracked entry; true when any entry had it.
     ///
     /// Removing a language or agent must release its ownership tracker-wide, not only on files
     /// queued for deletion, so `installed_owners()` stays truthful even for entries whose files
     /// were deleted manually or live outside the removal sweep. Native-only agents also own shared
     /// cross-client copies that are never queued for deletion.
-    pub fn clear_owner(&mut self, kind: Owner, name: &str)
+    pub fn clear_owner(&mut self, kind: Owner, name: &str) -> bool
     {
-        for meta in self.metadata.values_mut()
+        // Not `any`: it stops at the first match and would leave the owner on later entries.
+        self.metadata.values_mut().map(|meta| meta.release_owner(kind, name)).filter(|released| *released == true).count() > 0
+    }
+
+    /// Drops the entries of files that are gone and releases every owner of the rest; true when anything changed
+    ///
+    /// After `remove --purge` nothing counts as installed, while the files the purge kept (a
+    /// customized AGENTS.md, changelog files, modified copies) stay recorded as slopctl's (SPEC-38).
+    pub fn release_all(&mut self) -> bool
+    {
+        let before = self.metadata.len();
+        let workspace = &self.workspace;
+        self.metadata.retain(|key, _| workspace.join(key).exists() == true);
+        let mut changed = self.metadata.len() != before;
+        for kind in Owner::ALL
         {
-            meta.release_owner(kind, name);
+            for name in self.installed_owners(kind)
+            {
+                changed |= self.clear_owner(kind, &name);
+            }
         }
+        changed
     }
 
     /// Release an owner from a tracked file; true when it was an owner.

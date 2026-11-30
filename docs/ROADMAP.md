@@ -1,6 +1,6 @@
 # slopctl Roadmap
 
-**Last updated:** 2026-11-30 (v24.0.1)
+**Last updated:** 2026-11-30 (v24.0.2)
 
 The single list of planned and open work for slopctl. Each item names where
 its detail lives, so this file stays short: behavior issues are specified in
@@ -28,7 +28,6 @@ markers are hints shown only by `status`.
 
 - SPEC-19 (P1) installed agents: markers versus tracker
 - SPEC-46 (P1) `status` derives agents from markers and writes the tracker
-- SPEC-38 (P1) owners leak after `--all`, early return, `--purge`
 
 ### 2.2 Skill placement as reconciliation (SPEC 10.2)
 
