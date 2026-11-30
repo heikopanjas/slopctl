@@ -832,3 +832,21 @@ fn test_partition_legacy_keeps_entries_of_other_workspaces()
     kept.sort();
     assert_eq!(kept, ["/elsewhere/.rpp.toml", "/other/.rpp.toml", "/ws/unowned.md"], "other workspaces, paths outside it and unowned entries stay");
 }
+
+#[test]
+fn test_add_owners_extends_tracked_files_and_ignores_untracked_ones() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path();
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    let agents_md = workspace.join("AGENTS.md");
+    tracker.record_installation(&agents_md, "sha".into(), 5, "Rust++".into(), AGENT_ALL.into(), "main".into());
+
+    tracker.add_owners(&agents_md, &Provenance::new(LANG_NONE, "bogus", "main"));
+    tracker.add_owners(&workspace.join("mine.md"), &Provenance::new(LANG_NONE, "bogus", "main"));
+
+    let metadata = tracker.get_metadata(&agents_md).expect("AGENTS.md is tracked");
+    assert_eq!((metadata.lang.clone(), metadata.agent.clone(), metadata.original_sha.as_str()), (vec!["Rust++".to_string()], vec!["bogus".to_string()], "sha"));
+    assert!(tracker.get_metadata(&workspace.join("mine.md")).is_none() == true, "nothing registers an untracked file");
+    Ok(())
+}

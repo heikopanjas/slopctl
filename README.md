@@ -1077,7 +1077,7 @@ A skill is a directory containing a `SKILL.md` file with YAML frontmatter (name,
 **How skills work:**
 
 - All skill definitions use a single `source` field (GitHub URL or local path); the skill name is derived from the source directory name
-- **Agent skills** (`agents.<name>.skills`): installed to the agent's native workspace skill directory (e.g. `.claude/skills/`, `.codex/skills/`, `.cursor/skills/`), regardless of cross-client support
+- **Agent skills** (`agents.<name>.skills`): installed to the agent's native workspace skill directory (e.g. `.claude/skills/`, `.codex/skills/`, `.cursor/skills/`), regardless of cross-client support. An agent skill named like a top-level or language skill **overrides** it for that agent: the agent gets its own variant and no longer uses the shared copy; `templates --verify` lists such variants
 - **Language skills** (`languages.<name>.skills`): distributed by installed agents — one shared copy in `.agents/skills/` when any cross-client agent is installed; one copy per native-only agent skill dir (e.g. `.claude/skills/`) when native-only agents are installed; `.agents/skills/` only when no agents are installed
 - **Shared group skills** (`shared.<name>.skills`): propagated to any language that includes the shared group via `includes`; same distribution rules as language skills
 - **Language include skills**: skills from an included *language* are also propagated depth-first (e.g. `swiftui` including `swift` inherits `swift`'s skills); cycle detection prevents infinite recursion. See the [`includes` section](#includes-composable-languages-and-shared-groups) for full details.
@@ -1085,7 +1085,7 @@ A skill is a directory containing a `SKILL.md` file with YAML frontmatter (name,
 - GitHub skills are cached during `templates --update` via one tarball download per repository (not per file); `init` uses the same tarball path for URL-based skills not yet cached
 - Skills are tracked with the `"skill"` category in the file tracker for modification detection
 - The `templates --list` command shows available skills (including agent and language skill counts); `status` shows installed skills
-- Removing an agent (`slopctl remove --agent <name>`) also removes its skills
+- **Skills follow the installed agents and languages.** `init`, `remove` and `update` reconcile every skill copy against where the installed set needs it: missing copies are created, unedited copies that are no longer needed are deleted, copies you modified are kept and reported (`--force` deletes them), and files you put there yourself are never touched. Adding a native-only agent moves the shared skills into its directory; removing the last agent moves them back to `.agents/skills/`. A skill that left the catalog is not reconciled; `doctor` reports it and `remove` cleans it up
 
 **Agent skill directory reference:**
 
@@ -1115,7 +1115,8 @@ slopctl installs only into the workspace. Skills in the home directory (e.g. `~/
 | `languages` / top-level `skills` in templates.yml — `target` omitted or `$workspace` | cross-client agent(s) installed | `.agents/skills/` |
 | `languages` / top-level `skills` in templates.yml — `target` omitted or `$workspace` | native-only agent(s) installed | each native agent skill dir |
 | `languages` / top-level `skills` in templates.yml — `target` omitted or `$workspace` | mixed cross-client + native-only | `.agents/skills/` plus each native-only copy |
-| `init --agent <native-only>` after language install | native-only agent added later | hydrates installed language skills from templates into agent native dir |
+| `init --agent` / `remove --agent` | the installed set changes | every copy is reconciled: placed where the new set needs it, removed (if unedited) where it no longer does |
+| `agents.<name>.skills` named like a top-level or language skill | that agent installed | the agent's variant in its own dir; the agent stops using the shared copy |
 
 **Example per-agent skills in templates.yml:**
 
@@ -1483,7 +1484,7 @@ When you run `slopctl init --lang rust`:
 
 1. Detects existing installation language from file tracker
 2. Adds agent prompts, agent-specific skills, and the agent's marker directory
-3. For native-only agents (Claude Code): hydrates the installed languages' skills from templates into the agent's native skill dir
+3. Reconciles the skills for the new set of agents: for a native-only agent (Claude Code) the language and top-level skills move into its native skill dir
 
 The resulting AGENTS.md contains the complete merged content with all relevant sections for your project.
 
@@ -1747,7 +1748,7 @@ It depends on how the skill is defined and which agents are installed. See the [
 - **Cross-client agents** (`cursor`, `codex`, `copilot`, `opencode`, `pi`, `goose`): one shared copy in `.agents/skills/`
 - **Native-only agents** (`claude`, `vibe`, `kiro`, `cline`): one copy in the agent's native workspace dir (e.g. `.claude/skills/`) — these agents do not read `.agents/skills/`
 - **Mixed agents**: both the shared `.agents/skills/` copy and native-only copies
-- **Adding a native-only agent after language install**: language skills are hydrated from templates into the agent's native skill dir
+- **Adding or removing an agent**: every skill copy is reconciled against the new set of agents; unedited copies move, copies you modified stay
 - **Agent-specific skills** (`agents.<name>.skills`): always go to that agent's native workspace dir
 
 ## Links

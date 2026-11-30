@@ -1,13 +1,17 @@
 //! The language and agent scope of a workspace, and the resolution of every target it should have
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf
+};
 
 use super::TemplateManager;
 use crate::{
     Result,
     agent_overlay::EffectiveCatalogs,
+    bom::TemplateConfig,
     file_tracker::{FileTracker, Owner},
-    template_engine::{PartialSelectors, ResolvedFiles, TemplateEngine, UpdateOptions},
+    template_engine::{PartialSelectors, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions},
     utils::normalize_path
 };
 
@@ -121,4 +125,52 @@ pub(super) fn effective_agent_scope(agent: Option<&str>, catalogs: &EffectiveCat
 pub(super) fn target_set(sets: &[ResolvedFiles]) -> BTreeSet<PathBuf>
 {
     sets.iter().flat_map(|set| set.files.iter().map(|entry| normalize_path(&entry.target))).collect()
+}
+
+/// The resolved entries keyed by normalized target; a later set's entry wins for a shared target
+pub(super) fn candidates_of(sets: &[ResolvedFiles]) -> BTreeMap<PathBuf, &ResolvedFile>
+{
+    sets.iter().flat_map(|set| set.files.iter().map(|entry| (normalize_path(&entry.target), entry))).collect()
+}
+
+/// Every skill name the catalog knows, in any skill list
+///
+/// Reconciliation only judges copies of these skills; a skill that left the catalog is an
+/// orphan that `doctor` reports and `remove` cleans up.
+pub(super) fn catalog_skill_names(config: &TemplateConfig) -> BTreeSet<String>
+{
+    config.skill_lists().flatten().map(|skill| skill.derive_name().to_string()).collect()
+}
+
+/// Tracked copies of the `names` skills that the placement (`desired`) no longer contains
+///
+/// `desired` is always the complete placement of the workspace, never a narrowed scope
+/// (SPEC-22). Files outside the workspace, left by slopctl versions that installed into the
+/// home directory, are never stale: other projects may use them (SPEC-25).
+pub(super) fn stale_skill_copies(tracker: &FileTracker, names: &BTreeSet<String>, desired: &BTreeSet<PathBuf>) -> Vec<PathBuf>
+{
+    let mut stale: Vec<PathBuf> = tracker
+        .absolute_entries_by_category("skill")
+        .map(|(path, _)| normalize_path(&path))
+        .filter(|path| {
+            TemplateManager::extract_skill_name_from_path(path).is_some_and(|name| names.contains(&name)) == true &&
+                desired.contains(path) == false &&
+                tracker.is_outside_workspace(path) == false
+        })
+        .collect();
+    stale.sort();
+    stale.dedup();
+    stale
+}
+
+/// Records the placement owners on every tracked skill copy among `candidates`; true when any changed
+pub(super) fn assign_skill_owners(tracker: &mut FileTracker, candidates: &BTreeMap<PathBuf, &ResolvedFile>) -> bool
+{
+    candidates
+        .iter()
+        .filter(|(_, entry)| entry.provenance.category == "skill")
+        .map(|(target, entry)| tracker.assign_owners(target, &entry.provenance))
+        .filter(|changed| *changed == true)
+        .count() >
+        0
 }

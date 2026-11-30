@@ -568,6 +568,39 @@ impl FileTracker
         changed
     }
 
+    /// Adds the owners of `provenance` to a tracked file without touching its hashes
+    ///
+    /// `init` uses this for a customized AGENTS.md it keeps, so the language and agent it installs
+    /// still count as installed (SPEC 10.1). Untracked files are ignored: nothing registers them.
+    pub fn add_owners(&mut self, file_path: &Path, provenance: &Provenance)
+    {
+        let relative_key = self.to_relative_key(file_path);
+        if let Some(meta) = self.metadata.get_mut(&relative_key)
+        {
+            for kind in Owner::ALL
+            {
+                meta.owners_mut(kind).extend_from_slice(provenance.owners(kind));
+            }
+            meta.normalize_ownership();
+        }
+    }
+
+    /// Replaces the owners of a tracked file with those of `provenance`; true when they changed
+    ///
+    /// Skill copies record who needs them (SPEC 10.2); that changes with the installed set, so
+    /// reconciliation replaces the owners instead of adding to them. Untracked files are ignored.
+    pub fn assign_owners(&mut self, file_path: &Path, provenance: &Provenance) -> bool
+    {
+        let relative_key = self.to_relative_key(file_path);
+        self.metadata.get_mut(&relative_key).is_some_and(|meta| {
+            let before = (meta.lang.clone(), meta.agent.clone());
+            meta.lang = provenance.lang.clone();
+            meta.agent = provenance.agent.clone();
+            meta.normalize_ownership();
+            (meta.lang.clone(), meta.agent.clone()) != before
+        })
+    }
+
     /// Release an owner from a tracked file; true when it was an owner.
     pub fn release_owner(&mut self, file_path: &Path, kind: Owner, name: &str) -> bool
     {

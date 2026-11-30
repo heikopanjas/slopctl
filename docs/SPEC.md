@@ -439,39 +439,45 @@ This section answers the question this spec was started for: which skill copies 
 | `languages.<L>.skills`, including skills from included shared groups and languages | Skills for a language. |
 | `agents.<A>.skills` | Skills one agent needs, for example `init-session` for agents without a prompt workflow. |
 
-### 7.2 Current placement
+### 7.2 Placement
 
-`target` omitted or the bare string `$workspace` means "use placement". The set of directories is computed by `non_agent_skill_target_dirs` (`template_engine.rs:467`):
+Since v25.0.0 placement is a pure function of the catalog and the installed set ([section 10.2](#102-skill-placement-as-reconciliation), `src/placement.rs`). The installed set is the tracker's installed languages and agents, plus the `--lang`/`--agent` of an `init` run. `target` omitted or the bare string `$workspace` means "use placement"; any other target is used as is.
 
-1. Start from the **installed** agents (tracker owners, `UpdateOptions.installed_agents`) plus the agent named by `--agent`. Until v25.0.0 this used the agents detected by marker directories ([SPEC-19](#spec-19)).
-2. Add `.agents/skills/` if any of them is a cross-client reader, or if the set is empty.
-3. Add each native-only agent's `skill_dir`. Every catalog path starts with `$workspace`, so this adds a workspace directory and the list is never empty.
+The **shared directory set** of a skill `S`:
+
+1. `.agents/skills/` if no agent is installed, or an installed cross-client reader uses the shared copy of `S`.
+2. The `skill_dir` of every installed native-only agent that uses the shared copy of `S`.
+
+An agent **uses** the shared copy unless its own skill list has a skill named `S`: then it overrides `S` and gets its variant instead ([SPEC-27](#spec-27)). If no installed agent uses the shared copy and agents are installed, the shared copy is not placed.
 
 | Skill list | Target | Copies go to | Owners on each copy |
 |---|---|---|---|
-| agent `A` | placement | A's `skill_dir` | `agent: [A]` |
-| language `L` | placement | every directory from the rule above | `lang: [L]` on every copy, including copies in native-only dirs |
-| top level | placement | every directory from the rule above | `lang: [--lang]`, `agent: [--agent]` of the running command, on every copy |
+| top level | placement | the shared directory set | `agent`: the installed agents that read the directory |
+| language `L` (incl. includes), for every installed `L` the catalog still has | placement | the shared directory set | `lang: [L, ...]` (every requiring language), `agent`: the readers |
+| agent `A`, for every installed `A` | placement | A's `skill_dir` | `agent: [A]` |
 | any | full path | that path | as for the list |
 
-Hydration: `init --agent <native-only>` **without** `--lang` copies the skills of every installed language into that agent's `skill_dir` (`hydrate_language_skills_for_native_agent`). No other agent change hydrates.
+Owners are informational: they record who needs the copy and are replaced on every reconciliation (`FileTracker::assign_owners`). Deletion never looks at them. A skill copy owned by an agent keeps that agent installed, so an agent that ships only skills, or reads only shared copies, counts as installed. Copies with the same source and directory are merged; a different source for the same directory is a duplicate-target error in `init`'s preflight.
 
-`merge_identical_entries` unions owners only when source and target are both identical, so copies in different directories stay separate entries.
+### 7.3 Lifecycle
 
-### 7.3 Current lifecycle
+`init`, `remove` and bare `update` reconcile the tracked copies of every **catalog** skill against the placement of the installed set after the command (`stale_skill_copies`, `plan_refresh`):
 
-| Event | Current behavior |
+| Copy | In the placement | Not in the placement |
+|---|---|---|
+| missing | created | nothing |
+| tracked, unedited | refreshed when the template changed | deleted |
+| tracked, modified or merged | kept, reported | kept, reported; deleted with `--force` |
+| untracked | kept, reported; replaced with `--force` | never touched |
+
+| Event | Behavior |
 |---|---|
-| `init --lang L` | Language and top-level skills go to the placement directories of the installed agents. |
-| `init --agent <native-only>` (no `--lang`) | Agent skills to its dir. Top-level skills placed again with the new agent added as owner on every copy. Installed languages' skills hydrated into its dir. |
-| `init --agent <native-only> --lang L2` with L1 installed | No hydration. L1's skills are missing from the new agent's dir until a bare `update`. |
-| `init --agent <cross-client>` when only native-only agents exist | Language skills are not placed into `.agents/skills/`. A later bare `update` fills the gap. |
-| bare `update` | Resolves every installed language against every installed agent and places skills accordingly. Prunes tracked copies of still-resolved skills that the whole workspace no longer produces; with `--agent`/`--lang` only inside the skill directories the run writes to (since v23.3.7). |
-| `update --skill S` | Resolves S for the installed agents. Prunes tracked copies of S that the whole workspace no longer produces, with the same scope limit. Blocks on modified, merged or untracked targets without `--force`. |
-| `remove --agent A` | Deletes tracked, unedited files under A's workspace `skill_dir`, whatever their owners. If A is a cross-client reader and no other installed agent is, deletes tracked, unedited non-language files in `.agents/skills/`. Untracked files are kept; modified files only go with `--force` (since v23.3.5, [SPEC-39](#spec-39)). |
-| `remove --lang L` | For each of L's skill names, deletes tracked, unedited files in all skill directories. Deletes any tracked file whose last owner was L. |
-| skill removed upstream | Kept. `doctor` reports it as `Orphaned`. `remove` cleans it up. |
-| user-added skill | Every command treats it as the user's: `update` skips it, `remove` keeps it (also with `--force`), and nothing registers it ([SPEC-11](#spec-11), since v23.3.6). |
+| `init --lang L` / `init --agent A` | Reconciles against the installed set plus L or A. Adding a native-only agent moves every shared skill into its directory, adding a cross-client reader places the shared copies; there is no separate hydration step. |
+| bare `update` | Reconciles against the installed set, whatever the `--lang`/`--agent` narrowing. |
+| `update --skill S` | Refreshes S's copies in the placement and deletes its copies outside it. Blocks on modified, merged or untracked targets without `--force`. |
+| `remove --agent A` / `--lang L` / `--all` | Reconciles against the installed set without A, L, or any agent. Copies are created when the remaining set needs them, for example in `.agents/skills/` after the last agent is removed. The preview and the confirmation list these changes. |
+| skill removed upstream | An orphan: not reconciled. `doctor` reports it as `Orphaned`; `remove` cleans it up by owners and location as before. |
+| user-added skill | Every command treats it as the user's: never registered, never deleted ([SPEC-11](#spec-11)). |
 
 ### 7.4 Problems
 
@@ -508,12 +514,16 @@ Hydration: `init --agent <native-only>` **without** `--lang` copies the skills o
 >
 >
 > **Proposal.** Top-level skills are owned by the workspace ([SPEC-12](#spec-12)), never by a language or agent. They exist as long as the workspace has any slopctl install.
+>
+> **Resolved in v25.0.0.** Owners of skill copies come from the placement: requiring languages and agents plus the installed agents that read the directory, never the running command's flags. Reconciliation replaces them on every copy it keeps, including copies stamped by older versions, and a skill copy never causes an owner conflict in `init`'s preflight. `test_update_replaces_skill_owners_stamped_by_older_versions`, `test_skills_follow_the_installed_agents`.
 
 > <a id="spec-21"></a>**SPEC-21** · P1 · skill ownership
 >
 > **Problem.** Language-skill copies in a native-only agent's directory carry `lang: [L]` and no agent owner. Removing the agent does not release anything, so v22.0.1 added "delete everything physically inside the agent's directories" (`in_agent_dir` in `remove.rs`). Until v23.3.5 that rule also deleted untracked files and modified copies ([SPEC-39](#spec-39)); it now applies to tracked, unedited files only, but deletion is still decided by location instead of need. The ownership arrays cannot express "this copy exists because language L needs the skill **and** agent A reads this directory".
 >
 > **Proposal.** Derive the need for a copy instead of storing it ([section 10.2](#102-skill-placement-as-reconciliation)). A copy is needed when at least one requirer (language, agent, workspace) needs the skill **and** at least one installed agent reads the directory (or no agent is installed and the directory is `.agents/skills/`).
+>
+> **Resolved in v25.0.0.** Whether a copy exists is derived from the placement ([section 10.2](#102-skill-placement-as-reconciliation)); the by-location rule for skills is gone. Copies of orphaned skills (no longer in the catalog) keep the old owner and location rules.
 
 > <a id="spec-22"></a>**SPEC-22** · P0 · update · *verified*
 >
@@ -522,18 +532,24 @@ Hydration: `init --agent <native-only>` **without** `--lang` copies the skills o
 > **Proposal.** Staleness is decided per directory against the full desired state, never against a narrowed candidate set. `--agent` and `--lang` narrow what gets written, not what is compared. With [section 10.2](#102-skill-placement-as-reconciliation) a copy is stale only when the full placement no longer contains it.
 >
 > **Resolved in v23.3.7.** `collect_stale_skill_files` treats a tracked skill file as stale only when neither the selected set nor the complete workspace resolution (`desired_targets`, no `--lang`/`--agent` narrowing) produces it. When `--agent` or `--lang` narrows the run, pruning is also limited to the skill directories the selected set writes to, so `update --agent codex` prunes a file dropped upstream from `.codex/skills/init-session/` but leaves `.vibe/skills/init-session/` to the next bare `update`. Both bare and partial update use the rule. The original reproduction (`init --agent codex`, `init --agent vibe`, `update --agent codex --dry-run`) no longer lists the vibe copy.
+>
+> **Changed in v25.0.0.** Skills are reconciled against the full placement in every run ([section 7.3](#73-lifecycle)), so a narrowed `update` prunes a file dropped upstream from every copy, never another agent's still-placed copy.
 
 > <a id="spec-23"></a>**SPEC-23** · P1 · remove
 >
 > **Problem.** For an agent whose `skill_dir` is `.agents/skills` (possible through overlays and layers), `remove --agent` deletes the shared directory's contents by location. That includes every language and top-level skill, even while other cross-client readers remain installed. Since v23.3.5 untracked and modified files survive ([SPEC-39](#spec-39)), but slopctl's own unedited copies are still wiped. The message "Keeping .agents/skills (still in use by ...)" is printed anyway.
 >
 > **Proposal.** Covered by [section 10.2](#102-skill-placement-as-reconciliation): `remove` deletes only copies that are no longer desired and are unedited. Until then, `remove --agent` MUST skip the location sweep when `skill_dir` equals the cross-client directory.
+>
+> **Resolved in v25.0.0.** `remove --agent` no longer sweeps `.agents/skills/`; reconciliation keeps every copy another installed reader still needs. `test_removing_an_agent_that_owns_the_shared_directory_keeps_other_readers_copies`.
 
 > <a id="spec-24"></a>**SPEC-24** · P1 · hydration
 >
 > **Problem.** Hydration covers one case out of four (section 7.3). It also iterates the installed languages without checking the catalog still has them, so `init --agent claude` fails once an installed language has been dropped upstream (`template_engine.rs:613-615`). Bare `update` filters correctly (`partial_update.rs:517`).
 >
 > **Proposal.** Remove hydration as a separate step. Placement after every `init` covers all agent and language changes ([section 10.2](#102-skill-placement-as-reconciliation)). Installed languages missing from the catalog are reported and skipped.
+>
+> **Resolved in v25.0.0.** Hydration is gone; every `init` reconciles against the full placement, which covers all four cases. Placement skips an installed language the catalog no longer has (best-effort hydration already did since the v23.5 refactor). `test_adding_an_agent_skips_a_language_that_left_the_catalog`.
 
 > <a id="spec-25"></a>**SPEC-25** · P0 · `$userprofile`
 >
@@ -556,6 +572,8 @@ Hydration: `init --agent <native-only>` **without** `--lang` copies the skills o
 > **Problem.** A cross-client reader with its own directory sees both `.agents/skills/S` and `<own dir>/S` when a top-level or language skill and an agent skill share the name S. `templates --verify` only warns. Which copy the agent uses is up to the agent.
 >
 > **Proposal.** Treat an agent-list skill with the same name as a top-level or language skill as an **override for that agent**: when the agent is installed, placement puts the variant into the agent's directory and the agent no longer counts as a reader of `.agents/skills/S`. If no other reader needs it, the shared copy is not created. `verify` explains the override instead of warning.
+>
+> **Resolved in v25.0.0.** Placement treats an agent-list skill named like a shared skill as that agent's override: the agent gets its variant and stops counting as a reader of the shared copy, which is not placed when no other installed agent needs it. `templates --verify` explains variants instead of warning. If an overriding agent's `skill_dir` is the shared directory and another reader still needs the shared copy, both resolve to one target and `init` reports a duplicate target. `test_an_agent_skill_overrides_the_shared_skill_of_the_same_name`.
 
 ---
 
@@ -825,13 +843,13 @@ Every mode passes its candidates through one gate before deleting (`split_user_o
 
 | Mode | Candidates | Deleted when (after the gate) |
 |---|---|---|
-| `--agent A` | A's catalog instruction and prompt files on disk; tracked files owned only by A; every file under A's workspace `skill_dir`; tracked skill files inside A's directories; for the last cross-client reader, non-language files in `.agents/skills/` | inside A's directories, or no owners left |
-| `--lang L` | L's catalog file targets; L's skill names in every skill directory (tracked or catalog-shipped only); every tracked file owned by L except `main` | no owners left |
-| `--all` | every agent's catalog files; every tracked `agent` entry; every file in every skill directory; every tracked `skill` entry | always |
+| `--agent A` | A's catalog instruction and prompt files on disk; tracked files owned only by A; files of orphaned skills in A's directories | inside A's directories, or no owners left |
+| `--lang L` | L's catalog file targets; every tracked file owned by L except `main` and catalog skills | no owners left |
+| `--all` | every agent's catalog files; every tracked `agent` entry; files of orphaned skills in every skill directory | always |
 | `--source ID` | tracked files with `origin == ID` | always, except changelog-protected; entries for missing files are dropped |
 | `--purge` | every agent's catalog files; every tracker entry; every skill directory; AGENTS.md | always, except customized AGENTS.md and changelog-protected files without `--force`; empty marker directories removed |
 
-After `--agent` or `--lang`, the owner is released on every tracker entry; `--all` releases every installed agent. This also happens when no files are left to delete. `--purge` drops the entries of files that are gone and clears every owner of the files it kept. Dry runs and a declined prompt release nothing (since v24.0.2, [SPEC-38](#spec-38)).
+Copies of catalog skills are never candidates in these three modes: `remove` reconciles them against the placement of what stays installed ([section 7.3](#73-lifecycle), since v25.0.0). After `--agent` or `--lang`, the owner is released on every tracker entry; `--all` releases every installed agent. This also happens when no files are left to delete. `--purge` drops the entries of files that are gone and clears every owner of the files it kept. Dry runs and a declined prompt release nothing (since v24.0.2, [SPEC-38](#spec-38)).
 
 > <a id="spec-39"></a>**SPEC-39** · P0 · remove · *verified*
 >
@@ -1086,6 +1104,8 @@ Ownership arrays on skill entries become informational: they record which requir
 
 This removes hydration, the delete-by-location rule, owner stamping from flags, and stale detection on narrowed sets. Resolves: [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-22](#spec-22), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27), and the skill part of [SPEC-39](#spec-39).
 
+Implemented in v25.0.0 (`src/placement.rs`, section 7).
+
 The same reconciliation can later replace the per-file logic for language and agent files. Skills come first because their placement depends on the agent set, which is where today's bugs cluster.
 
 ### 10.3 Two hashes per tracked file
@@ -1133,10 +1153,10 @@ All issues are open unless marked resolved.
 | [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | **merge split resolved in v23.5.0**; one line-based check for the rest |
 | [SPEC-18](#spec-18) | P1 | terminology | "adopt" has three meanings | **resolved in v23.3.6** |
 | [SPEC-19](#spec-19) | P1 | installed | markers vs tracker; detected agents become installed via skills | **resolved in v25.0.0** |
-| [SPEC-20](#spec-20) | P1 | skills | top-level skill owners taken from flags | workspace owner |
-| [SPEC-21](#spec-21) | P1 | skills | native copies have no agent owner; delete by location | placement (10.2) |
-| [SPEC-23](#spec-23) | P1 | remove | cross-client-only agent wipes `.agents/skills` | placement (10.2) |
-| [SPEC-24](#spec-24) | P1 | skills | hydration covers one case, fails on dropped language | placement (10.2) |
+| [SPEC-20](#spec-20) | P1 | skills | top-level skill owners taken from flags | **resolved in v25.0.0** |
+| [SPEC-21](#spec-21) | P1 | skills | native copies have no agent owner; delete by location | **resolved in v25.0.0** |
+| [SPEC-23](#spec-23) | P1 | remove | cross-client-only agent wipes `.agents/skills` | **resolved in v25.0.0** |
+| [SPEC-24](#spec-24) | P1 | skills | hydration covers one case, fails on dropped language | **resolved in v25.0.0** |
 | [SPEC-26](#spec-26) | P1 | update | `--skill` matches through unrelated URL skills | fetch-time names |
 | [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | **resolved in v24.0.1** |
 | [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
@@ -1154,7 +1174,7 @@ All issues are open unless marked resolved.
 | [SPEC-08](#spec-08) | P2 | verify | unreachable handling and freshness differ | unify |
 | [SPEC-09](#spec-09) | P2 | list | language and agent skills listed twice | group by list |
 | [SPEC-13](#spec-13) | P2 | tracker | unordered, unversioned, all-or-nothing load | BTreeMap, format version |
-| [SPEC-27](#spec-27) | P2 | skills | same-name agent variants duplicate | override semantics |
+| [SPEC-27](#spec-27) | P2 | skills | same-name agent variants duplicate | **resolved in v25.0.0** |
 | [SPEC-28](#spec-28) | P2 | init | wrong help text; `--force` scope | fix text |
 | [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | see box |
 | [SPEC-33](#spec-33) | P2 | update | `--file` misses section entries | search all |
@@ -1174,7 +1194,7 @@ All issues are open unless marked resolved.
 
 1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
 2. **One definition of installed** (10.1): [SPEC-19](#spec-19) (done), [SPEC-46](#spec-46) (done), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38) (done).
-3. **Skill placement** (10.2): [SPEC-18](#spec-18) (done), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27). This is a MAJOR version because skill ownership in the tracker changes meaning.
+3. **Skill placement** (10.2), done in v25.0.0: [SPEC-18](#spec-18), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27).
 4. **URL skills and identity**: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).
 5. **AGENTS.md**: [SPEC-15](#spec-15), [SPEC-16](#spec-16), [SPEC-17](#spec-17), [SPEC-36](#spec-36).
 6. Everything else, P1 before P2.

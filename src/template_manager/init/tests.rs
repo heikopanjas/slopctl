@@ -251,55 +251,23 @@ fn test_execute_refresh_tracker_skips_copy() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_preflight_cross_client_skill_different_tracked_file_errors() -> anyhow::Result<()>
+fn test_preflight_never_fails_on_existing_skill_copies() -> anyhow::Result<()>
 {
-    let existing = tempfile::NamedTempFile::new()?;
-    fs::write(existing.path(), "# Existing")?;
-    let sha = FileTracker::calculate_sha256(existing.path())?;
-
-    let result = preflight_toplevel_cross_client_skill("# Existing", Some(sha), "# Skill");
-
-    assert!(result.is_err() == true);
-    let Err(err) = result
-    else
-    {
-        panic!("expected preflight error");
+    // Skill copies are placed by reconciliation (SPEC 10.2): gaining owners never conflicts, and
+    // an untracked copy is kept with a report instead of failing the install.
+    let kind_for = |content: &str, tracked_content: Option<&str>| -> anyhow::Result<PlannedFileActionKind> {
+        let tracked_sha = tracked_content.map(|tracked| FileTracker::calculate_sha256_bytes(tracked.as_bytes()));
+        let (plan, files) = preflight_toplevel_cross_client_skill(content, tracked_sha, "# Skill")?;
+        plan.files
+            .iter()
+            .find(|planned| files[planned.index].target.ends_with(".agents/skills/git-workflow/SKILL.md"))
+            .map(|planned| planned.kind)
+            .ok_or_else(|| anyhow::anyhow!("skill must be planned"))
     };
-    assert!(err.to_string().contains("Installation preflight failed") == true);
-    Ok(())
-}
 
-#[test]
-fn test_preflight_cross_client_skill_modified_tracked_file_errors() -> anyhow::Result<()>
-{
-    let original = tempfile::NamedTempFile::new()?;
-    fs::write(original.path(), "# Original")?;
-    let sha = FileTracker::calculate_sha256(original.path())?;
-
-    let result = preflight_toplevel_cross_client_skill("# Modified", Some(sha), "# Skill");
-
-    assert!(result.is_err() == true);
-    let Err(err) = result
-    else
-    {
-        panic!("expected preflight error");
-    };
-    assert!(err.to_string().contains("local modifications") == true);
-    Ok(())
-}
-
-#[test]
-fn test_preflight_cross_client_skill_untracked_file_errors() -> anyhow::Result<()>
-{
-    let result = preflight_toplevel_cross_client_skill("# Existing", None, "# Skill");
-
-    assert!(result.is_err() == true);
-    let Err(err) = result
-    else
-    {
-        panic!("expected preflight error");
-    };
-    assert!(err.to_string().contains("was not installed by slopctl") == true);
+    assert_eq!(kind_for("# Existing", Some("# Existing"))?, PlannedFileActionKind::Copy, "an unedited copy of an older template is refreshed");
+    assert_eq!(kind_for("# Modified", Some("# Original"))?, PlannedFileActionKind::SkipModified, "a modified copy is kept");
+    assert_eq!(kind_for("# Existing", None)?, PlannedFileActionKind::SkipUntracked, "an untracked copy is the user's");
     Ok(())
 }
 
@@ -325,15 +293,14 @@ fn test_update_preflight_conflict_writes_nothing() -> anyhow::Result<()>
 
     setup_toplevel_skill_routing_config(config_dir.path(), "git-workflow", &["fake"])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("fake", true, None)])?;
-    let target = workspace.path().join(".agents/skills/git-workflow/SKILL.md");
-    fs::create_dir_all(target.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
-    fs::write(&target, "# Untracked")?;
+    // A directory where the skill file belongs blocks the install.
+    fs::create_dir_all(workspace.path().join(".agents/skills/git-workflow/SKILL.md"))?;
 
     let manager = crate::test_support::manager_in(config_dir.path(), workspace.path());
     let options = UpdateOptions { agent: Some("fake"), ..Default::default() };
     let result = install_with_catalogs(&manager, &options);
 
-    assert!(result.is_err() == true);
+    assert!(result.is_err_and(|e| e.to_string().contains("exists as a directory")) == true);
     assert!(workspace.path().join("AGENTS.md").exists() == false);
     assert!(workspace.path().join(".fake").exists() == false);
     Ok(())

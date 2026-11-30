@@ -351,7 +351,10 @@ fn report_section(ui: &Ui, ok: &str, msgs: Vec<String>, issues: &mut Vec<String>
     }
 }
 
-/// Reports skill names with several sources: conflicts in shared lists are issues, agent variants warnings
+/// Reports skill names with several sources: conflicts in shared lists are issues, agent variants information
+///
+/// An agent-list skill named like a shared skill overrides it for that agent (SPEC-27), so a variant
+/// is explained rather than flagged.
 fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<String>)
 {
     let conflicts = bom::skill_source_conflicts(config);
@@ -364,7 +367,14 @@ fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<Str
         let definitions: Vec<String> = conflict.definitions.iter().map(|(location, source)| format!("'{}' ({})", source, location)).collect();
         if conflict.agent_variants == true
         {
-            ui.item(Mark::Warn, &format!("skill '{}' has agent-specific variants: {}", conflict.name, definitions.join(", ")));
+            ui.item(
+                Mark::Info,
+                &format!(
+                    "skill '{}' has agent-specific variants: {}; an installed agent with its own variant gets it instead of the shared copy",
+                    conflict.name,
+                    definitions.join(", ")
+                )
+            );
         }
         else
         {

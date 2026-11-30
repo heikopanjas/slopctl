@@ -4,6 +4,40 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, skill placement as reconciliation)
+
+- track 2.2 of the roadmap; part of 25.0.0, which is not released yet
+  (decision with user: no separate MAJOR bump)
+- new `src/placement.rs`: placement is a pure function of the catalog
+  and the installed languages and agents; resolution places skills from
+  it, which replaces per-run routing and hydration (SPEC-24)
+- `init`, `remove` and bare `update` reconcile the tracked copies of
+  every catalog skill against the placement after the command: missing
+  copies are created, unedited copies no longer placed are deleted,
+  modified ones are kept unless `--force`, untracked files are never
+  touched; narrowed runs reconcile against the full placement too
+- skill owners are informational: requiring languages and agent plus
+  the installed agents reading the directory, replaced on every
+  reconciliation (`FileTracker::assign_owners`); no more owner stamping
+  from command flags (SPEC-20) or deletion by location (SPEC-21, SPEC-23)
+- `init` preflight never fails on a skill copy: owner expansion is no
+  conflict, and an untracked differing copy is kept with a report
+  (`PlannedFileActionKind::SkipUntracked`, `--force` replaces it)
+- `remove --all` removes every agent and reconciles: language and
+  top-level skills end up in `.agents/skills` (decision with user)
+- SPEC-27: an agent skill named like a shared skill overrides it for that
+  agent; `templates --verify` explains variants instead of warning
+- a customized AGENTS.md that `init` keeps still records the language
+  and agent it installs (`FileTracker::add_owners`), so they count as
+  installed without stamped skill owners
+- `remove` shows skill copies it places or deletes in its preview and
+  confirmation; without a template cache it leaves skills alone
+- upgrade note: an agent an older version stamped onto skill copies stays
+  installed until `remove --agent` releases it
+- the deferred items of roadmap 2.2 are done except a `doctor` check for
+  ownerless entries of non-skill files, which stays on the roadmap
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, installed means owning a tracker entry)
 
 - SPEC-19 resolved: a marker directory (e.g. `.claude/` created by the

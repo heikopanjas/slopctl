@@ -1,20 +1,24 @@
 //! The `init` command: install a language or agent into the workspace
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf}
 };
 
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
+use super::{
+    TemplateManager,
+    scope::{assign_skill_owners, candidates_of, catalog_skill_names, stale_skill_copies, target_set},
+    update::{RefreshPlan, apply_refresh, plan_refresh}
+};
 use crate::{
     Result,
     agent_overlay::EffectiveCatalogs,
     decision::{self, PlannedFileActionKind},
     file_tracker::FileTracker,
-    template_engine::{self, ResolvedFile, TemplateContext, TemplateEngine, UpdateOptions, is_file_customized},
+    template_engine::{self, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions, is_file_customized},
     ui::Mark,
     utils::{copy_file_with_mkdir, write_file_with_mkdir}
 };
@@ -160,7 +164,9 @@ impl TemplateManager
             Self::push_parent_conflict(&mut conflicts, &entry.target);
 
             let state = decision::inspect_target(file_tracker, &entry.target, &source_sha, &entry.provenance)?;
-            let kind = decision::plan_install(&state, options.force).map_err(|conflict| conflicts.push(conflict.describe(&entry.target))).ok();
+            let kind = decision::plan_install(&state, options.force, entry.provenance.category == "skill")
+                .map_err(|conflict| conflicts.push(conflict.describe(&entry.target)))
+                .ok();
             planned_files.extend(kind.map(|kind| PlannedFileAction { index, source_sha, kind }));
         }
 
@@ -208,7 +214,14 @@ impl TemplateManager
 
         // Anything but a file in the way of AGENTS.md is reported by preflight.
         let skip_agents_md = ctx.target.is_file() == true && is_file_customized(&ctx.target)? == true;
-        let preflight = self.preflight_installation(ctx, skip_agents_md, options, &resolved.files, &resolved.directories, &file_tracker)?;
+        // The resolved skills are the complete placement of the installed set after this run;
+        // copies it no longer contains go (SPEC 10.2), which replaces hydration and sweeps.
+        let stale = stale_skill_copies(&file_tracker, &catalog_skill_names(&catalogs.templates), &target_set(std::slice::from_ref(&resolved)));
+        let no_candidates = BTreeMap::new();
+        // Classifying the stale copies hashes them like preflight hashes the targets; one error path.
+        let (preflight, reconcile) = self
+            .preflight_installation(ctx, skip_agents_md, options, &resolved.files, &resolved.directories, &file_tracker)
+            .and_then(|preflight| plan_refresh(&file_tracker, &self.workspace, &no_candidates, &stale, options.force).map(|reconcile| (preflight, reconcile)))?;
 
         if skip_agents_md && options.force == false
         {
@@ -222,7 +235,7 @@ impl TemplateManager
 
         if options.dry_run == true
         {
-            self.show_dry_run_files(ctx, skip_agents_md, options, &resolved.files, &resolved.directories, &preflight);
+            self.show_dry_run_files(&resolved, skip_agents_md, options, &preflight, &reconcile);
             return Ok(());
         }
 
@@ -239,7 +252,11 @@ impl TemplateManager
                     .map_err(anyhow::Error::from)
             })
             .and_then(|()| self.copy_files_with_tracking(&resolved.files, &preflight, &mut file_tracker, ctx.template_version))
-            .and_then(|()| file_tracker.save())?;
+            .and_then(|()| {
+                assign_skill_owners(&mut file_tracker, &candidates_of(std::slice::from_ref(&resolved)));
+                apply_refresh(&self.ui, &mut file_tracker, &self.workspace, ctx.template_version, &[], &reconcile.stale)
+            })?;
+        reconcile.skips.print(&self.ui);
 
         self.ui.ok("Templates updated successfully");
         if options.agent.is_some()
@@ -258,16 +275,14 @@ impl TemplateManager
     ///
     /// # Arguments
     ///
-    /// * `ctx` - Template context for main AGENTS.md
+    /// * `resolved` - AGENTS.md context, files and directories of this run
     /// * `skip_agents_md` - Whether AGENTS.md is customized and should be skipped
     /// * `options` - Update options containing force and dry_run settings
-    /// * `files_to_copy` - List of (source, target) file tuples
-    /// * `directories` - List of directory paths
-    fn show_dry_run_files(
-        &self, ctx: &TemplateContext, skip_agents_md: bool, options: &UpdateOptions, files_to_copy: &[ResolvedFile], directories: &[PathBuf],
-        preflight: &PreflightPlan
-    )
+    /// * `preflight` - The planned action for every resolved file
+    /// * `reconcile` - Skill copies that are no longer placed
+    fn show_dry_run_files(&self, resolved: &ResolvedFiles, skip_agents_md: bool, options: &UpdateOptions, preflight: &PreflightPlan, reconcile: &RefreshPlan)
     {
+        let (ctx, files_to_copy, directories) = (&resolved.context, &resolved.files, &resolved.directories);
         self.ui.blank();
         self.ui.info("Files that would be created/modified:");
 
@@ -291,12 +306,18 @@ impl TemplateManager
             {
                 | PlannedFileActionKind::SkipModified => ("○".yellow().to_string(), "skipped - local modifications preserved"),
                 | PlannedFileActionKind::SkipChangelog => ("○".yellow().to_string(), "skipped - changelog log preserved"),
+                | PlannedFileActionKind::SkipUntracked => ("○".yellow().to_string(), "skipped - not installed by slopctl; use --force to replace it"),
                 | PlannedFileActionKind::RefreshTracker => ("○".yellow().to_string(), "already installed, tracker would be refreshed"),
                 | PlannedFileActionKind::Copy if entry.target.exists() == true => ("●".yellow().to_string(), "would be overwritten"),
                 | PlannedFileActionKind::Copy => ("●".green().to_string(), "would be created")
             };
             self.ui.line(&format!("  {} {} ({})", icon, entry.target.display(), note));
         }
+        for target in &reconcile.stale
+        {
+            self.ui.item(Mark::Delete, &format!("{} (would be removed - no longer placed)", target.display()));
+        }
+        reconcile.skips.print(&self.ui);
 
         if directories.is_empty() == false
         {
@@ -337,6 +358,9 @@ impl TemplateManager
     {
         if skip_agents_md && options.force == false
         {
+            // The kept file still records what this run installs, so a language or agent without
+            // files of its own counts as installed (SPEC 10.1).
+            file_tracker.add_owners(&ctx.target, &options.main_provenance());
             self.ui.info("Skipping AGENTS.md (customized)");
             return Ok(());
         }
@@ -396,6 +420,11 @@ impl TemplateManager
                     Mark::Skip,
                     &format!("{} (skipped - local modifications preserved; use 'slopctl merge' to apply template updates)", target.display().to_string().yellow())
                 );
+            }
+            else if planned.kind == PlannedFileActionKind::SkipUntracked
+            {
+                // A skill file the user put where the placement wants a copy stays theirs (SPEC 10.2).
+                self.ui.item(Mark::Skip, &format!("{} (skipped - not installed by slopctl; use --force to replace it)", target.display().to_string().yellow()));
             }
             else if planned.kind == PlannedFileActionKind::SkipChangelog
             {

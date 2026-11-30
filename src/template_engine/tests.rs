@@ -207,20 +207,11 @@ fn test_install_skills_local_to_cross_client_dir() -> anyhow::Result<()>
 
     let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
-    let catalog = crate::agent_defaults::AgentCatalog::default();
-    let mut run = Resolution {
-        agent_catalog:    &catalog,
-        agent:            None,
-        installed_agents: &[],
-        requested:        None,
-        temp_path:        temp_dir.path(),
-        local_cache_only: false,
-        files:            Vec::new()
-    };
+    let mut run = Resolution { requested: None, temp_path: temp_dir.path(), local_cache_only: false, files: Vec::new() };
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("test-skill".to_string(), source_str)];
-    engine.install_skills(&mut run, &skills_input, &skill_base_dir, LANG_NONE, AGENT_ALL)?;
+    engine.install_skills(&mut run, &skills_input, &skill_base_dir, &Provenance::new(LANG_NONE, AGENT_ALL, "skill"))?;
     let files_to_copy = run.files;
 
     assert_eq!(files_to_copy.len(), 1);
@@ -242,20 +233,11 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
 
     let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
-    let catalog = crate::agent_defaults::AgentCatalog::default();
-    let mut run = Resolution {
-        agent_catalog:    &catalog,
-        agent:            None,
-        installed_agents: &[],
-        requested:        None,
-        temp_path:        temp_dir.path(),
-        local_cache_only: false,
-        files:            Vec::new()
-    };
+    let mut run = Resolution { requested: None, temp_path: temp_dir.path(), local_cache_only: false, files: Vec::new() };
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("my-skill".to_string(), source_str)];
-    engine.install_skills(&mut run, &skills_input, &skill_base_dir, LANG_NONE, AGENT_ALL)?;
+    engine.install_skills(&mut run, &skills_input, &skill_base_dir, &Provenance::new(LANG_NONE, AGENT_ALL, "skill"))?;
     let files_to_copy = run.files;
 
     assert_eq!(files_to_copy.len(), 2);

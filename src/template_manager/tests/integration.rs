@@ -2108,13 +2108,11 @@ fn test_update_narrowed_agent_keeps_other_agents_same_named_skill() -> anyhow::R
     fixture.manager().update_partial(&[], &["init-session".to_string()], None, Some("fake"), false, false)?;
     assert!(bogus_copy.join("SKILL.md").exists() == true, "update --agent fake --skill init-session must keep bogus's init-session");
 
-    // A file dropped upstream is still pruned, but a narrowed run only prunes inside its own scope.
+    // A file dropped upstream is pruned from every copy: skills are reconciled against the full
+    // placement, whatever the narrowing (SPEC 10.2).
     fs::remove_file(skill_source.join("notes.md"))?;
     fixture.manager().update_full(None, Some("fake"), false, false)?;
-    assert!(fake_copy.join("notes.md").exists() == false, "a stale file in the narrowed scope must be pruned");
-    assert!(bogus_copy.join("notes.md").exists() == true, "a narrowed run must not prune outside its scope");
-    fixture.manager().update_full(None, None, false, false)?;
-    assert!(bogus_copy.join("notes.md").exists() == false, "a bare update prunes the remaining stale file");
+    assert!(fake_copy.join("notes.md").exists() == false && bogus_copy.join("notes.md").exists() == false, "stale files are pruned in every copy");
     assert!(bogus_copy.join("SKILL.md").exists() == true);
 
     Ok(())
@@ -3415,5 +3413,247 @@ fn test_update_refreshes_single_file_skills_from_the_cache() -> anyhow::Result<(
     fixture.manager().update_full(None, None, false, false)?;
     let installed = fixture.workspace().path().join(".agents/skills/single-skill-update.md/single-skill-update.md");
     assert_eq!(fs::read_to_string(installed)?, "# Single v2\n");
+    Ok(())
+}
+
+// ── Skill placement as reconciliation (SPEC 10.2) ────────────────────────────
+
+/// Every skill copy (a directory with a SKILL.md) in the fixture's skill directories, relative and sorted
+fn skill_copies(workspace: &Path) -> Vec<String>
+{
+    let mut copies: Vec<String> = [".agents/skills", ".bogus/skills", ".fake/skills"]
+        .iter()
+        .flat_map(|dir| {
+            crate::utils::read_dir_lenient(&workspace.join(dir))
+                .filter(|entry| entry.path().join("SKILL.md").is_file() == true)
+                .map(|entry| format!("{}/{}", dir, entry.file_name().to_string_lossy()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    copies.sort();
+    copies
+}
+
+/// `names` as copies in `dir`
+fn copies_in(dir: &str, names: &[&str]) -> Vec<String>
+{
+    names.iter().map(|name| format!("{}/{}", dir, name)).collect()
+}
+
+const RUST_SKILLS: [&str; 3] = ["git-workflow", "rpp-coding-conventions", "semantic-versioning"];
+
+#[test]
+fn test_skills_follow_the_installed_agents() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+
+    fixture.init(None, Some("Rust++"))?;
+    assert_eq!(skill_copies(&workspace), copies_in(".agents/skills", &RUST_SKILLS), "without agents the shared directory holds every skill");
+
+    // A native-only agent joins: every skill moves into its directory, no hydration step (SPEC-24).
+    fixture.init(Some("bogus"), None)?;
+    assert_eq!(skill_copies(&workspace), copies_in(".bogus/skills", &RUST_SKILLS));
+
+    // A cross-client reader joins: the shared copies come back.
+    fixture.init(Some("fake"), None)?;
+    let mut both = copies_in(".agents/skills", &RUST_SKILLS);
+    both.extend(copies_in(".bogus/skills", &RUST_SKILLS));
+    assert_eq!(skill_copies(&workspace), both);
+
+    // Owners record who needs a copy, never the flags of the command that wrote it (SPEC-20, SPEC-21).
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    let owners = |path: &str| tracker.get_metadata(&workspace.join(path)).map(|meta| (meta.lang.clone(), meta.agent.clone()));
+    assert_eq!(owners(".agents/skills/rpp-coding-conventions/SKILL.md"), Some((vec!["Rust++".to_string()], vec!["fake".to_string()])));
+    assert_eq!(owners(".bogus/skills/rpp-coding-conventions/SKILL.md"), Some((vec!["Rust++".to_string()], vec!["bogus".to_string()])));
+    assert_eq!(owners(".agents/skills/git-workflow/SKILL.md"), Some((Vec::new(), vec!["fake".to_string()])));
+
+    fixture.remove_agent("bogus")?;
+    assert_eq!(skill_copies(&workspace), copies_in(".agents/skills", &RUST_SKILLS), "the native copies go with their only reader");
+    fixture.remove_agent("fake")?;
+    assert_eq!(skill_copies(&workspace), copies_in(".agents/skills", &RUST_SKILLS), "without agents the shared directory stays");
+    fixture.remove_lang("Rust++")?;
+    assert_eq!(skill_copies(&workspace), copies_in(".agents/skills", &["git-workflow", "semantic-versioning"]), "top-level skills belong to the workspace");
+    Ok(())
+}
+
+#[test]
+fn test_remove_all_moves_skills_to_the_shared_directory() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    assert_eq!(skill_copies(&workspace), copies_in(".bogus/skills", &RUST_SKILLS));
+
+    fixture.remove_all()?;
+
+    assert_eq!(skill_copies(&workspace), copies_in(".agents/skills", &RUST_SKILLS), "the language still needs its skills, now in the shared dir");
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert!(tracker.get_installed_agents().is_empty() == true);
+    assert_eq!(tracker.get_installed_languages(), vec!["Rust++".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn test_removing_an_agent_that_owns_the_shared_directory_keeps_other_readers_copies() -> anyhow::Result<()>
+{
+    // Regression (SPEC-23): foobar's skill_dir is .agents/skills itself, and removing it wiped
+    // every shared copy although fake still reads them.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("foobar"), Some("Rust++"))?;
+    fixture.init(Some("fake"), None)?;
+
+    fixture.remove_agent("foobar")?;
+
+    assert_eq!(skill_copies(&workspace), copies_in(".agents/skills", &RUST_SKILLS));
+    Ok(())
+}
+
+#[test]
+fn test_adding_an_agent_skips_a_language_that_left_the_catalog() -> anyhow::Result<()>
+{
+    // SPEC-24: adding a native-only agent must not fail once an installed language was dropped
+    // upstream; placement skips a language the catalog no longer has.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(None, Some("Rust++"))?;
+    fixture.edit_catalog(|catalog| catalog.replace("  Rust++:\n", "  RustPlusPlus:\n"))?;
+
+    fixture.init(Some("bogus"), None)?;
+
+    assert!(workspace.join(".bogus/skills/git-workflow/SKILL.md").exists() == true);
+    Ok(())
+}
+
+#[test]
+fn test_an_agent_skill_overrides_the_shared_skill_of_the_same_name() -> anyhow::Result<()>
+{
+    // SPEC-27: fake ships its own git-workflow; it gets the variant and stops reading the shared copy.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let variant = fixture.config_dir.path().join("agents/fake/git-workflow");
+    fs::create_dir_all(&variant)?;
+    fs::write(variant.join("SKILL.md"), "# fake's git-workflow\n")?;
+    fixture.edit_catalog(|catalog| catalog.replace("  fake:\n    prompts:\n", "  fake:\n    skills:\n      - source: agents/fake/git-workflow\n    prompts:\n"))?;
+
+    fixture.init(Some("fake"), None)?;
+    assert_eq!(fs::read_to_string(workspace.join(".fake/skills/git-workflow/SKILL.md"))?, "# fake's git-workflow\n");
+    assert!(workspace.join(".agents/skills/git-workflow").exists() == false, "no other reader needs the shared copy");
+    assert!(workspace.join(".agents/skills/semantic-versioning/SKILL.md").exists() == true, "skills fake does not override stay shared");
+
+    fixture.init(Some("foobar"), None)?;
+    assert!(workspace.join(".agents/skills/git-workflow/SKILL.md").exists() == true, "foobar reads the shared copy");
+    Ok(())
+}
+
+#[test]
+fn test_remove_reconciles_skills_and_keeps_modified_and_untracked_copies() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    let modified = workspace.join(".bogus/skills/git-workflow/SKILL.md");
+    fs::write(&modified, "# my notes\n")?;
+    let untracked = workspace.join(".agents/skills/semantic-versioning/SKILL.md");
+    fs::create_dir_all(untracked.with_file_name(""))?;
+    fs::write(&untracked, "# mine\n")?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.remove(Some("bogus"), None, false, true, &mut crate::test_support::ScriptedPrompt::default())?;
+    let preview = captured.out.take();
+    assert!(preview.contains(".agents/skills/rpp-coding-conventions/SKILL.md (would be created)") == true, "{}", preview);
+    assert!(preview.contains(".bogus/skills/rpp-coding-conventions/SKILL.md (would be removed as stale)") == true, "{}", preview);
+
+    manager.remove(Some("bogus"), None, false, false, &mut crate::test_support::ScriptedPrompt::answering(&[true]))?;
+
+    assert_eq!(fs::read_to_string(&modified)?, "# my notes\n", "a modified copy that is no longer placed is kept without --force");
+    assert_eq!(fs::read_to_string(&untracked)?, "# mine\n", "an untracked file where a copy belongs is never replaced without --force");
+    assert!(workspace.join(".bogus/skills/rpp-coding-conventions").exists() == false);
+    assert!(workspace.join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == true, "the remaining language's skill is placed again");
+    assert!(captured.out.take().contains("+ ") == true, "the confirmation lists the copies it places");
+    Ok(())
+}
+
+#[test]
+fn test_init_reports_skill_copies_it_moves_replaces_or_keeps() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(None, Some("Rust++"))?;
+    let untracked = workspace.join(".bogus/skills/semantic-versioning/SKILL.md");
+    fs::create_dir_all(untracked.with_file_name(""))?;
+    fs::write(&untracked, "# mine\n")?;
+    let modified = workspace.join(".agents/skills/git-workflow/SKILL.md");
+    fs::write(&modified, "# my notes\n")?;
+    fs::write(fixture.config_dir.path().join("skills/rpp-coding-conventions/SKILL.md"), "# rpp v2\n")?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.init(&UpdateOptions { agent: Some("bogus"), dry_run: true, ..Default::default() })?;
+    let preview = captured.out.take();
+    assert!(preview.contains(".agents/skills/rpp-coding-conventions/SKILL.md (would be removed - no longer placed)") == true, "{}", preview);
+    assert!(preview.contains("semantic-versioning/SKILL.md (skipped - not installed by slopctl; use --force to replace it)") == true, "{}", preview);
+    assert!(
+        preview.contains("git-workflow/SKILL.md (skipped - local modifications preserved") == true,
+        "a modified copy that is no longer placed is kept: {}",
+        preview
+    );
+
+    manager.init(&UpdateOptions { agent: Some("bogus"), ..Default::default() })?;
+    assert!(captured.out.take().contains("(skipped - not installed by slopctl; use --force to replace it)") == true);
+    assert_eq!(fs::read_to_string(&untracked)?, "# mine\n", "an untracked copy stays without --force");
+    assert_eq!(fs::read_to_string(&modified)?, "# my notes\n");
+    assert_eq!(fs::read_to_string(workspace.join(".bogus/skills/rpp-coding-conventions/SKILL.md"))?, "# rpp v2\n");
+
+    fs::write(fixture.config_dir.path().join("skills/rpp-coding-conventions/SKILL.md"), "# rpp v3\n")?;
+    manager.init(&UpdateOptions { agent: Some("fake"), dry_run: true, ..Default::default() })?;
+    assert!(captured.out.take().contains(".bogus/skills/rpp-coding-conventions/SKILL.md (would be overwritten)") == true, "an unedited copy of an older template");
+    fixture.init_force(Some("bogus"), None)?;
+    assert_eq!(fs::read_to_string(&untracked)?, "---\nname: semantic-versioning\n---\n# semantic-versioning\n", "--force replaces the untracked copy");
+    Ok(())
+}
+
+#[test]
+fn test_update_replaces_skill_owners_stamped_by_older_versions() -> anyhow::Result<()>
+{
+    // Regression (SPEC-20): top-level copies took their owners from the flags of the command that
+    // wrote them. Reconciliation replaces them with who needs the copy, even when nothing is written.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let git_workflow = workspace.join(".agents/skills/git-workflow/SKILL.md");
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.add_owners(&git_workflow, &crate::file_tracker::Provenance::new("Rust++", crate::file_tracker::AGENT_ALL, "skill"));
+    tracker.save()?;
+    let stamped = || -> anyhow::Result<Vec<String>> {
+        Ok(FileTracker::new(&workspace, crate::test_support::fixed_now)?.get_metadata(&git_workflow).map(|meta| meta.lang.clone()).unwrap_or_default())
+    };
+
+    fixture.manager().update_full(None, None, false, true)?;
+    assert_eq!(stamped()?, vec!["Rust++".to_string()], "a dry run saves nothing");
+
+    fixture.manager().update_full(None, None, false, false)?;
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    let metadata = tracker.get_metadata(&git_workflow).ok_or_else(|| anyhow::anyhow!("git-workflow is tracked"))?;
+    assert_eq!((metadata.lang.clone(), metadata.agent.clone()), (Vec::new(), vec!["fake".to_string()]), "a top-level skill belongs to no language");
+    Ok(())
+}
+
+#[test]
+fn test_remove_reconciles_an_agent_that_left_only_skill_copies() -> anyhow::Result<()>
+{
+    // The user deleted fake's directory (its prompt and marker) by hand, so only skills are left to settle.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.init(Some("bogus"), None)?;
+    fs::remove_dir_all(workspace.join(".fake"))?;
+
+    fixture.remove_agent("fake")?;
+
+    assert_eq!(skill_copies(&workspace), copies_in(".bogus/skills", &RUST_SKILLS), "no installed agent reads .agents/skills any more");
+    assert_eq!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.get_installed_agents(), vec!["bogus".to_string()]);
     Ok(())
 }
