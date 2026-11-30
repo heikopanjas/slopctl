@@ -100,7 +100,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | `merge.provider`, `merge.model` | LLM provider and model for `merge` and `doctor --smart`. |
 | `mission` | Mission statement for AGENTS.md. Read from the workspace configuration only; `init` and `merge` store a given `--mission` there (since v25.0.0, [SPEC-16](#spec-16)). |
 
-`Config::set` rejects unknown keys (`config.rs:363`). The YAML loader does not reject unknown fields, and no value is validated. A configuration file that exists but does not parse is an error in every command, naming the file (since v25.0.0, [SPEC-01](#spec-01)).
+`Config::set` rejects unknown keys (`config.rs:363`). Since v25.0.0 the loader rejects unknown fields too, and a configuration file that exists but does not parse is an error in every command, naming the file ([SPEC-01](#spec-01), [SPEC-02](#spec-02)). `config --set` checks values first (`Config::check_value`, `check_provider`): `agents.*` and `models.*` sources take a local path or a GitHub tree URL, a layer id must not exist in the other scope, and `merge.provider` must be a provider of `model-defaults.yml` when that file exists. `config --list` marks `templates.ref` and `templates.path` as inactive when they come from a scope that does not set `templates.uri` (`EffectiveConfig::inactive_keys`).
 
 ### 3.3 Precedence
 
@@ -123,6 +123,8 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 > **Problem.** The config file accepts unknown fields, so a typo is ignored. Values are not checked: a git URL for `agents.uri` is accepted and fails later. `templates.ref` set in the workspace has no effect when `templates.uri` is global, but `config --list` shows it as if it were active. `config -g --set templates.layers.X.uri` succeeds when the workspace already defines layer X, and from then on every command fails on the duplicate id.
 >
 > **Proposal.** Deserialize with `deny_unknown_fields`. Validate values on `--set` (URI form per key, provider name against `model-defaults.yml`). `config --list` marks inactive keys. `--set` refuses a layer id that the other scope already defines.
+>
+> **Resolved in v25.0.0.** The config structs deny unknown fields (decision with user: a hard error, not a warning). `config --set` checks values with `Config::check_value` and `check_provider`; without a model catalog the provider name is accepted, because the catalog may not be fetched yet. `config --list` marks inactive `templates.ref`/`templates.path` values. `test_config_files_reject_unknown_keys`, `test_config_set_checks_values_before_storing_them`, `test_config_list_marks_values_that_have_no_effect`.
 
 > <a id="spec-03"></a>**SPEC-03** · P2 · config CLI
 >
@@ -172,6 +174,8 @@ One source per skill name: top-level, language and shared skills install into th
 > **Problem.** `TemplateConfig` and its sections accept unknown keys. A typo such as `skill:` instead of `skills:` silently drops the skills. An include name that is both a shared group and a language resolves files from the group but skills from the language when the group has none (`bom.rs:217-225` against `:280-289`).
 >
 > **Proposal.** Reject unknown keys in `templates.yml` (layers and baseline alike). Make a name that is both a shared group and a language a load error.
+>
+> **Resolved in v25.0.0.** Every `templates.yml` struct denies unknown fields; agent sections go through a strict `AgentSection`, because agent overlays flatten `AgentConfig`. A name that is both a shared group and a language is a strict load error and a `templates --verify` issue (`bom::name_conflicts`). `test_templates_yml_rejects_unknown_keys_everywhere`, `test_name_conflicts_reports_ambiguous_and_reserved_names`.
 
 ### 4.2 `agent-defaults.yml`
 
@@ -264,7 +268,7 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 
 ### 5.1 Tracker file
 
-`.slopctl/tracker.yml` maps a workspace-relative, forward-slash path to `FileMetadata`:
+`.slopctl/tracker.yml` maps a workspace-relative, forward-slash path to `FileMetadata`. Since v25.0.0 it is written as `format: 2` with the entries under `files`, sorted by path; the bare map older versions wrote (format 1) is still read and rewritten on the next save ([SPEC-13](#spec-13)):
 
 | Field | Meaning |
 |---|---|
@@ -279,7 +283,7 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 
 Paths outside the workspace are stored as absolute keys (`FileTracker::to_relative_key`). Only an older slopctl wrote such entries, through `$userprofile` targets; v24.0.0 installs nothing outside the workspace.
 
-An unreadable tracker loads as empty with a warning that names the backup. The next save moves it to `tracker.yml.bak` instead of overwriting it. The save prints nothing; until v23.4.10 it also printed "Backed up unreadable tracker".
+A single entry that does not parse is skipped with a warning. A tracker that declares a newer format is an error and is never overwritten. An unreadable tracker loads as empty with a warning that names the backup. The next save moves it to `tracker.yml.bak` instead of overwriting it. The save prints nothing; until v23.4.10 it also printed "Backed up unreadable tracker".
 
 Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `preamble`, `principles`, `mission` (section entries with real targets, `tracker_category_for_section`), and, in trackers written before v23.3.6, `command` from the removed registration (such entries are dropped on load). Categories MUST come from the catalog section, never from path substrings.
 
@@ -331,6 +335,8 @@ Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `
 > **Problem.** The tracker is a `HashMap`, so key order changes between saves and committed trackers produce noisy diffs. The file has no format version. One malformed entry discards the whole file to `.bak`. A language or agent named `none` or `all` silently disappears from owner arrays because those are legacy sentinels.
 >
 > **Proposal.** Use a `BTreeMap`. Add `format: 2` at the top. Skip and report a malformed entry instead of the whole file. Reject `none` and `all` as language or agent names at catalog load.
+>
+> **Resolved in v25.0.0.** The tracker is a `BTreeMap` written as `format: 2` with `files`; format 1 still loads. A malformed entry is skipped with a warning (`parse_tracker`), a newer format is refused, and `none` and `all` are rejected as language or agent names by the strict loader and `templates --verify`. `test_tracker_is_saved_sorted_with_a_format_and_reads_the_old_layout`, `test_tracker_skips_a_malformed_entry_and_refuses_a_newer_format`.
 
 ### 5.4 Migration and registration
 
@@ -1215,14 +1221,14 @@ All issues are open unless marked resolved.
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | **resolved in v25.0.0** |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
-| [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | validate |
+| [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | **resolved in v25.0.0** |
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | **resolved in v25.0.0** |
-| [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | reject |
+| [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | **resolved in v25.0.0** |
 | [SPEC-06](#spec-06) | P2 | skills | identity by `derive_name` vs discovered name | **resolved in v25.0.0** |
 | [SPEC-07](#spec-07) | P2 | catalogs | no git for agents/models; never refreshed | `CatalogSource` everywhere |
 | [SPEC-08](#spec-08) | P2 | verify | unreachable handling and freshness differ | unify |
 | [SPEC-09](#spec-09) | P2 | list | language and agent skills listed twice | **resolved in v25.0.0** |
-| [SPEC-13](#spec-13) | P2 | tracker | unordered, unversioned, all-or-nothing load | BTreeMap, format version |
+| [SPEC-13](#spec-13) | P2 | tracker | unordered, unversioned, all-or-nothing load | **resolved in v25.0.0** |
 | [SPEC-27](#spec-27) | P2 | skills | same-name agent variants duplicate | **resolved in v25.0.0** |
 | [SPEC-28](#spec-28) | P2 | init | wrong help text; `--force` scope | help text fixed in v25.0.0; `--force` with SPEC-41 |
 | [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | see box |

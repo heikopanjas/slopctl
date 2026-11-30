@@ -11,6 +11,7 @@ use crate::Result;
 
 /// File mapping with source and target paths
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileMapping
 {
     pub source: String,
@@ -19,6 +20,7 @@ pub struct FileMapping
 
 /// Directory entry that an agent declares for creation during install
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirectoryEntry
 {
     pub target: String
@@ -38,6 +40,36 @@ pub struct AgentConfig
     pub directories:  Vec<DirectoryEntry>
 }
 
+/// An agent section of `templates.yml`: the fields of [`AgentConfig`], with unknown keys rejected (SPEC-04)
+///
+/// `AgentConfig` itself cannot deny unknown fields: agent overlays flatten it next to the
+/// agent-defaults fields and catch the leftover keys themselves.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentSection
+{
+    #[serde(default)]
+    instructions: Vec<FileMapping>,
+    #[serde(default)]
+    prompts:      Vec<FileMapping>,
+    #[serde(default)]
+    skills:       Vec<SkillDefinition>,
+    #[serde(default)]
+    directories:  Vec<DirectoryEntry>
+}
+
+/// Deserializes the `agents` section, rejecting unknown keys in every agent
+fn deserialize_agent_sections<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<HashMap<String, AgentConfig>, D::Error>
+{
+    let sections: HashMap<String, AgentSection> = HashMap::deserialize(deserializer)?;
+    Ok(sections
+        .into_iter()
+        .map(|(name, section)| {
+            (name, AgentConfig { instructions: section.instructions, prompts: section.prompts, skills: section.skills, directories: section.directories })
+        })
+        .collect())
+}
+
 /// Language configuration with files, optional includes, and optional skills
 ///
 /// Languages can include shared file groups or other languages via `includes`.
@@ -46,6 +78,7 @@ pub struct AgentConfig
 /// installed agents (`crate::placement`). Skills from included `shared` groups and included
 /// languages are propagated (e.g. a framework language inherits its base language's skills).
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LanguageConfig
 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -62,6 +95,7 @@ pub struct LanguageConfig
 /// includes a shared group, the group's files are prepended and its skills
 /// are propagated to the language's resolved skill list.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SharedConfig
 {
     #[serde(default)]
@@ -72,6 +106,7 @@ pub struct SharedConfig
 
 /// Integration configuration with files
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IntegrationConfig
 {
     pub files: Vec<FileMapping>
@@ -79,6 +114,7 @@ pub struct IntegrationConfig
 
 /// Main file configuration
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MainConfig
 {
     pub source: String,
@@ -95,6 +131,7 @@ pub struct MainConfig
 ///   agent skills
 /// - Any full path (e.g. `"$workspace/.agents/skills"`): resolved as-is
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SkillDefinition
 {
     pub source: String,
@@ -126,6 +163,7 @@ fn default_version() -> u32
 
 /// Template configuration structure parsed from templates.yml
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TemplateConfig
 {
     #[serde(default = "default_version")]
@@ -135,7 +173,7 @@ pub struct TemplateConfig
     pub id:          Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main:        Option<MainConfig>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(default, skip_serializing_if = "HashMap::is_empty", deserialize_with = "deserialize_agent_sections")]
     pub agents:      HashMap<String, AgentConfig>,
     // Defaulted so a layer may ship only skills or agents.
     #[serde(default)]
@@ -466,6 +504,43 @@ pub fn require_unique_skill_sources(config: &TemplateConfig) -> Result<()>
         })
         .collect();
     require!(conflicts.is_empty() == true, Err(anyhow::anyhow!("templates.yml defines conflicting skills:\n  {}", conflicts.join("\n  "))));
+    Ok(())
+}
+
+/// Names the catalog cannot tell apart
+///
+/// A shared group that is also a language resolves its files from one and its skills from the other
+/// (SPEC-04); `none` and `all` as a language or agent name are the tracker's legacy owner
+/// placeholders and would silently lose their ownership (SPEC-13).
+pub fn name_conflicts(config: &TemplateConfig) -> Vec<String>
+{
+    let mut conflicts: Vec<String> = config
+        .shared
+        .keys()
+        .filter(|name| config.languages.contains_key(*name) == true)
+        .map(|name| format!("'{}' is both a shared group and a language; an include cannot tell them apart", name))
+        .collect();
+    conflicts.extend(
+        config
+            .languages
+            .keys()
+            .chain(config.agents.keys())
+            .filter(|name| [crate::file_tracker::LANG_NONE, crate::file_tracker::AGENT_ALL].contains(&name.as_str()) == true)
+            .map(|name| format!("'{}' is reserved and cannot name a language or agent", name))
+    );
+    conflicts.sort();
+    conflicts
+}
+
+/// Fails when the catalog has names it cannot tell apart (see [`name_conflicts`])
+///
+/// # Errors
+///
+/// Returns an error listing every conflict
+pub fn require_unambiguous_names(config: &TemplateConfig) -> Result<()>
+{
+    let conflicts = name_conflicts(config);
+    require!(conflicts.is_empty() == true, Err(anyhow::anyhow!("templates.yml has ambiguous names:\n  {}", conflicts.join("\n  "))));
     Ok(())
 }
 

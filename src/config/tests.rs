@@ -636,3 +636,15 @@ fn test_configured_layers_reads_global_and_workspace_config() -> Result<()>
     assert_eq!(workspace_only.len(), 1, "without a global config dir only workspace layers apply");
     Ok(())
 }
+
+#[test]
+fn test_config_files_reject_unknown_keys() -> anyhow::Result<()>
+{
+    // SPEC-02: a typo used to be ignored silently.
+    let dir = tempfile::TempDir::new()?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    std::fs::write(dir.path().join(".slopctl/config.yml"), "templates:\n  urii: https://example.invalid\n")?;
+    let error = Config::load_workspace(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unknown field `urii`") == true && error.contains("config.yml") == true, "{}", error);
+    Ok(())
+}

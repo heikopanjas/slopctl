@@ -332,6 +332,27 @@ impl ConfigAction
 /// Without `--global`, writes target the workspace config (`.slopctl/config.yml`)
 /// and reads show the merged effective view (workspace wins over global).
 /// With `--global`, all operations target the global config only.
+/// Refuses a `merge.provider` value that the model catalog does not define
+///
+/// Without a model catalog the name cannot be checked yet; setting the provider before the first
+/// `templates --update` is fine, and `merge` reports an unknown provider later.
+///
+/// # Errors
+///
+/// Returns an error when the model catalog does not list the provider
+fn check_provider(manager: &TemplateManager, key: &str, value: &str) -> Result<()>
+{
+    require!(key == "merge.provider", Ok(()));
+    let Ok(catalog) = crate::model_defaults::load_model_catalog_from_dir(&manager.config_dir)
+    else
+    {
+        return Ok(());
+    };
+    let names: Vec<&str> = catalog.providers.iter().map(|provider| provider.name.as_str()).collect();
+    require!(names.contains(&value) == true, Err(anyhow::anyhow!("Unknown provider '{}'. Providers in model-defaults.yml: {}", value, names.join(", "))));
+    Ok(())
+}
+
 fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) -> Result<()>
 {
     let cwd = &manager.workspace;
@@ -372,11 +393,28 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
             let mut entries: Vec<(String, String)> = match scope_dir
             {
                 | Some(dir) => Config::load_global(dir)?.list().into_iter().map(|(k, v)| (k, v.yellow().to_string())).collect(),
-                | None => EffectiveConfig::load(global_dir, cwd)?
-                    .list_with_origin()
-                    .into_iter()
-                    .map(|(k, (v, origin))| (k, format!("{} {}", v.yellow(), format!("[{}]", origin).dimmed())))
-                    .collect()
+                | None =>
+                {
+                    let effective = EffectiveConfig::load(global_dir, cwd)?;
+                    let inactive = effective.inactive_keys();
+                    effective
+                        .list_with_origin()
+                        .into_iter()
+                        .map(|(k, (v, origin))| {
+                            // A value that has no effect says so (SPEC-02).
+                            let note = if inactive.contains(&k) == true
+                            {
+                                " (inactive: templates.uri is set in another scope or not at all)"
+                            }
+                            else
+                            {
+                                ""
+                            };
+                            let shown = format!("{} {}", v.yellow(), format!("[{}]{}", origin, note).dimmed());
+                            (k, shown)
+                        })
+                        .collect()
+                }
             };
             entries.sort();
             if entries.is_empty() == true
@@ -397,7 +435,18 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
         }
         | ConfigAction::Set(key, value) =>
         {
-            load().and_then(|mut config| config.set(&key, &value).and_then(|()| save(&config)))?;
+            // Values are checked before they are stored (SPEC-02): the form per key, the other
+            // scope's layer ids, and a provider name against the model catalog.
+            let other = match scope_dir
+            {
+                | Some(_) => Config::load_workspace(cwd),
+                | None => global_dir.map(Config::load_global).unwrap_or_else(|| Ok(Config::default()))
+            };
+            other
+                .and_then(|other| Config::check_value(&key, &value, &other))
+                .and_then(|()| check_provider(manager, &key, &value))
+                .and_then(|()| load())
+                .and_then(|mut config| config.set(&key, &value).and_then(|()| save(&config)))?;
             manager.ui.ok(&format!("Set {} = {} {}", key.yellow(), value.green(), format!("[{}]", scope).dimmed()));
         }
         | ConfigAction::Delete(delete_key) =>

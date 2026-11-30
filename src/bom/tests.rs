@@ -555,8 +555,7 @@ agents:
       - source: bogus/instructions.md
         target: '$workspace/.bogus/instructions.md'
     skills:
-      - name: create-rule
-        source: 'https://github.com/user/bogus-skills/tree/main/create-rule'
+      - source: 'https://github.com/user/bogus-skills/tree/main/create-rule'
 "#;
     std::fs::write(&config_path, yaml)?;
 
@@ -766,8 +765,7 @@ fn test_shared_config_empty_files() -> anyhow::Result<()>
     let yaml = r#"
 files: []
 skills:
-  - name: only-skill
-    source: 'https://github.com/user/repo/tree/main/only-skill'
+  - source: 'https://github.com/user/repo/tree/main/only-skill'
 "#;
     let config: SharedConfig = serde_yaml::from_str(yaml)?;
     assert!(config.files.is_empty() == true);
@@ -918,4 +916,31 @@ fn test_skill_source_conflicts_orders_shared_groups_by_name()
     let alpha = err.find("shared.alpha").expect("alpha is listed");
     let zeta = err.find("shared.zeta").expect("zeta is listed");
     assert!(alpha < zeta, "shared groups are reported in name order: {}", err);
+}
+
+#[test]
+fn test_templates_yml_rejects_unknown_keys_everywhere()
+{
+    // SPEC-04: `skill:` for `skills:` used to drop the skills silently.
+    let parse = |yaml: &str| serde_yaml::from_str::<TemplateConfig>(yaml).map_err(|e| e.to_string());
+    assert!(parse("version: 5\nskill:\n  - source: skills/x\n").is_err_and(|e| e.contains("unknown field `skill`")) == true);
+    assert!(parse("version: 5\nlanguages:\n  Rust++:\n    skill: []\n").is_err() == true);
+    assert!(parse("version: 5\nagents:\n  bogus:\n    prompt:\n      - source: a\n        target: b\n").is_err_and(|e| e.contains("unknown field `prompt`")) == true);
+    assert!(parse("version: 5\nagents:\n  bogus:\n    skills:\n      - source: a\n        name: x\n").is_err() == true);
+    assert!(parse("version: 5\nagents:\n  bogus:\n    prompts:\n      - source: a\n        target: b\n").is_ok() == true);
+}
+
+#[test]
+fn test_name_conflicts_reports_ambiguous_and_reserved_names() -> anyhow::Result<()>
+{
+    let config: TemplateConfig =
+        serde_yaml::from_str("version: 5\nshared:\n  cmake: {}\nlanguages:\n  cmake: {}\n  none: {}\n  Rust++: {}\nagents:\n  all: {}\n  bogus: {}\n")?;
+    assert_eq!(name_conflicts(&config), vec![
+        "'all' is reserved and cannot name a language or agent".to_string(),
+        "'cmake' is both a shared group and a language; an include cannot tell them apart".to_string(),
+        "'none' is reserved and cannot name a language or agent".to_string()
+    ]);
+    assert!(require_unambiguous_names(&config).is_err_and(|e| e.to_string().starts_with("templates.yml has ambiguous names:")) == true);
+    assert!(require_unambiguous_names(&TemplateConfig::default()).is_ok() == true);
+    Ok(())
 }

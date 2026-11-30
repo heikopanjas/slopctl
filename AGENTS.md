@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-30 (v25.0.0, small P2 fixes)
+**Last updated:** 2026-11-30 (v25.0.0, validation and tracker format)
 
 <!-- {mission} -->
 
@@ -102,6 +102,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - `src/template_manager/` holds one file per command or concern: `init.rs` (`init` and its install half), `update.rs` (`update`, full and `--file`/`--skill`), `scope.rs` (`resolve_workspace_sets`, `effective_agent_scope`, `target_set`), `merge.rs`, `remove.rs`, `doctor.rs` (with the `--smart` analysis), `list.rs` (`status`, `templates --list`), `verify.rs`, `defaults.rs` (agent and model defaults catalogs and the `DefaultsCommand` table the CLI dispatches on), and `mod.rs` (`TemplateManager`, catalog fetching and URL skill caching)
 - One component per source file; shared helpers go in `utils.rs`. Use the existing `utils` helpers instead of writing their bodies again: `read_yaml`/`write_yaml` for YAML files, `write_file_with_mkdir`, `read_dir_lenient` for walks that skip unreadable entries, `normalize_path` for canonicalize-or-keep, `display_path` for workspace-relative display, `sorted_keys` for sorted catalog names, `plural` for counts (never a hardcoded `(s)`), and `load_catalog`/`parse_catalog`/`validate_named_entries` for defaults catalogs
 - Config keys live in one table: `SCALAR_KEYS` in `config.rs` lists every single-value key, and `Config::scalar`/`scalar_mut` map a key to its field; `get`, `set`, `unset`, `list` and `valid_keys` go through them. A new scalar key is one entry in the table plus one arm in each of the two lookups
+- Config and catalog files reject unknown keys (`#[serde(deny_unknown_fields)]` on every `config.rs` and `bom.rs` struct; SPEC-02, SPEC-04). `AgentConfig` is the exception because agent overlays flatten it; `templates.yml` agent sections deserialize through the strict `AgentSection` instead. A new field needs no extra step, but a new struct in these files must carry the attribute. `config --set` checks values with `Config::check_value` (pure) and `check_provider` (needs the model catalog) before storing them. The strict catalog loader and `templates --verify` also reject names `bom::name_conflicts` reports: a shared group that is also a language, and `none`/`all` as a language or agent name
 
 ### Toolchain Pinning
 
@@ -114,6 +115,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 ### File Tracker Ownership
 
 - Tracker entries use `lang: Vec<String>` and `agent: Vec<String>` owner arrays, plus a stored `ref_count`
+- The tracker file is `format: 2` with the entries under `files`, written sorted (`BTreeMap`); `parse_tracker` also reads the bare format-1 map, skips a malformed entry with a warning, and refuses a newer format instead of overwriting it (SPEC-13). Bump `TRACKER_FORMAT` only together with a reader for the old layout
 - `ref_count` must always equal `lang.len() + agent.len()`; add/remove operations increment or decrement only when a unique owner is added or released
 - Legacy scalar tracker values (`lang: none`, `agent: all`) are obsolete; old `.slopctl/tracker.yml` files are not migrated and workspaces should recreate tracker state fresh
 - Shared ownership only applies to identical files, such as shared `.editorconfig` and other formatter config files; if the incoming template SHA differs from the tracked SHA, `init` must fail preflight and point users to merge instead of incrementing `ref_count`. Skill copies are the exception: their owners are informational (see "Skill placement" below), so `plan_install(state, force, skill)` never reports owner conflicts for them and keeps an untracked differing copy with a report (`SkipUntracked`) instead of failing

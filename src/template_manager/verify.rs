@@ -114,6 +114,7 @@ impl TemplateManager
         report_section(&self.ui, "no duplicate targets", collect_duplicate_target_issues(&config, &self.config_dir), issues);
 
         report_skill_conflicts(&self.ui, &config, issues);
+        report_section(&self.ui, "names unambiguous", bom::name_conflicts(&config), issues);
 
         Some(config)
     }
@@ -288,6 +289,7 @@ impl TemplateManager
         report_section(&self.ui, "id, version and targets valid", structure, issues);
 
         report_skill_conflicts(&self.ui, &config, issues);
+        report_section(&self.ui, "names unambiguous", bom::name_conflicts(&config), issues);
         self.verify_local_integrity(&config, dir, issues);
         check_freshness(&self.ui, &self.github, &CatalogSource::layer(spec), dir, issues);
     }

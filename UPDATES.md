@@ -4,6 +4,25 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, validation and tracker format)
+
+- second batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-02: config files reject unknown keys (decision with user: a hard
+  error); `config --set` checks values (no git source for `agents.*` and
+  `models.*`, a layer id in one scope only, a known `merge.provider` once
+  the model catalog exists); `config --list` marks inactive
+  `templates.ref`/`templates.path`
+- SPEC-04: `templates.yml` rejects unknown keys in every section, agent
+  sections through a strict `AgentSection`; a name that is both a shared
+  group and a language is a load error and a `templates --verify` issue
+- SPEC-13: the tracker is written sorted as `format: 2` with `files`; the
+  old bare map still loads; a malformed entry is skipped with a warning,
+  a newer format is refused; `none` and `all` cannot name a language or
+  agent
+- breaking: a config or catalog file with a stray or misspelled key fails
+  to load until it is fixed
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, small P2 fixes)
 
 - first batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
