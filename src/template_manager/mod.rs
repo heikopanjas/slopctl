@@ -17,7 +17,7 @@ use std::{
 };
 
 pub(crate) use defaults::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND};
-pub use merge::MergeOptions;
+pub use merge::{MergeOptions, PartialHandling};
 use owo_colors::OwoColorize;
 
 use crate::{

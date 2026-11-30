@@ -164,8 +164,8 @@ pub enum Commands
         #[arg(short, long, default_value = "false")]
         fix: bool,
 
-        /// Preview changes without applying them
-        #[arg(short = 'n', long, default_value = "false")]
+        /// Preview the fixes without applying them (requires --fix)
+        #[arg(short = 'n', long, default_value = "false", requires = "fix")]
         dry_run: bool,
 
         /// Print every checked file and its result
@@ -205,6 +205,14 @@ pub enum Commands
         /// Show merge candidates without calling the LLM
         #[arg(short = 'n', long, default_value = "false")]
         dry_run: bool,
+
+        /// Use the .partial file an interrupted merge left as the merge result
+        #[arg(long, default_value = "false", conflicts_with = "discard_partial")]
+        resume: bool,
+
+        /// Delete the .partial file an interrupted merge left and merge the file again
+        #[arg(long, default_value = "false")]
+        discard_partial: bool,
 
         /// Show token usage, list unchanged files, and print the outgoing/incoming chat messages for each merge
         #[arg(short, long, default_value = "false")]

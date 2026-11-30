@@ -500,6 +500,25 @@ impl FileTracker
         metadata.normalize_ownership();
     }
 
+    /// Replaces the recorded SHA of a tracked file after slopctl rewrote it in place; untracked files are ignored
+    ///
+    /// The file stays unmerged (no template SHA), so commands treat the rewritten content as what
+    /// slopctl installed.
+    pub fn set_installed_sha(&mut self, file_path: &Path, sha: String)
+    {
+        let key = self.to_relative_key(file_path);
+        self.metadata.entry(key).and_modify(|metadata| {
+            metadata.original_sha = sha;
+            metadata.template_sha = None;
+        });
+    }
+
+    /// Where [`Self::save`] moves an unreadable tracker of `workspace` (`.slopctl/tracker.yml.bak`)
+    pub fn backup_path(workspace: &Path) -> PathBuf
+    {
+        workspace.join(SLOPCTL_DIR).join(format!("{}.{}", TRACKER_FILE, TRACKER_BACKUP_EXTENSION))
+    }
+
     /// Check the modification status of a file
     pub fn check_modification(&self, file_path: &Path) -> anyhow::Result<FileStatus>
     {
@@ -692,8 +711,7 @@ impl FileTracker
 
         if self.unparseable.replace(false) == true && self.metadata_path.exists() == true
         {
-            let backup = self.metadata_path.with_extension(format!("yml.{}", TRACKER_BACKUP_EXTENSION));
-            fs::rename(&self.metadata_path, &backup)?;
+            fs::rename(&self.metadata_path, Self::backup_path(&self.workspace))?;
         }
 
         crate::utils::write_yaml(&self.metadata_path, &TrackerFile { format: TRACKER_FORMAT, files: &self.metadata })?;

@@ -7,7 +7,7 @@ use clap_complete::generate;
 use owo_colors::OwoColorize;
 
 use crate::{
-    CatalogSource, Config, EffectiveConfig, MergeOptions, Result, TemplateManager, UpdateOptions,
+    CatalogSource, Config, EffectiveConfig, MergeOptions, PartialHandling, Result, TemplateManager, UpdateOptions,
     cli::{Cli, Commands},
     template_manager::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND},
     ui::Ui,
@@ -714,11 +714,16 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
             | (false, None, true, ..) => Err(anyhow::anyhow!("Cannot specify --agent or --lang together with --all")),
             | (false, None, false, None, None) => Err(anyhow::anyhow!("Must specify at least one of --agent, --lang, --source, --all, or --purge"))
         },
-        | Commands::Merge { lang, agent, mission, preview, dry_run, verbose } =>
+        | Commands::Merge { lang, agent, mission, preview, dry_run, resume, discard_partial, verbose } =>
         {
             let resolved_mission = mission_content(mission.as_deref())?;
-
-            let merge_options = MergeOptions { lang: lang.as_deref(), agent: agent.as_deref(), mission: resolved_mission.as_deref() };
+            let partials = match (resume, discard_partial)
+            {
+                | (true, _) => PartialHandling::Resume,
+                | (false, true) => PartialHandling::Discard,
+                | (false, false) => PartialHandling::Stop
+            };
+            let merge_options = MergeOptions { lang: lang.as_deref(), agent: agent.as_deref(), mission: resolved_mission.as_deref(), partials };
 
             if dry_run == true
             {

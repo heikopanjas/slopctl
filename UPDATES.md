@@ -4,6 +4,29 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, merge and doctor fixes)
+
+- third batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-37: `merge` refreshes unedited copies with a plain copy and no LLM
+  (decision with user) and records the SHA of a file that matches its
+  template again; a failed or truncated merge exits non-zero after the
+  tracker is saved; new flags `--resume` and `--discard-partial` handle a
+  leftover `.partial` (decision with user)
+- SPEC-44: `doctor --fix` restores a missing file from the template cache
+  and prunes its entry only when the catalog no longer provides it
+  (decision with user); a missing AGENTS.md is left to `merge`; hints
+  point to `update --force` and `merge`; `--dry-run` requires `--fix`; the
+  marker fix keeps line endings and records the SHA; new checks for
+  unowned orphans, keys outside the workspace, untracked files at catalog
+  targets, a backed-up tracker, unfetched or stale layers, installed
+  languages and agents the catalog lost, and detected agents
+- SPEC-45: `doctor --smart` checks AGENTS.md before the provider, fails on
+  a truncated reply, and takes a fenced json block or the first complete
+  array of objects (decision with user: a stricter parser, no schema)
+- breaking: `doctor --dry-run` without `--fix` is a usage error; `merge`
+  exits non-zero when a merge failed
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, validation and tracker format)
 
 - second batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0

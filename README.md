@@ -322,10 +322,10 @@ slopctl init --lang c++
 # Check for broken/stale managed files
 slopctl doctor --verbose
 
-# Fix what can be fixed automatically (prune stale entries, strip unmerged markers)
+# Fix what can be fixed automatically (restore missing files, strip unmerged markers)
 slopctl doctor --fix
 
-# Re-merge language sections after fixing an unmerged AGENTS.md
+# Assemble AGENTS.md after fixing an unmerged or missing one
 slopctl merge
 ```
 
@@ -632,7 +632,7 @@ slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
 **Options:**
 
 - `--fix` - Automatically repair detected issues where safe to do so
-- `--dry-run` - Preview what would be fixed without applying changes
+- `--dry-run` - Preview what `--fix` would do without applying changes (requires `--fix`)
 - `--verbose` - Print every checked file and its result during the scan
 - `--smart` - Run AI-assisted linting of `AGENTS.md` after the standard checks. Reports contradictions, stale references, and unclear instructions. Provider is resolved from config `merge.provider` or env API keys.
 
@@ -640,17 +640,25 @@ slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
 
 | Kind | Condition | Symbol |
 | --- | --- | --- |
-| **Missing** | File is tracked but no longer exists on disk (stale tracker entry) | `✗` |
+| **Missing** | File is tracked but no longer exists on disk | `✗` |
 | **Unmerged** | AGENTS.md (main file) exists but still contains the template marker | `✗` |
 | **Modified** | File exists but SHA changed since installation (informational; main files like AGENTS.md and changelog-marker files like UPDATES.md are excluded since customization is expected) | `!` |
 | **Orphaned** | File is tracked and present, but the current template catalog no longer provides it for the installed languages and agents (e.g. a skill dropped upstream); checked only when the global template cache exists | `!` |
+| **Unowned** | An orphaned file that no language or agent owns, so no `remove` reaches it | `!` |
+| **Outside** | Tracked outside the workspace by an older slopctl; it is refreshed but never deleted | `!` |
+| **Untracked** | A file slopctl did not install sits where the catalog would install one | `!` |
+
+Doctor also reports, as warnings: a backed-up tracker (`.slopctl/tracker.yml.bak`), a configured template layer that is not fetched or was fetched from another source (run `slopctl templates --update`), an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed.
 
 **What `--fix` repairs:**
 
-- **Missing** — Prunes the stale FileTracker entry. No filesystem change; run `slopctl update` to restore the file.
-- **Unmerged** — Strips the template marker from the file in-place; the file then counts as modified, so `init` keeps it. Run `slopctl merge` afterward for a full re-merge with language sections.
+- **Missing** — Restores the file from the local template cache. When the catalog no longer provides it, the tracker entry is pruned instead; a missing AGENTS.md is left for `slopctl merge`, which recreates it. Without a usable template cache the entry is kept.
+- **Unmerged** — Strips the template marker from the file in place, keeping its line endings, and records its new checksum. Run `slopctl merge` afterward to assemble AGENTS.md from the installed templates.
 - **Modified** — No automatic fix; shown as informational. Use `slopctl merge` to combine, or `slopctl update --force` to overwrite if intended.
-- **Orphaned** — No automatic fix; `update` deliberately leaves such files alone. Remove them with `slopctl remove --lang`/`--agent`, or delete them manually.
+- **Orphaned** — No automatic fix; `update` deliberately leaves such files alone. Remove them with `slopctl remove --lang`/`--agent`/`--source`, or delete them manually.
+- **Unowned**, **Outside**, **Untracked** — No automatic fix; informational.
+
+`--smart` checks that AGENTS.md exists before it sets up the provider, and fails when the reply was cut off at the token limit.
 
 **Examples:**
 
@@ -688,7 +696,7 @@ Issues found:
   ✗ Unmerged: AGENTS.md (template marker still present)
   ! Modified: .rustfmt.toml (changed since install)
 
-  ✗ 1 stale tracker entry
+  ✗ 1 missing file
   ✗ 1 file with unmerged template marker
   ! 1 modified file (no automatic fix available)
 
@@ -789,6 +797,8 @@ slopctl merge --agent cursor                     # Limit to one installed agent
 slopctl merge --mission "My new mission"         # Use a custom mission for the fresh template
 slopctl merge --preview                          # Write .merged sidecars instead of replacing
 slopctl merge --dry-run                          # Show candidates without calling the LLM
+slopctl merge --resume                           # Keep the .partial an interrupted merge left
+slopctl merge --discard-partial                  # Delete a leftover .partial and merge again
 slopctl merge --verbose                          # Show token usage summary after merging
 ```
 
@@ -799,6 +809,8 @@ slopctl merge --verbose                          # Show token usage summary afte
 - `--mission` / `-m` - Custom mission statement for the fresh template (use `@filename` to read from a file); stored like `init --mission`, and the stored mission is used when it is left out.
 - `--preview` - Write `.merged` sidecar files instead of replacing originals
 - `--dry-run` / `-n` - Show merge candidates without calling the LLM
+- `--resume` - Use the `.partial` file an interrupted merge left as that file's merge result
+- `--discard-partial` - Delete the `.partial` file an interrupted merge left and merge the file again (conflicts with `--resume`)
 - `--verbose` / `-v` - Show token usage summary after merging (input/output tokens, stop reason). Warns if any file was truncated due to max token limits.
 
 **Provider priority:** config `merge.provider` > environment auto-detect > error. Set with `slopctl config --set merge.provider <name>` or via API key env vars.
@@ -807,7 +819,9 @@ slopctl merge --verbose                          # Show token usage summary afte
 
 **Merged files:** After a merge, the tracker records both the merged content and the template it was based on. A later `merge` skips a merged file that nobody edited and whose template has not changed, so it is not sent to the LLM again.
 
-**Merge candidates:** Files that are both user-modified (SHA changed since install) AND have an updated template source. Includes tracked files, skill files, and untracked files that exist on disk with a matching template source. Without `--agent`, all agents detected in the workspace are included, so every agent's instruction and prompt files participate.
+**Merge candidates:** Files that differ from their template and that you changed (SHA changed since install), plus untracked files at a template target. A file slopctl wrote that you never edited is refreshed with a plain copy, without the LLM; a file that matches its template again only gets its checksum recorded. A run that needs no merge needs no provider. Without `--agent`, every installed agent is included, so every installed agent's instruction and prompt files participate.
+
+**Failures and leftovers:** When a merge fails or the reply is cut off at the token limit, `merge` saves the tracker for the files it did finish and exits with an error. A cut-off reply leaves `<file>.partial`; the next `merge` skips that file until you pass `--resume` (keep the partial) or `--discard-partial` (merge again).
 
 ### `update` - Refresh Installed Templates
 

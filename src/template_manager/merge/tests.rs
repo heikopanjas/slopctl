@@ -164,7 +164,7 @@ fn test_classify_files_new() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_settle_current_merges_skips_merged_file_until_template_changes() -> anyhow::Result<()>
+fn test_settle_tracked_skips_merged_file_until_template_changes() -> anyhow::Result<()>
 {
     let dir = tempfile::tempdir()?;
     let workspace = dir.path();
@@ -182,11 +182,11 @@ fn test_settle_current_merges_skips_merged_file_until_template_changes() -> anyh
 
     let mut map = HashMap::new();
     map.insert(normalize_path(&target), rc("template"));
-    let settled = settle_current_merges(classify_files(&map, workspace)?, &tracker);
+    let settled = settle_tracked(classify_files(&map, workspace)?, &tracker);
     assert!(matches!(&settled[0], FileClass::Unchanged { .. }) == true, "an unedited merge of the current template needs no LLM call");
 
     map.insert(normalize_path(&target), rc("newer template"));
-    let settled = settle_current_merges(classify_files(&map, workspace)?, &tracker);
+    let settled = settle_tracked(classify_files(&map, workspace)?, &tracker);
     assert!(matches!(&settled[0], FileClass::Diverged { .. }) == true, "a template change after the merge needs a new merge");
 
     Ok(())
@@ -206,7 +206,7 @@ fn test_classify_files_unchanged() -> anyhow::Result<()>
 
     let classified = classify_files(&map, workspace)?;
     assert_eq!(classified.len(), 1);
-    assert!(matches!(&classified[0], FileClass::Unchanged { .. }) == true);
+    assert!(matches!(&classified[0], FileClass::Identical { .. }) == true, "the tracker decides later whether its SHA is stale");
     Ok(())
 }
 
@@ -250,7 +250,7 @@ fn test_classify_files_mixed() -> anyhow::Result<()>
     assert_eq!(classified.len(), 3);
 
     let new_count = classified.iter().filter(|c| matches!(c, FileClass::New { .. })).count();
-    let unchanged_count = classified.iter().filter(|c| matches!(c, FileClass::Unchanged { .. })).count();
+    let unchanged_count = classified.iter().filter(|c| matches!(c, FileClass::Identical { .. })).count();
     let diverged_count = classified.iter().filter(|c| matches!(c, FileClass::Diverged { .. })).count();
 
     assert_eq!(new_count, 1);
@@ -279,7 +279,7 @@ fn test_classify_files_sorted_by_display_name() -> anyhow::Result<()>
         .iter()
         .map(|c| match c
         {
-            | FileClass::New { display, .. } | FileClass::Unchanged { display } | FileClass::Diverged { display, .. } => display.as_str()
+            | other => other.display()
         })
         .collect();
 
@@ -502,15 +502,22 @@ fn test_plan_diverged_skips_leftovers_of_an_earlier_run()
     let only_merged = |path: &Path| path == Path::new("/ws/AGENTS.md.merged");
     let only_partial = |path: &Path| path == Path::new("/ws/AGENTS.md.partial");
 
-    assert_eq!(plan_diverged(target, false, &nothing), DivergedPlan::Merge { output: target.to_path_buf(), partial: partial.clone() });
-    assert_eq!(plan_diverged(target, true, &nothing), DivergedPlan::Merge { output: merged.clone(), partial: partial.clone() });
-    assert_eq!(plan_diverged(target, true, &only_merged), DivergedPlan::Skip { path: merged, reason: ".merged already exists" });
+    assert_eq!(plan_diverged(target, false, PartialHandling::Stop, &nothing), DivergedPlan::Merge { output: target.to_path_buf(), partial: partial.clone() });
+    assert_eq!(plan_diverged(target, true, PartialHandling::Stop, &nothing), DivergedPlan::Merge { output: merged.clone(), partial: partial.clone() });
+    assert_eq!(plan_diverged(target, true, PartialHandling::Stop, &only_merged), DivergedPlan::Skip { path: merged, reason: ".merged already exists" });
     assert_eq!(
-        plan_diverged(target, false, &only_merged),
+        plan_diverged(target, false, PartialHandling::Stop, &only_merged),
         DivergedPlan::Merge { output: target.to_path_buf(), partial: partial.clone() },
         "a sidecar only matters in preview"
     );
-    assert_eq!(plan_diverged(target, false, &only_partial), DivergedPlan::Skip { path: partial, reason: ".partial exists from previous run" });
+    assert_eq!(plan_diverged(target, false, PartialHandling::Stop, &only_partial), DivergedPlan::Skip {
+        path:   partial.clone(),
+        reason: ".partial exists from previous run; use --resume to keep it or --discard-partial to merge again"
+    });
+    // SPEC-37: a leftover partial is resumed or merged again on request.
+    assert_eq!(plan_diverged(target, false, PartialHandling::Resume, &only_partial), DivergedPlan::Resume { output: target.to_path_buf(), partial: partial.clone() });
+    assert_eq!(plan_diverged(target, false, PartialHandling::Discard, &only_partial), DivergedPlan::Merge { output: target.to_path_buf(), partial: partial.clone() });
+    assert_eq!(plan_diverged(target, false, PartialHandling::Resume, &nothing), DivergedPlan::Merge { output: target.to_path_buf(), partial }, "nothing to resume");
 }
 
 #[test]
@@ -521,4 +528,28 @@ fn test_resolve_provider_reports_a_broken_config_file()
     std::fs::write(config_temp.path().join("config.yml"), "merge: [broken").unwrap();
     let result = manager_with_env(&config_temp, |name| (name == "OPENAI_API_KEY").then(|| "test-key".to_string())).resolve_provider_and_model(&test_model_catalog());
     assert!(result.is_err_and(|e| e.to_string().starts_with("Invalid configuration file ")) == true);
+}
+
+#[test]
+fn test_settle_tracked_refreshes_unedited_copies_and_resyncs_identical_ones() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let workspace = dir.path();
+    let provenance = crate::file_tracker::Provenance { category: "language".into(), ..Default::default() };
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+
+    let unedited = workspace.join("unedited.md");
+    fs::write(&unedited, "old template")?;
+    tracker.record(&unedited, FileTracker::calculate_sha256(&unedited)?, None, 5, &provenance);
+    let identical = workspace.join("identical.md");
+    fs::write(&identical, "template")?;
+    tracker.record(&identical, "stale-sha".into(), None, 5, &provenance);
+
+    let mut map = HashMap::new();
+    map.insert(normalize_path(&unedited), rc("new template"));
+    map.insert(normalize_path(&identical), rc("template"));
+    let settled = settle_tracked(classify_files(&map, workspace)?, &tracker);
+    let summary: Vec<(bool, &str)> = settled.iter().map(|class| (matches!(class, FileClass::Resync { .. } | FileClass::Refresh { .. }), class.display())).collect();
+    assert_eq!(summary, [(true, "identical.md"), (true, "unedited.md")]);
+    Ok(())
 }

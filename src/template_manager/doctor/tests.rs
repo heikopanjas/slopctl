@@ -6,6 +6,31 @@ use crate::{
     test_support::RecordInstallation
 };
 
+/// The orphaned files doctor reports for `workspace`, with their unconfigured template system
+pub(in crate::template_manager) fn orphans(manager: &TemplateManager, workspace: &Path) -> anyhow::Result<Vec<(PathBuf, Option<String>)>>
+{
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    let issues = manager.catalog_view(&tracker).map(|view| collect_catalog_issues(&tracker, &view)).unwrap_or_default();
+    Ok(issues
+        .into_iter()
+        .filter_map(|issue| match issue.kind
+        {
+            | IssueKind::OrphanedFile(origin) => Some((issue.path, origin)),
+            | _ => None
+        })
+        .collect())
+}
+
+/// Debug names of the catalog issues doctor reports for `manager`'s workspace, sorted
+fn catalog_issue_kinds(manager: &TemplateManager) -> anyhow::Result<Vec<String>>
+{
+    let tracker = FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?;
+    let issues = manager.catalog_view(&tracker).map(|view| collect_catalog_issues(&tracker, &view)).unwrap_or_default();
+    let mut kinds: Vec<String> = issues.iter().map(|issue| format!("{:?} {}", issue.kind, issue.path.file_name().unwrap_or_default().to_string_lossy())).collect();
+    kinds.sort();
+    Ok(kinds)
+}
+
 fn make_temp_dir() -> tempfile::TempDir
 {
     tempfile::tempdir().expect("failed to create temp dir")
@@ -25,6 +50,20 @@ fn test_fix_unmerged_template_strips_marker()
     assert!(result.contains(template_engine::TEMPLATE_MARKER) == false);
     assert!(result.contains("# Header") == true);
     assert!(result.contains("some content") == true);
+}
+
+#[test]
+fn test_fix_unmerged_template_keeps_crlf_line_endings_and_returns_the_new_sha() -> anyhow::Result<()>
+{
+    // Regression (SPEC-44): the rewrite joined lines with LF.
+    let dir = make_temp_dir();
+    let file = dir.path().join("AGENTS.md");
+    fs::write(&file, format!("# Header\r\n{}\r\nsome content\r\n", template_engine::TEMPLATE_MARKER))?;
+
+    let sha = TemplateManager::fix_unmerged_template(&file)?;
+    assert_eq!(fs::read_to_string(&file)?, "# Header\r\nsome content\r\n");
+    assert_eq!(sha, FileTracker::calculate_sha256(&file)?);
+    Ok(())
 }
 
 #[test]
@@ -187,8 +226,12 @@ fn test_doctor_reports_previews_and_fixes_every_issue_kind() -> anyhow::Result<(
     assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains(template_engine::TEMPLATE_MARKER) == true);
 
     manager.doctor(true, false, false, false)?;
-    assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_metadata(&missing).is_none() == true);
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    // Regression (SPEC-44): --fix dropped the entry of every missing file, even one the catalog still provides.
+    assert!(tracker.get_metadata(&missing).is_some() == true, "without a catalog a missing file's entry is kept");
     assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains(template_engine::TEMPLATE_MARKER) == false);
+    // Regression (SPEC-44): the stripped file's SHA was not recorded, so it read as modified.
+    assert!(matches!(tracker.check_modification(&workspace.join("AGENTS.md"))?, FileStatus::Unmodified) == true);
 
     manager.doctor(true, false, false, false)?;
     assert_eq!(fs::read_to_string(workspace.join(".rpp.toml"))?, "max_width = 99\n", "modified files are never fixed");
@@ -253,15 +296,23 @@ fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow
         crate::file_tracker::Provenance { origin: Some("private-layer".to_string()), ..crate::file_tracker::Provenance::new(LANG_NONE, AGENT_ALL, "language") };
     tracker.record(&private, FileTracker::calculate_sha256(&private)?, None, 5, &provenance);
     track(&mut tracker, &manager.workspace, "dropped.md", Some("# Dropped\n"), "language");
+
+    let owned = crate::file_tracker::Provenance { lang: vec!["Rust++".to_string()], ..crate::file_tracker::Provenance::new(LANG_NONE, AGENT_ALL, "language") };
+    let dropped = workspace_file(&manager, "dropped.md");
+    tracker.record(&dropped, FileTracker::calculate_sha256(&dropped)?, None, 5, &owned);
+    let private_owned = crate::file_tracker::Provenance { origin: Some("private-layer".to_string()), ..owned.clone() };
+    tracker.record(&private, FileTracker::calculate_sha256(&private)?, None, 5, &private_owned);
+    track(&mut tracker, &manager.workspace, "nobody.md", Some("# Nobody\n"), "language");
     tracker.save()?;
 
-    let orphans = manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?);
-    let origins: Vec<Option<&str>> = orphans.iter().map(|(_, origin)| origin.as_deref()).collect();
-    assert_eq!(origins, [None, Some("private-layer")]);
+    let origins: Vec<Option<String>> = orphans(&manager, &manager.workspace)?.into_iter().map(|(_, origin)| origin).collect();
+    assert_eq!(origins, [None, Some("private-layer".to_string())]);
+    // Regression (SPEC-44): an orphan without owners was reported with a 'remove --lang' hint that cannot reach it.
+    assert!(catalog_issue_kinds(&manager)?.contains(&"UnownedFile nobody.md".to_string()) == true);
     manager.doctor(false, false, false, false)?;
 
     fs::write(config_dir.path().join("templates.yml"), "version: [broken")?;
-    assert!(manager.collect_orphans(&FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?).is_empty() == true, "a broken catalog skips the check");
+    assert!(orphans(&manager, &manager.workspace)?.is_empty() == true, "a broken catalog skips the check");
     Ok(())
 }
 
@@ -432,7 +483,7 @@ fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
 #[test]
 fn test_parse_smart_issues_rejects_invalid_json_and_skips_empty_descriptions() -> anyhow::Result<()>
 {
-    assert!(parse_smart_issues("no array here").is_err_and(|e| e.to_string().contains("Failed to parse smart issues JSON")) == true);
+    assert!(parse_smart_issues("no array here").is_err_and(|e| e.to_string() == "The AI reply contains no JSON array of issues") == true);
 
     let issues = parse_smart_issues(r#"[{"kind": "contradiction", "description": ""}, {"kind": "stale_reference"}]"#)?;
     assert!(issues.is_empty() == true, "entries without a description are skipped");
@@ -449,6 +500,7 @@ fn smart_setup(server: &mockito::Server, provider: &str) -> anyhow::Result<(temp
     let mut config = crate::config::Config::default();
     config.set("merge.provider", provider)?;
     config.save_workspace(&manager.workspace)?;
+    std::fs::write(manager.workspace.join("AGENTS.md"), "# Project\n")?;
     Ok((dir, manager))
 }
 
@@ -491,10 +543,13 @@ fn test_smart_doctor_reports_workspace_problems() -> anyhow::Result<()>
     crate::test_support::break_tracker(&broken_tracker.workspace);
     assert!(broken_tracker.smart_doctor().is_err() == true, "an unreadable tracker is reported");
 
-    let (_dir, missing) = smart_setup(&server, "ollama")?;
+    // SPEC-45: a missing AGENTS.md is reported before the provider is set up.
+    let (_dir, missing) = smart_setup(&server, "bogus")?;
+    std::fs::remove_file(missing.workspace.join("AGENTS.md"))?;
     assert!(missing.smart_doctor().is_err_and(|e| e.to_string().contains("No AGENTS.md found")) == true);
 
     let (_dir, unreadable) = smart_setup(&server, "ollama")?;
+    std::fs::remove_file(unreadable.workspace.join("AGENTS.md"))?;
     std::fs::create_dir_all(unreadable.workspace.join("AGENTS.md"))?;
     assert!(unreadable.smart_doctor().is_err() == true, "an AGENTS.md that cannot be read is reported");
     Ok(())
@@ -512,7 +567,33 @@ fn test_smart_doctor_lints_an_untracked_agents_md_and_reports_llm_errors() -> an
     reply.assert();
     reply.remove();
 
+    // Regression (SPEC-45): a reply cut off at the token limit was parsed as if complete.
+    let truncated = crate::test_support::mock_ollama_reply(&mut server, "[]", "length");
+    assert!(manager.smart_doctor().is_err_and(|e| e.to_string().contains("cut off at the token limit")) == true);
+    truncated.remove();
+
     let _failure = server.mock("POST", "/api/chat").with_status(500).with_body("model crashed").create();
     assert!(manager.smart_doctor().is_err_and(|e| e.to_string().contains("model crashed")) == true);
     Ok(())
+}
+
+#[test]
+fn test_parse_smart_issues_finds_the_array_after_prose_and_in_fences() -> anyhow::Result<()>
+{
+    // Regression (SPEC-45): a bracket in leading prose broke the slice from the first `[` to the last `]`.
+    let issue = r#"{"kind": "contradiction", "description": "two rules disagree"}"#;
+    let prose = format!("Notes [1] and [2] below.\n[{}]\nDone [ok].", issue);
+    assert_eq!(parse_smart_issues(&prose)?.len(), 1);
+    let fenced = format!("Here you go:\n```json\n[{}]\n```\nThanks [1].", issue);
+    assert_eq!(parse_smart_issues(&fenced)?.len(), 1);
+    assert!(parse_smart_issues("```json\nnot json\n```").is_err_and(|e| e.to_string().contains("Failed to parse smart issues JSON")) == true);
+    assert_eq!(parse_smart_issues("Nothing found: []")?.len(), 0, "an empty array is a valid answer");
+    assert_eq!(parse_smart_issues("```json\n[]")?.len(), 0, "an unclosed fence falls back to the array scan");
+    Ok(())
+}
+
+/// Absolute path of `relative` in `manager`'s workspace
+fn workspace_file(manager: &TemplateManager, relative: &str) -> PathBuf
+{
+    manager.workspace.join(relative)
 }
