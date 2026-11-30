@@ -4,6 +4,21 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v24.0.1, update --lang requires an installed language)
+
+- SPEC-31 resolved: `update --lang L` and `update --file`/`--skill
+  --lang L` fail when L is not installed, with a hint to run
+  `slopctl init --lang L`; before, they installed L's files and
+  recorded L as owner without its AGENTS.md fragment
+- new `FileTracker::require_installed(Owner, name)` holds the check and
+  the message; `update --agent` uses it too, with unchanged wording
+- update tests that used `update --lang` as an installer now record
+  Rust++ as installed first (`install_rpp`), and `break_tracker`
+  replaces a tracker the setup already wrote
+- rationale: track 2.1 of the roadmap, one definition of installed;
+  init installs, update only refreshes
+- version bump: 24.0.0 to 24.0.1 (PATCH - bug fix)
+
 ### 2026-11-30 (v24.0.0, roadmap tidied after shipped items)
 
 - `docs/ROADMAP.md` drops track 1 (all seven refactoring phases merged

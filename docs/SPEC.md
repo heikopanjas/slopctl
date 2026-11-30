@@ -686,7 +686,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 |---|---|
 | `--file` | Workspace path to refresh. Repeatable. Selects partial mode. |
 | `-s`, `--skill` | Skill name to refresh. Repeatable. Selects partial mode. |
-| `-l`, `--lang` | Replaces the installed languages, in bare and partial mode. Must exist in the catalog; need not be installed. |
+| `-l`, `--lang` | Replaces the installed languages, in bare and partial mode. Must exist in the catalog and be installed, else error with a `slopctl init --lang` hint (since v24.0.1, [SPEC-31](#spec-31)). |
 | `-a`, `--agent` | Bare: must be installed, else error. Partial: must exist in the catalog. |
 | `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection or the agent creation gate. |
 | `-n`, `--dry-run` | Show the plan, write nothing. |
@@ -720,6 +720,8 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 > **Problem.** `update --lang go` in a Rust workspace installs Go's files and records `go` as owner (`partial_update.rs:507-513`), without Go's AGENTS.md fragment. `--agent` is checked against the installed set; `--lang` is not. This breaks the rule "init installs, update refreshes".
 >
 > **Proposal.** `update --lang L` MUST fail when L is not installed, with the hint `slopctl init --lang L`.
+>
+> **Resolved in v24.0.1.** `resolve_workspace_sets` calls `FileTracker::require_installed(Owner::Lang, L)` after the catalog check, so bare and partial update both fail with "Language 'L' is not installed in this workspace. Use 'slopctl init --lang L' to install it." Bare update's `--agent` check uses the same method. `test_update_commands_never_install_a_language_or_agent` covers both modes.
 
 > <a id="spec-32"></a>**SPEC-32** · P1 · update · *verified*
 >
@@ -1130,7 +1132,7 @@ All issues are open unless marked resolved.
 | [SPEC-23](#spec-23) | P1 | remove | cross-client-only agent wipes `.agents/skills` | placement (10.2) |
 | [SPEC-24](#spec-24) | P1 | skills | hydration covers one case, fails on dropped language | placement (10.2) |
 | [SPEC-26](#spec-26) | P1 | update | `--skill` matches through unrelated URL skills | fetch-time names |
-| [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | require installed |
+| [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | **resolved in v24.0.1** |
 | [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
 | [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | duplicate-target check |
 | [SPEC-36](#spec-36) | P1 | merge | no language fallback | all installed languages |
@@ -1165,7 +1167,7 @@ All issues are open unless marked resolved.
 ### Suggested order
 
 1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
-2. **One definition of installed** (10.1): [SPEC-19](#spec-19), [SPEC-46](#spec-46), [SPEC-31](#spec-31), [SPEC-38](#spec-38).
+2. **One definition of installed** (10.1): [SPEC-19](#spec-19), [SPEC-46](#spec-46), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38).
 3. **Skill placement** (10.2): [SPEC-18](#spec-18) (done), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27). This is a MAJOR version because skill ownership in the tracker changes meaning.
 4. **URL skills and identity**: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).
 5. **AGENTS.md**: [SPEC-15](#spec-15), [SPEC-16](#spec-16), [SPEC-17](#spec-17), [SPEC-36](#spec-36).

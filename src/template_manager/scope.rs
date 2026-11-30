@@ -9,7 +9,7 @@ use super::TemplateManager;
 use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
-    file_tracker::FileTracker,
+    file_tracker::{FileTracker, Owner},
     template_engine::{PartialSelectors, ResolvedFiles, TemplateEngine, UpdateOptions},
     utils::normalize_path
 };
@@ -32,13 +32,15 @@ impl TemplateManager
     ) -> Result<Vec<ResolvedFiles>>
     {
         let config = &catalogs.templates;
-        // Language scope: explicit override must exist; otherwise refresh every
-        // installed language that is still present in the catalog.
+        // Language scope: an explicit override must exist in the catalog and be installed,
+        // since only init installs a language (SPEC-31); otherwise refresh every installed
+        // language that is still present in the catalog.
         let effective_langs: Vec<Option<String>> = match lang
         {
             | Some(l) =>
             {
                 catalogs.require_known_language(l)?;
+                tracker.require_installed(Owner::Lang, l)?;
                 vec![Some(l.to_string())]
             }
             | None =>

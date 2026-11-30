@@ -11,7 +11,7 @@ use super::{TemplateManager, scope::target_set};
 use crate::{
     Result,
     decision::{self, RefreshBucket, TargetState},
-    file_tracker::{FileStatus, FileTracker},
+    file_tracker::{FileStatus, FileTracker, Owner},
     template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles},
     ui::{Mark, Ui},
     utils::{display_path, normalize_path, plural}
@@ -212,10 +212,9 @@ impl TemplateManager
         // An explicitly requested agent must already be tracker-installed: --agent narrows
         // scope, it never authorizes creating that agent's files (see the candidate-loop
         // gate below). Marker-detected scope (agent omitted) is unaffected.
-        if let Some(name) = agent &&
-            tracker.get_installed_agents().iter().any(|installed| installed == name) == false
+        if let Some(name) = agent
         {
-            return Err(anyhow::anyhow!("Agent '{}' is not installed in this workspace.\nUse 'slopctl init --agent {}' to install it.", name, name));
+            tracker.require_installed(Owner::Agent, name)?;
         }
 
         // The narrowed scope resolves first, so an unknown --lang is reported before anything else.
