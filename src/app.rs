@@ -621,10 +621,12 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
 
     if manager.has_global_templates() == false
     {
+        // A dry run previews against the cache and never fetches, so without a cache it has nothing to show (SPEC-29).
         if dry_run == true
         {
-            manager.ui.line(&format!("{} Global templates not found (would download in non-dry-run mode)", "→".yellow()));
-            return Ok(());
+            return Err(anyhow::anyhow!(
+                "No template cache to preview against; a dry run does not download templates. Run 'slopctl templates --update' first, or init without --dry-run."
+            ));
         }
 
         let source = resolve_source(manager, None)?;

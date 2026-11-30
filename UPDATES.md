@@ -4,6 +4,20 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, dry runs, versions and directories)
+
+- last batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-29: `init --dry-run` without a template cache, or with a layer
+  that is not fetched, fails with a hint to run `templates --update`
+  instead of exiting 0 without a preview (decision with user: no fetching
+  in a dry run); the catalog version is checked by the strict loader for
+  every command; `update` creates missing agent directories; a local
+  template source missing from the cache is an error in full runs too
+- every P2 issue of the spec is resolved; roadmap 2.6 is empty
+- breaking: `init --dry-run` without a cache exits non-zero; `init` and
+  `update` fail when the cache lacks a referenced file
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, catalog sources and verify)
 
 - fifth batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0

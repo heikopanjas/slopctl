@@ -1,7 +1,8 @@
 //! Partial update command: refresh individual template files or skills
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs,
     path::{Path, PathBuf}
 };
 
@@ -15,7 +16,7 @@ use crate::{
     Result,
     decision::{self, RefreshBucket, TargetState},
     file_tracker::{FileStatus, FileTracker},
-    template_engine::{self, PartialSelectors, ResolvedFile},
+    template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles},
     ui::{Mark, Ui},
     utils::{display_path, normalize_path, plural}
 };
@@ -232,7 +233,9 @@ impl TemplateManager
             None
         };
         let workspace_sets = self.resolve_workspace_sets(&catalogs, &tracker, None, None, None)?;
-        let candidates = candidates_of(narrowed_sets.as_ref().unwrap_or(&workspace_sets))?;
+        let scope = narrowed_sets.as_ref().unwrap_or(&workspace_sets);
+        // The workspace directories of the installed agents are created as init creates them (SPEC-29).
+        let candidates = candidates_of(scope).and_then(|candidates| create_missing_directories(&self.ui, scope, workspace, dry_run).map(|()| candidates))?;
 
         // Skills are reconciled against the complete placement, whatever the narrowing: copies of
         // catalog skills it no longer contains are stale (SPEC 10.2). Orphans of skills that left
@@ -461,6 +464,29 @@ fn refresh_files(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: 
         }
         tracker.remove_entry(target);
         ui.item(Mark::Ok, &format!("{} (removed stale)", display_path(target, workspace).red()));
+    }
+    Ok(())
+}
+
+/// Creates the agent directories of `sets` that do not exist yet; a dry run only lists them (SPEC-29)
+///
+/// # Errors
+///
+/// Returns an error if a directory cannot be created, e.g. because a file is in the way
+fn create_missing_directories(ui: &Ui, sets: &[ResolvedFiles], workspace: &Path, dry_run: bool) -> Result<()>
+{
+    let missing: BTreeSet<&PathBuf> = sets.iter().flat_map(|set| &set.directories).filter(|dir| dir.exists() == false).collect();
+    for dir in missing
+    {
+        if dry_run == true
+        {
+            ui.item(Mark::Create, &format!("{} (directory would be created)", display_path(dir, workspace).green()));
+        }
+        else
+        {
+            fs::create_dir_all(dir)?;
+            ui.item(Mark::Ok, &format!("{} (directory)", display_path(dir, workspace).yellow()));
+        }
     }
     Ok(())
 }

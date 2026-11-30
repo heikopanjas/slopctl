@@ -3917,9 +3917,9 @@ fn test_remove_reconciles_an_agent_that_left_only_skill_copies() -> anyhow::Resu
 }
 
 #[test]
-fn test_init_merges_identical_file_entries_and_skips_missing_sources() -> anyhow::Result<()>
+fn test_init_merges_identical_file_entries_and_fails_on_missing_sources() -> anyhow::Result<()>
 {
-    // Rust++ and an integration both ship .rpp.toml from the same source; a missing source is skipped.
+    // Rust++ and an integration both ship .rpp.toml from the same source.
     let fixture = IntegrationFixture::new()?;
     fixture.edit_catalog(|catalog| {
         catalog.replace(
@@ -3930,11 +3930,15 @@ fn test_init_merges_identical_file_entries_and_skips_missing_sources() -> anyhow
     })?;
     let workspace = fixture.workspace().path().to_path_buf();
 
-    fixture.init(Some("fake"), Some("Rust++"))?;
+    // Regression (SPEC-29): a source missing from the cache was skipped in a full run.
+    let refused = fixture.init(Some("fake"), Some("Rust++"));
+    assert!(refused.is_err_and(|e| e.to_string().contains("'missing.md' not found in local template cache")) == true);
+    assert!(workspace.join(".rpp.toml").exists() == false, "nothing is installed");
 
+    fs::write(fixture.config_dir.path().join("missing.md"), "# Present\n")?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
     let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     assert_eq!(tracker.get_metadata(&workspace.join(".rpp.toml")).map(|meta| meta.lang.clone()), Some(vec!["Rust++".to_string()]), "one entry, owned by the language");
-    assert!(workspace.join("MISSING.md").exists() == false);
     Ok(())
 }
 
@@ -4328,5 +4332,42 @@ fn test_remove_force_still_asks_and_init_force_replaces_untracked_files() -> any
     assert!(refused.is_err_and(|e| e.to_string().contains("replace it with --force")) == true, "without --force an untracked file stops init");
     fixture.manager().init(&UpdateOptions { lang: Some("Rust++"), agent: Some("fake"), force: true, ..Default::default() })?;
     assert!(fs::read_to_string(cwd.join(".rpp.toml"))? != "mine\n", "init --force replaces it");
+    Ok(())
+}
+
+#[test]
+fn test_update_creates_agent_directories_and_fails_on_missing_sources() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let cwd = fixture.workspace().path().to_path_buf();
+    let templates = fixture.config_dir.path().join("templates.yml");
+    let with_directory =
+        fs::read_to_string(&templates)?.replace("  fake:\n    prompts:\n", "  fake:\n    directories:\n      - target: '$workspace/.fake/cache'\n    prompts:\n");
+    fs::write(&templates, with_directory)?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let cache = cwd.join(".fake/cache");
+
+    // Regression (SPEC-29): only init created agent directories.
+    fs::remove_dir(&cache)?;
+    fixture.manager().update_full(None, None, false, true)?;
+    assert!(cache.exists() == false, "a dry run creates nothing");
+    fixture.manager().update_full(None, None, false, false)?;
+    assert!(cache.is_dir() == true);
+    fs::remove_dir(&cache)?;
+    fs::remove_dir_all(cwd.join(".fake"))?;
+    fs::write(cwd.join(".fake"), "in the way\n")?;
+    assert!(fixture.manager().update_full(None, None, false, false).is_err() == true, "a file in the way is reported");
+    fs::remove_file(cwd.join(".fake"))?;
+
+    // Regression (SPEC-29): a source missing from the cache was dropped silently in a full refresh.
+    fs::remove_file(fixture.config_dir.path().join("rpp-format.toml"))?;
+    let refreshed = fixture.manager().update_full(None, None, false, false);
+    assert!(refreshed.is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
+
+    // Regression (SPEC-29): only init checked the catalog version.
+    fs::write(&templates, fs::read_to_string(&templates)?.replacen("version: 5", "version: 9", 1))?;
+    assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string().contains("Unsupported template version: 9")) == true);
+    fs::write(&templates, fs::read_to_string(&templates)?.replacen("version: 9", "version: 1", 1))?;
+    assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string().contains("V1 templates are no longer supported")) == true);
     Ok(())
 }
