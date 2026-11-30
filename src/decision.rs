@@ -158,25 +158,23 @@ pub(crate) enum RefreshBucket
     /// Merged file whose template changed; `merge` updates, `--force` overwrites
     SkipMerged,
     /// Changelog-marker file; `merge` only, `--force` does not override
-    SkipChangelog,
-    /// Missing agent file of an agent slopctl never installed; `init --agent` adds it
-    SkipAgent
+    SkipChangelog
 }
 
 /// Decides what a full `update` does with a target
 ///
-/// `may_create` says whether a missing target may be created (see the agent creation gate).
+/// A missing target is always created: `update` resolves only installed agents and languages,
+/// so every candidate belongs to something `init` installed (SPEC-19).
 ///
 /// # Errors
 ///
 /// Returns [`InstallConflict::Directory`] when a directory is in the way
-pub(crate) fn classify_refresh(state: &TargetState, force: bool, may_create: bool) -> std::result::Result<RefreshBucket, InstallConflict>
+pub(crate) fn classify_refresh(state: &TargetState, force: bool) -> std::result::Result<RefreshBucket, InstallConflict>
 {
     let facts = match state
     {
         | TargetState::Directory => return Err(InstallConflict::Directory),
-        | TargetState::Missing if may_create == true => return Ok(RefreshBucket::Refresh),
-        | TargetState::Missing => return Ok(RefreshBucket::SkipAgent),
+        | TargetState::Missing => return Ok(RefreshBucket::Refresh),
         | TargetState::ChangelogProtected => return Ok(RefreshBucket::SkipChangelog),
         | TargetState::File(facts) => facts
     };

@@ -662,27 +662,34 @@ fn test_purge_force_queues_modified_changelog_marker_file() -> anyhow::Result<()
 }
 
 #[test]
-fn test_remove_cross_client_agent_preserves_cross_client_skills_when_other_agent_installed() -> anyhow::Result<()>
+fn test_remove_cross_client_agent_keeps_cross_client_skills_only_while_another_reader_is_installed() -> anyhow::Result<()>
 {
-    let data_dir = tempfile::TempDir::new()?;
-    let workspace = tempfile::TempDir::new()?;
+    // fake and foobar both read .agents/skills; foobar's marker exists in both runs.
+    let run = |foobar_installed: bool| -> anyhow::Result<bool> {
+        let data_dir = tempfile::TempDir::new()?;
+        let workspace = tempfile::TempDir::new()?;
+        write_synthetic_agent_defaults(data_dir.path(), &[("fake", true, None, None), ("foobar", true, None, Some("$workspace/.agents/skills"))])?;
+        fs::create_dir_all(workspace.path().join(".foobar"))?;
+        let skill_file = workspace.path().join(".agents/skills/git-workflow/SKILL.md");
+        fs::create_dir_all(skill_file.with_file_name(""))?;
+        fs::write(&skill_file, "# Git Workflow")?;
 
-    write_synthetic_agent_defaults(data_dir.path(), &[("fake", true, None, None), ("foobar", true, None, Some("$workspace/.agents/skills"))])?;
-    fs::create_dir_all(workspace.path().join(".fake"))?;
-    fs::create_dir_all(workspace.path().join(".foobar"))?;
+        let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+        tracker.record_installation(&skill_file, FileTracker::calculate_sha256(&skill_file)?, 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
+        tracker.record_installation(&workspace.path().join(".fake/instructions.md"), "sha".into(), 5, LANG_NONE.into(), "fake".into(), "agent".into());
+        if foobar_installed == true
+        {
+            tracker.record_installation(&workspace.path().join("FOOBAR.md"), "sha".into(), 5, LANG_NONE.into(), "foobar".into(), "agent".into());
+        }
+        tracker.save()?;
 
-    // Place a cross-client skill
-    let skill_dir = workspace.path().join(".agents/skills/git-workflow");
-    fs::create_dir_all(&skill_dir)?;
-    let skill_file = skill_dir.join("SKILL.md");
-    fs::write(&skill_file, "# Git Workflow")?;
+        let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+        manager.remove(Some("fake"), None, true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+        Ok(skill_file.exists())
+    };
 
-    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("fake"), None, false, true, &mut crate::test_support::ScriptedPrompt::default());
-
-    assert!(result.is_ok() == true);
-    // The cross-client skill must be preserved because another agent still needs it.
-    assert!(skill_file.exists() == true);
+    assert!(run(true)? == true, "the cross-client skill stays while another installed agent reads it");
+    assert!(run(false)? == false, "a marker directory alone does not keep it (SPEC-19)");
     Ok(())
 }
 

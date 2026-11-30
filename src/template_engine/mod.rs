@@ -50,7 +50,9 @@ pub struct UpdateOptions<'a>
     /// When true, read only from the global template cache (no remote fetches)
     pub local_cache_only:    bool,
     /// Languages the workspace tracker records, for hydrating a native-only agent's skills
-    pub installed_languages: &'a [String]
+    pub installed_languages: &'a [String],
+    /// Agents the workspace tracker records; skill placement covers them besides `agent`
+    pub installed_agents:    &'a [String]
 }
 
 impl UpdateOptions<'_>

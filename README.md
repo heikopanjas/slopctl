@@ -716,10 +716,10 @@ To browse the available template catalog, use `slopctl templates --list`.
   - Available languages (from templates.yml)
 - **Project Status:**
   - AGENTS.md existence and customization status
-  - Which agents are currently installed (detected via workspace marker directories)
+  - Which agents are installed (agents that own a FileTracker entry), plus agents whose marker directory exists but that slopctl never installed ("Detected, not installed", with an `init --agent` hint)
   - Installed languages (from FileTracker metadata)
   - Installed skills (grouped by name from FileTracker metadata)
-- **Managed Files:** List of all slopctl managed files in current directory (with `--verbose`)
+- **Managed Files:** Every tracked file that exists in the current directory (with `--verbose`)
 
 **Example output:**
 
@@ -785,7 +785,7 @@ The provider is resolved from the `merge.provider` config key, or auto-detected 
 ```bash
 slopctl merge                                    # Merge using config/env provider
 slopctl merge --lang rust                        # Override detected language
-slopctl merge --agent cursor                     # Override detected agent
+slopctl merge --agent cursor                     # Limit to one installed agent
 slopctl merge --mission "My new mission"         # Use a custom mission for the fresh template
 slopctl merge --preview                          # Write .merged sidecars instead of replacing
 slopctl merge --dry-run                          # Show candidates without calling the LLM
@@ -796,7 +796,7 @@ slopctl merge --list-models                      # List available models from th
 **Options:**
 
 - `--lang` / `-l` - Programming language override. Falls back to installed language detected by the FileTracker.
-- `--agent` / `-a` - AI coding agent override. Falls back to agents detected in the workspace.
+- `--agent` / `-a` - AI coding agent override; must be installed. Falls back to every installed agent.
 - `--mission` / `-m` - Custom mission statement for the fresh template (use `@filename` to read from a file).
 - `--preview` - Write `.merged` sidecar files instead of replacing originals
 - `--dry-run` / `-n` - Show merge candidates without calling the LLM
@@ -813,13 +813,13 @@ slopctl merge --list-models                      # List available models from th
 
 ### `update` - Refresh Installed Templates
 
-Refresh installed templates from the **local global template cache**. Without selectors, `slopctl update` refreshes the whole workspace: every installed language and detected agent is resolved, missing or deleted tracked files are restored, unmodified files are brought up to the cached template state, and locally modified or untracked files are skipped with a report (use `--force` to overwrite them). With `--file`/`--skill` selectors it refreshes only the selected targets.
+Refresh installed templates from the **local global template cache**. Without selectors, `slopctl update` refreshes the whole workspace: every installed language and agent is resolved, missing or deleted tracked files are restored, unmodified files are brought up to the cached template state, and locally modified or untracked files are skipped with a report (use `--force` to overwrite them). With `--file`/`--skill` selectors it refreshes only the selected targets.
 
 Run `slopctl templates --update` first to refresh the global catalog (including URL-based skills cached under `skills/<name>/`). The `update` command never fetches from GitHub or other remote sources; it copies only the selected targets from that cache into the workspace.
 
-Files and skills are routed to the same workspace locations as `init`. The scope defaults to the installed languages (from the FileTracker) and the agents detected in the workspace; override with `--lang`/`--agent`. Explicitly selected targets are overwritten directly, but a customized or untracked selected target is an error unless `--force` is given; in full-workspace mode such files are skipped with a report instead.
+Files and skills are routed to the same workspace locations as `init`. The scope defaults to the installed languages and agents (from the FileTracker); `--lang`/`--agent` narrow it and must name an installed language or agent. Explicitly selected targets are overwritten directly, but a customized or untracked selected target is an error unless `--force` is given; in full-workspace mode such files are skipped with a report instead.
 
-In full-workspace mode, a missing agent instruction or prompt file is only recreated for an agent that owns at least one tracker entry — never for an agent known solely from its marker directory. Files it refuses to create for that reason are reported per agent with a `slopctl init --agent <name>` hint, and `--force` does not override this. An explicit `--agent <name>` that owns nothing in the tracker errors immediately with the same hint, rather than silently doing nothing.
+An agent is installed when it owns at least one tracker entry, and only `init` installs one. A marker directory (such as `.claude/`, created when you run the agent app) never counts: `update` and `merge` create no files and place no skills for such an agent, and `status` lists it as "Detected, not installed". Run `slopctl init --agent <name>` to install it. An explicit `--agent <name>` that is not installed errors with that hint, in bare and partial mode.
 
 When a skill is refreshed, slopctl-managed files that were removed upstream are also deleted from the workspace and pruned from the tracker. User-added files inside the skill directory that slopctl does not track are preserved. A file counts as removed upstream only when the whole workspace no longer needs it, so `--agent`/`--lang` never delete another agent's copy of a skill with the same name; a narrowed run also prunes only inside the skill directories it refreshes.
 
@@ -848,7 +848,7 @@ slopctl update --skill git-workflow --dry-run       # Preview without writing
 - `--file <path>` - Workspace file path to refresh (repeatable)
 - `--skill` / `-s <name>` - Skill name to refresh (repeatable)
 - `--lang` / `-l` - Language scope override (defaults to the installed languages); the language must already be installed, `slopctl init --lang <lang>` adds one
-- `--agent` / `-a` - AI coding agent scope override (defaults to detected agents)
+- `--agent` / `-a` - AI coding agent scope override (defaults to the installed agents); the agent must already be installed
 - `--force` / `-f` - Overwrite locally customized or untracked files
 - `--dry-run` / `-n` - Preview changes without applying them
 

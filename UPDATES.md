@@ -4,6 +4,35 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, installed means owning a tracker entry)
+
+- SPEC-19 resolved: a marker directory (e.g. `.claude/` created by the
+  agent app) no longer makes an agent installed anywhere; installed
+  means owning a tracker entry, and only `init` installs an agent
+- `update` and `merge` scope over the installed agents; skill placement
+  covers the installed agents plus `--agent`; `remove`'s last
+  cross-client reader check reads the tracker, and its skill-directory
+  search covers every catalog agent
+- `--agent` must be installed for bare and partial `update` and for
+  `merge`, with a `slopctl init --agent` hint; partial update no longer
+  installs an agent by refreshing one of its files
+- SPEC-46 resolved: `status` reads installed agents from the tracker and
+  lists marker-only agents as "Detected, not installed"; `status -v`
+  lists only tracked files; `templates --list` marks installed agents
+  from the tracker
+- removed `update`'s per-agent creation gate (`may_create_missing`,
+  `RefreshBucket::SkipAgent` and its skip report), which can no longer
+  trigger; `Owner::require_installed` replaces
+  `FileTracker::require_installed` so `merge` can check a list
+- breaking: a workspace that relied on a marker directory loses that
+  agent's skill placement and update scope until `slopctl init --agent`
+  installs it; stale-skill pruning in `update` then removes unedited
+  tracked copies in that agent's skill directory
+- rationale: track 2.1 of the roadmap, one definition of installed; it
+  is complete with this change
+- version bump: 24.0.2 to 25.0.0 (MAJOR - requires user action for
+  marker-only agents, partial update and merge reject uninstalled agents)
+
 ### 2026-11-30 (v24.0.2, remove releases owners in every mode)
 
 - SPEC-38 resolved: `remove --all` releases every installed agent, so

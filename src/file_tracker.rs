@@ -39,6 +39,29 @@ impl Owner
             | Self::Agent => AGENT_ALL
         }
     }
+
+    /// Fails unless `name` is among the `installed` owners of this kind
+    ///
+    /// Installed means owning at least one tracker entry (`FileTracker::installed_owners`).
+    /// `init` is the only command that installs a language or agent; commands that only
+    /// refresh or narrow scope call this so they never install one (`docs/SPEC.md`, 10.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the `slopctl init` call that installs it
+    pub fn require_installed(self, installed: &[String], name: &str) -> anyhow::Result<()>
+    {
+        let (noun, flag) = match self
+        {
+            | Self::Lang => ("Language", "--lang"),
+            | Self::Agent => ("Agent", "--agent")
+        };
+        require!(
+            installed.iter().any(|owner| owner == name) == true,
+            Err(anyhow::anyhow!("{} '{}' is not installed in this workspace.\nUse 'slopctl init {} {}' to install it.", noun, name, flag, name))
+        );
+        Ok(())
+    }
 }
 
 /// Where a template file comes from and who owns it, as the tracker records it
@@ -462,28 +485,6 @@ impl FileTracker
     {
         let owners: BTreeSet<&String> = self.metadata.values().flat_map(|meta| meta.owners(kind)).collect();
         owners.into_iter().cloned().collect()
-    }
-
-    /// Fails unless `name` is installed as `kind`, i.e. owns at least one tracker entry
-    ///
-    /// `init` is the only command that installs a language or agent; commands that only
-    /// refresh or narrow scope call this so they never install one (`docs/SPEC.md`, 10.1).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error naming the `slopctl init` call that installs it
-    pub fn require_installed(&self, kind: Owner, name: &str) -> anyhow::Result<()>
-    {
-        let (noun, flag) = match kind
-        {
-            | Owner::Lang => ("Language", "--lang"),
-            | Owner::Agent => ("Agent", "--agent")
-        };
-        require!(
-            self.metadata.values().any(|meta| meta.has_owner(kind, name)) == true,
-            Err(anyhow::anyhow!("{} '{}' is not installed in this workspace.\nUse 'slopctl init {} {}' to install it.", noun, name, flag, name))
-        );
-        Ok(())
     }
 
     /// Returns the installed languages for this workspace, sorted

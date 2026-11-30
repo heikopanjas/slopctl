@@ -1185,8 +1185,8 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
     // before every dry-run branch, and 'merge -n' always saved the tracker.
     manager.init(&dry_init)?;
     manager.update_full(None, None, false, true)?;
-    // Untracked targets block a partial refresh without --force; the failing run must not write either.
-    assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, true).is_err() == true);
+    // A partial refresh for an agent that is not installed fails; the failing run must not write either.
+    assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, Some("bogus"), false, true).is_err() == true);
     manager.merge(&MergeOptions { lang: Some("Rust++"), agent: None, mission: None }, true, false, false)?;
     manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.remove_purge(false, true, &mut crate::test_support::ScriptedPrompt::default())?;
@@ -1958,6 +1958,33 @@ fn test_remove_overlay_agent_deletes_files_and_markers() -> anyhow::Result<()>
 }
 
 #[test]
+fn test_a_marker_directory_never_installs_an_agent() -> anyhow::Result<()>
+{
+    // Regression (SPEC-19): the bogus app ran in this workspace, but nobody ran 'slopctl init --agent bogus'.
+    // Bare update used to place skills for it and record it as owner, and the next update created its files.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path();
+    fixture.init(None, Some("Rust++"))?;
+    fs::create_dir_all(workspace.join(".bogus"))?;
+    let manager = fixture.manager();
+
+    manager.update_full(None, None, false, false)?;
+    manager.update_full(None, None, false, false)?;
+    assert!(workspace.join(".bogus/instructions.md").exists() == false, "no agent files for a marker-only agent");
+    assert!(workspace.join(".bogus/skills").exists() == false, "no skill copies for a marker-only agent");
+    assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_installed_agents().is_empty() == true);
+
+    let not_installed = "Agent 'bogus' is not installed in this workspace.";
+    assert!(fixture.merge_dry_run(Some("bogus"), None).is_err_and(|e| e.to_string().starts_with(not_installed)) == true);
+    let partial = manager.update_partial(&[], &["git-workflow".to_string()], None, Some("bogus"), false, false);
+    assert!(partial.is_err_and(|e| e.to_string().starts_with(not_installed)) == true, "partial update cannot install it either");
+
+    fixture.init(Some("bogus"), None)?;
+    assert!(workspace.join(".bogus/instructions.md").exists() == true, "init is the one command that installs an agent");
+    Ok(())
+}
+
+#[test]
 fn test_status_detects_overlay_agent() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
@@ -1965,7 +1992,7 @@ fn test_status_detects_overlay_agent() -> anyhow::Result<()>
     write_overlay_agent(workspace.path(), "overlay v1\n")?;
     fixture.init(Some("overlayfake"), None)?;
 
-    let installed = fixture.manager().installed_agent_names(workspace.path())?;
+    let installed = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_agents();
     assert!(installed.contains(&"overlayfake".to_string()) == true, "{:?}", installed);
     fixture.status()?;
     Ok(())
@@ -2400,7 +2427,8 @@ fn test_merge_reports_unusable_catalogs_trackers_and_files() -> anyhow::Result<(
     let tracker = workspace.join(".slopctl/tracker.yml");
     fs::remove_file(&tracker)?;
     fs::create_dir_all(&tracker)?;
-    assert!(merge(&merge_options()).is_empty() == false, "an unreadable tracker");
+    // Without --agent: an unreadable tracker installs nothing, which would fail before the tracker error.
+    assert!(merge(&MergeOptions { agent: None, ..merge_options() }).is_empty() == false, "an unreadable tracker");
     fs::remove_dir(&tracker)?;
 
     fs::write(fixture.config_dir.path().join("templates.yml"), "version: [broken")?;
@@ -3053,7 +3081,8 @@ fn test_init_reports_missing_or_unusable_main_templates() -> anyhow::Result<()>
     let fixture = IntegrationFixture::new()?;
     fs::write(fixture.config_dir.path().join("AGENTS.md"), [0xff, 0xfe])?;
     assert!(fixture.init(Some("fake"), None).is_err() == true, "a main template that is not text");
-    assert!(fixture.merge_dry_run(Some("fake"), None).is_err() == true);
+    // Without --agent: fake was never installed, which would fail before the template is read.
+    assert!(fixture.merge_dry_run(None, None).is_err_and(|e| e.to_string().contains("not installed") == false) == true);
     Ok(())
 }
 

@@ -21,6 +21,8 @@ pub(super) struct Resolution<'a>
     pub(super) agent_catalog:    &'a agent_defaults::AgentCatalog,
     /// The run's `--agent`
     pub(super) agent:            Option<&'a str>,
+    /// Tracker-installed agents; placement covers them and `agent`, never marker-detected ones
+    pub(super) installed_agents: &'a [String],
     /// Skills a partial run refreshes; `None` places every skill
     pub(super) requested:        Option<&'a HashSet<String>>,
     /// Temporary directory for GitHub downloads
@@ -101,7 +103,8 @@ impl TemplateEngine
 
     /// Compute all workspace skill directories for non-agent-specific skills.
     ///
-    /// Distributes language and top-level skills based on installed agents:
+    /// Distributes language and top-level skills based on the installed agents (tracker owners plus
+    /// the run's `--agent`; SPEC-19):
     /// - no agents: `.agents/skills/` only
     /// - cross-client agents: one shared copy in `.agents/skills/`
     /// - native-only agents: one copy per native skill dir
@@ -110,9 +113,9 @@ impl TemplateEngine
     {
         let agent_catalog = run.agent_catalog;
         let cross_client_dir = self.resolve(agent_defaults::CROSS_CLIENT_SKILL_DIR);
-        let mut installed = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, &self.workspace);
-        installed.extend(run.agent.map(str::to_string));
-        let reads_cross_client = |agent_name: &String| agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true;
+        // An installed agent the catalog no longer knows counts as a cross-client reader.
+        let installed: Vec<&str> = run.installed_agents.iter().map(String::as_str).chain(run.agent).collect();
+        let reads_cross_client = |agent_name: &&str| agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true;
 
         let mut dirs: Vec<PathBuf> = Vec::new();
         if installed.is_empty() == true || installed.iter().any(reads_cross_client) == true
