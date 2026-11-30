@@ -140,6 +140,15 @@ pub struct ChatResponse
     pub stop_reason:   Option<String>
 }
 
+impl ChatResponse
+{
+    /// True when the reply was cut off at the token limit
+    pub fn is_truncated(&self) -> bool
+    {
+        self.stop_reason.as_deref().is_some_and(|reason| matches!(reason, "max_tokens" | "length"))
+    }
+}
+
 /// Client for making LLM API calls
 pub struct LlmClient
 {

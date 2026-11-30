@@ -817,7 +817,7 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 ### 8.5 `merge`
 
 ```text
-slopctl merge [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [--preview] [-n|--dry-run] [-v|--verbose]
+slopctl merge [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [--preview] [-n|--dry-run] [--resume|--discard-partial] [-v|--verbose]
 ```
 
 | Flag | Meaning |
@@ -826,7 +826,9 @@ slopctl merge [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [
 | `-a`, `--agent` | Limit to one installed agent. Without it, every installed agent; the first one wins on a shared target (installed rather than detected since v25.0.0, [SPEC-19](#spec-19)). |
 | `-m`, `--mission` | Mission text or `@file`; stored as the workspace `mission`. Without it, the stored mission. |
 | `--preview` | Write `<file>.merged` next to each original; skip files that already have one; do not update the tracker. |
-| `-n`, `--dry-run` | List new and diverged files without calling the LLM. |
+| `-n`, `--dry-run` | List new, refreshed and diverged files without calling the LLM. |
+| `--resume` | Take a leftover `<file>.partial` as the merge result. Conflicts with `--discard-partial` (since v25.0.0). |
+| `--discard-partial` | Delete a leftover `<file>.partial` and merge the file again (since v25.0.0). |
 | `-v`, `--verbose` | Token counts, unchanged files, and the chat in both directions. |
 
 Pipeline:
@@ -834,12 +836,13 @@ Pipeline:
 2. Build the expected content per target: AGENTS.md from `generate_fresh_main`, every other file from its source.
 3. Classify:
    - **New**: target missing.
-   - **Unchanged**: identical, or both changelog-protected and identical above the marker.
+   - **Identical**: the file equals its template.
+   - **Unchanged**: both changelog-protected and identical above the marker.
    - **Diverged**: everything else. For changelog-protected files only the part above the marker is sent.
-   - A diverged file that is an unedited merge (`Merged`) of the current template is moved back to **Unchanged** (`settle_current_merges`).
-4. If anything diverged, resolve the LLM provider (section 3.3).
-5. New files are written and recorded. Diverged files stream into `<file>.partial`; on success the result replaces the file (or goes to `.merged`), the partial is removed, and the merged SHA is recorded together with the template's SHA. A truncated response keeps the partial. A failure prints a warning. An existing `.partial` skips the file.
-6. Save the tracker, except in a dry run (since v23.3.9, [SPEC-48](#spec-48)).
+   - The tracker then settles each file (`settle_tracked`, since v25.0.0): a diverged unedited merge (`Merged`) of the current template is **Unchanged**; a diverged file unedited since slopctl wrote it (`Unmodified`) is **Refresh**, a plain copy that keeps its changelog tail; an identical file whose entry records another SHA is **Resync**, which records the SHA. Only diverged files the user changed go to the LLM.
+4. If a diverged file is to be merged, resolve the LLM provider (section 3.3). A run that only creates, refreshes or resyncs files needs no provider.
+5. New and refreshed files are written and recorded. Diverged files stream into `<file>.partial`; on success the result replaces the file (or goes to `.merged`), the partial is removed, and the merged SHA is recorded together with the template's SHA. A truncated response (`max_tokens` or `length`) keeps the partial. An existing `.partial` skips the file with a hint, unless `--resume` takes it as the result or `--discard-partial` deletes it.
+6. Save the tracker, except in a dry run (since v23.3.9, [SPEC-48](#spec-48)). When a merge failed or was truncated, exit non-zero after saving.
 
 For AGENTS.md the prompt includes an `<available_skills>` block so the model can drop prose that a skill already covers.
 
@@ -865,6 +868,8 @@ For AGENTS.md the prompt includes an `<available_skills>` block so the model can
 >
 >
 > **Proposal.** Merge only files that are modified ([SPEC-10](#spec-10)); refresh plain copies directly. Use the installed agent set. Record the SHA for `Unchanged`. Exit non-zero when any merge failed or was truncated. Offer `--resume` (use the partial) and `--discard-partial`.
+>
+> **Resolved in v25.0.0.** `settle_tracked` refreshes unedited copies without the LLM (`FileClass::Refresh`) and records the SHA of files that match their template again (`FileClass::Resync`). The agent set is the installed one ([SPEC-19](#spec-19)). Failed and truncated merges (`ChatResponse::is_truncated`) make `merge` exit non-zero after the tracker is saved. `--resume` and `--discard-partial` handle a leftover partial (`PartialHandling`). `test_merge_refreshes_unedited_files_without_an_llm`, `test_merge_records_the_sha_of_a_file_that_matches_its_template_again`, `test_merge_resumes_or_discards_a_leftover_partial`.
 
 ### 8.6 `remove`
 
@@ -956,19 +961,24 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
 
 | Flag | Meaning |
 |---|---|
-| `-f`, `--fix` | Prune `Missing` entries, strip the marker from `Unmerged` AGENTS.md. |
-| `-n`, `--dry-run` | Preview `--fix`. Ignored without `--fix`. |
+| `-f`, `--fix` | Restore `Missing` files from the template cache, strip the marker from `Unmerged` AGENTS.md. |
+| `-n`, `--dry-run` | Preview `--fix`. Requires `--fix` (since v25.0.0). |
 | `-v`, `--verbose` | Print every checked file. |
 | `--smart` | After the checks, lint AGENTS.md with the LLM. Runs regardless of `--fix` and `--dry-run`. Errors are warnings. |
 
 | Issue | Condition | `--fix` |
 |---|---|---|
-| Missing | tracked, not on disk | prune the entry |
-| Unmerged | `main` file, unmodified, still has the template marker | strip the marker |
-| Modified | not `main`, not changelog-protected, SHA differs | none |
+| Missing | tracked, not on disk | restore from the cache; prune the entry when the catalog no longer provides the file; AGENTS.md is left to `merge`; without a resolvable catalog the entry is kept |
+| Unmerged | `main` file, unmodified, still has the template marker | strip the marker, keep line endings, record the new SHA; `merge` then assembles the file |
+| Modified | not `main`, not changelog-protected, SHA differs | none (`update --force` overwrites) |
 | Orphaned | tracked, not `main`, not provided by the catalog for the installed set (needs the cache) | none |
+| Unowned | an orphan no language or agent owns, so no `remove` reaches it | none |
+| Outside | tracker key is an absolute path outside the workspace ([SPEC-25](#spec-25)) | none |
+| Untracked | a file slopctl did not install sits at a provided target | none (`update --force` replaces, `merge` combines) |
 
-`--smart` resolves the provider, picks the first `main` tracker entry (HashMap order) or `./AGENTS.md`, sends one request, and parses a JSON array sliced from the first `[` to the last `]`.
+Workspace-level findings (since v25.0.0, informational): a `tracker.yml.bak`; a configured layer that is not fetched or was fetched from another source; with the cache, an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed. The `--fix` hint is printed only when a fixable issue exists.
+
+`--smart` checks that AGENTS.md exists before it resolves the provider, lints the first `main` tracker entry in key order or `./AGENTS.md`, and sends one request. A truncated reply is an error. The issue array is a fenced `json` block, or else the first complete top-level array of objects in the reply.
 
 > <a id="spec-44"></a>**SPEC-44** · P2 · doctor
 >
@@ -981,12 +991,16 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
 >
 >
 > **Proposal.** Correct the hints. `--fix` on `Missing` offers to restore the file with `update` and prunes only when the catalog no longer provides it. Add `requires = "fix"` to `--dry-run`. Preserve line endings and record the SHA. Add the missing checks.
+>
+> **Resolved in v25.0.0.** The hints point to `update --force` and `merge`. `--fix` restores a missing file from the cache (`plan_missing`), prunes it only when the catalog no longer provides it, leaves AGENTS.md to `merge`, and keeps the entry when no catalog resolves. `--dry-run` requires `--fix`. `fix_unmerged_template` keeps line endings and its SHA is recorded (`FileTracker::set_installed_sha`). New checks: unowned orphans, keys outside the workspace, untracked files at provided targets, a backed-up tracker, unfetched or stale layers, installed languages and agents the catalog lost, and detected agents that are not installed (`collect_catalog_issues`, `collect_notices`). `test_doctor_reports_workspace_level_findings`, `test_doctor_fix_prunes_files_the_catalog_dropped_and_leaves_agents_md_to_merge`, `test_doctor_reports_unfetched_and_stale_layers`.
 
 > <a id="spec-45"></a>**SPEC-45** · P2 · doctor --smart
 >
 > **Problem.** The provider is resolved before checking that AGENTS.md exists. The response is not checked for truncation. A `[` in leading prose breaks the JSON slice. The `main` entry is picked in HashMap order. The module doc of `smart.rs` says it serves `init` too, which has no smart option.
 >
 > **Proposal.** Check the file first, request JSON with a schema or tool call, detect truncation, lint every `main` entry deterministically, fix the module doc.
+>
+> **Resolved in v25.0.0.** AGENTS.md is checked before the provider. A reply cut off at the token limit is an error. Instead of a schema or tool call, the parser is stricter: a fenced `json` block, or else the first complete top-level array of objects (`extract_issue_array`), so a `[1]` in leading prose no longer breaks it. The tracker is ordered since format 2 ([SPEC-13](#spec-13)), so the `main` entry is picked deterministically; `smart.rs` no longer exists and `doctor.rs`'s module doc names only `doctor`. `test_parse_smart_issues_finds_the_array_after_prose_and_in_fences`, `test_smart_doctor_lints_an_untracked_agents_md_and_reports_llm_errors`.
 
 ### 8.8 `status`
 
@@ -1117,7 +1131,7 @@ The issue boxes above converge on a small set of rules. They are listed here so 
 
 - A language or agent is **installed** if and only if it owns at least one tracker entry.
 - `init` is the only command that makes something installed. `remove` is the only command that makes something not installed.
-- Markers are hints. They appear in `status` as "detected, not installed" and nowhere else.
+- Markers are hints. They appear in `status` as "detected, not installed" and in `doctor` as an agent that is detected but not installed, and nowhere else.
 - Placement, `update` scope, `merge` scope, `remove` checks and `status` all use the installed set.
 
 Resolves: [SPEC-19](#spec-19), [SPEC-31](#spec-31), [SPEC-36](#spec-36), [SPEC-37](#spec-37), [SPEC-46](#spec-46).
@@ -1234,12 +1248,12 @@ All issues are open unless marked resolved.
 | [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | see box |
 | [SPEC-33](#spec-33) | P2 | update | `--file` misses section entries | **resolved** (test in v25.0.0) |
 | [SPEC-35](#spec-35) | P2 | update | untracked reported as modified | **resolved in v25.0.0** |
-| [SPEC-37](#spec-37) | P2 | merge | merges plain copies; exit 0 on failure; stuck partials | see box |
+| [SPEC-37](#spec-37) | P2 | merge | merges plain copies; exit 0 on failure; stuck partials | **resolved in v25.0.0** |
 | [SPEC-41](#spec-41) | P2 | flags | `--force` overloaded | `--yes` and `--force` |
 | [SPEC-42](#spec-42) | P2 | remove | missing entries kept; removed files can return | **resolved in v25.0.0** |
 | [SPEC-43](#spec-43) | P2 | remove | mixed canonicalization | **resolved in v25.0.0** |
-| [SPEC-44](#spec-44) | P2 | doctor | wrong hints; missing checks | see box |
-| [SPEC-45](#spec-45) | P2 | doctor --smart | fragile parsing | see box |
+| [SPEC-44](#spec-44) | P2 | doctor | wrong hints; missing checks | **resolved in v25.0.0** |
+| [SPEC-45](#spec-45) | P2 | doctor --smart | fragile parsing | **resolved in v25.0.0** |
 | [SPEC-47](#spec-47) | P2 | models | `--list` fails without file; wrong hints | **resolved in v25.0.0** |
 | [SPEC-49](#spec-49) | P2 | paths | symlinks canonicalized | lexical normalization |
 | [SPEC-50](#spec-50) | P2 | workspace | no root discovery | search upward |

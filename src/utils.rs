@@ -140,9 +140,12 @@ pub fn normalize_path(path: &Path) -> PathBuf
 }
 
 /// Renders `target` relative to `workspace` for display; paths outside it stay absolute
+///
+/// A canonicalized target (see [`normalize_path`]) is shown relative too, e.g. under macOS's
+/// `/private/var` for a workspace in `/var`.
 pub(crate) fn display_path(target: &Path, workspace: &Path) -> String
 {
-    target.strip_prefix(workspace).unwrap_or(target).display().to_string()
+    target.strip_prefix(workspace).or_else(|_| target.strip_prefix(normalize_path(workspace))).unwrap_or(target).display().to_string()
 }
 
 /// Wording of a defaults catalog's validation errors

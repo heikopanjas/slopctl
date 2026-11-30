@@ -26,3 +26,14 @@ fn test_config_modes_are_mutually_exclusive()
     assert!(parse(&["config", "--set", "a", "b", "--delete", "x"]).is_err() == true);
     assert!(parse(&["config", "--set", "a", "b", "--global"]).is_ok() == true);
 }
+
+#[test]
+fn test_doctor_dry_run_requires_fix_and_merge_partial_flags_conflict()
+{
+    let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("slopctl").chain(args.iter().copied()));
+    // Regression (SPEC-44): 'doctor --dry-run' without '--fix' was silently ignored.
+    assert!(parse(&["doctor", "--dry-run"]).is_err() == true);
+    assert!(parse(&["doctor", "--fix", "--dry-run"]).is_ok() == true);
+    assert!(parse(&["merge", "--resume", "--discard-partial"]).is_err() == true);
+    assert!(parse(&["merge", "--resume"]).is_ok() == true);
+}

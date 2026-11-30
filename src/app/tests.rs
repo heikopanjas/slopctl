@@ -425,6 +425,8 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     assert_eq!(captured.out.take(), "✓ Workspace is up to date (0 files checked)\n→ AGENTS.md is not refreshed by update; use 'slopctl merge' to update it\n");
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
     run_args(&manager, &["merge", "--dry-run"])?;
+    run_args(&manager, &["merge", "--dry-run", "--resume"])?;
+    run_args(&manager, &["merge", "--dry-run", "--discard-partial"])?;
     assert!(captured.out.take().contains("→ Dry run: previewing merge candidates\n") == true);
     run_args(&manager, &["merge", "--agent", "bogus"])?;
     assert!(run_args(&manager, &["merge", "--mission", "@/nonexistent/mission.md"]).is_err() == true);
