@@ -25,8 +25,7 @@ fn test_collect_managed_files_lists_only_tracked_files_that_exist() -> anyhow::R
 
     let collected = TemplateManager::collect_managed_files(workspace.path(), &tracker);
 
-    let canonical_dir = std::fs::canonicalize(workspace.path())?;
-    let relative: Vec<PathBuf> = collected.iter().map(|p| p.strip_prefix(&canonical_dir).unwrap_or(p).to_path_buf()).collect();
+    let relative: Vec<PathBuf> = collected.iter().map(|p| p.strip_prefix(workspace.path()).unwrap_or(p).to_path_buf()).collect();
     assert_eq!(relative, vec![PathBuf::from(".bogus/commands/init.md"), PathBuf::from("AGENTS.md")], "only tracked files that exist are managed (SPEC-46)");
     Ok(())
 }

@@ -612,7 +612,7 @@ Owners are informational: they record who needs the copy and are replaced on eve
 
 ## 8. Commands
 
-All commands work on the current directory. Exit code 0 means success; any error exits 1.
+Commands work on the workspace: the nearest directory at or above the current one that holds `.slopctl/`, searching no higher than the git root or the home directory, else the current directory (since v25.0.0, [SPEC-50](#spec-50)). `update`, `merge`, `remove` and `doctor` refuse to run outside a workspace; `init` creates one in the current directory; `status` reports that none was found. Exit code 0 means success; any error exits 1.
 
 ### 8.1 `templates`
 
@@ -689,7 +689,7 @@ slopctl init [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [-
 | `-l`, `--lang` | One language to install. |
 | `-a`, `--agent` | One agent to install. At least one of `--lang` and `--agent` is required. |
 | `-m`, `--mission` | Mission text, or `@file` read relative to the current directory. Affects AGENTS.md only. Stored as the workspace `mission` (not in a dry run) and used by later runs without `--mission`. |
-| `-f`, `--force` | Skip the no-op guard, overwrite a customized AGENTS.md, turn `SkipModified` into `Copy`. Does not override untracked files, owner-expanding conflicts, or changelog protection. |
+| `-f`, `--force` | Skip the no-op guard, overwrite a customized AGENTS.md, turn `SkipModified` into `Copy`, and replace untracked files at template targets (since v25.0.0, [SPEC-41](#spec-41)). Does not override owner-expanding conflicts, changelog protection or symbolic links. |
 | `-n`, `--dry-run` | Show the plan, write nothing (see [SPEC-48](#spec-48)). |
 
 Pipeline:
@@ -704,6 +704,7 @@ Pipeline:
 | Situation | Plan |
 |---|---|
 | Same target from two sources | error |
+| Target is a symbolic link | `SkipSymlink`, under any flag (since v25.0.0, [SPEC-49](#spec-49)) |
 | Target is a directory | error |
 | Target missing | `Copy` |
 | Target changelog-protected | `SkipChangelog` |
@@ -712,7 +713,8 @@ Pipeline:
 | Unmodified, SHA differs, no new owners | `Copy` |
 | Deleted (tracked, missing) | `Copy` |
 | Not tracked, identical to the source | `RefreshTracker` (records the file as installed) |
-| Not tracked, differs | error, even with `--force` |
+| Not tracked, differs, `--force` | `Copy` (since v25.0.0) |
+| Not tracked, differs | error |
 | Modified or merged with changed template, adds owners | error |
 | Merged, template unchanged | `RefreshTracker` (owners only, merged content and hashes kept) |
 | Modified or merged with changed template, `--force` | `Copy` |
@@ -727,7 +729,7 @@ Pipeline:
 >
 > **Proposal.** Help text: "--lang: language to install (repeat init to add another)", "--force: overwrite modified files and a customized AGENTS.md". Unify `--force` semantics ([SPEC-41](#spec-41)).
 >
-> **Partly resolved in v25.0.0.** The help reads "Programming language or framework to install (repeat init to add another)" and "Reinstall what is already installed, and overwrite files you modified and a customized AGENTS.md". Unifying `--force` stays with [SPEC-41](#spec-41).
+> **Resolved in v25.0.0.** The help reads "Programming language or framework to install (repeat init to add another)" and "Reinstall what is already installed, and replace files you modified, files slopctl did not install, and a customized AGENTS.md". `--force` was unified with [SPEC-41](#spec-41).
 
 > <a id="spec-29"></a>**SPEC-29** · P2 · init
 >
@@ -874,7 +876,7 @@ For AGENTS.md the prompt includes an `<available_skills>` block so the model can
 ### 8.6 `remove`
 
 ```text
-slopctl remove [-a|--agent <AGENT>] [-l|--lang <LANG>] [-s|--source <SOURCE>] [--all] [--purge] [-f|--force] [-n|--dry-run]
+slopctl remove [-a|--agent <AGENT>] [-l|--lang <LANG>] [-s|--source <SOURCE>] [--all] [--purge] [-f|--force] [-y|--yes] [-n|--dry-run]
 ```
 
 | Flag | Meaning |
@@ -884,7 +886,8 @@ slopctl remove [-a|--agent <AGENT>] [-l|--lang <LANG>] [-s|--source <SOURCE>] [-
 | `-s`, `--source` | Remove every tracked file whose origin is this template system id. Conflicts with everything else. |
 | `--all` | Remove every agent's files and every skill. Keeps AGENTS.md. |
 | `--purge` | Remove everything slopctl installed, AGENTS.md included. Keeps a customized AGENTS.md and changelog-protected files. |
-| `-f`, `--force` | Skip the confirmation prompt and also delete modified tracked files. With `--purge`, also delete a customized AGENTS.md and changelog-protected files. Never deletes untracked files. |
+| `-f`, `--force` | Also delete modified tracked files. With `--purge`, also delete a customized AGENTS.md and changelog-protected files. Never deletes untracked files. Still asks for confirmation (since v25.0.0, [SPEC-41](#spec-41)). |
+| `-y`, `--yes` | Answer the confirmation prompt with yes (since v25.0.0). |
 | `-n`, `--dry-run` | Show what would be removed. |
 
 Precedence: `--purge`, `--source`, `--all` (error with `--agent` or `--lang`), then `--agent`/`--lang` (at least one required).
@@ -1052,12 +1055,14 @@ Writes a clap_complete script to stdout.
 
 ### 9.2 `--force`
 
-| Command | `--force` effect today |
+| Command | `--force` effect |
 |---|---|
-| `init` | skip no-op guard, overwrite modified files and customized AGENTS.md; untracked still an error |
+| `init` | skip no-op guard, overwrite modified and untracked files and a customized AGENTS.md |
 | `update` (bare) | overwrite modified and untracked; delete modified stale skills |
 | `update` (partial) | allow modified and untracked targets |
-| `remove` | skip prompt and delete modified tracked files; with `--purge` also delete customized AGENTS.md and changelog files; never untracked files |
+| `remove` | delete modified tracked files; with `--purge` also delete customized AGENTS.md and changelog files; never untracked files |
+
+`remove` is the only command that asks for confirmation; `--yes` answers it. No flag writes through a symbolic link at a target.
 
 > <a id="spec-41"></a>**SPEC-41** · P2 · flags
 >
@@ -1068,6 +1073,8 @@ Writes a clap_complete script to stdout.
 > - `--force` / `-f`: replace modified and untracked files.
 >
 > Changelog protection is never overridden by either flag; deleting a protected file needs `remove --purge --force`.
+>
+> **Resolved in v25.0.0.** `remove` always asks through its `Prompt`; `-y`/`--yes` passes `AssumeYes`, which agrees without asking, and `--force` only widens what is deleted (decision with user: a strict split, so scripts pass `-y -f`). `init --force` replaces untracked files like `update --force` (`plan_install`; decision with user). `test_remove_force_still_asks_and_init_force_replaces_untracked_files`, `test_run_with_manager_runs_command`.
 
 ### 9.3 Network
 
@@ -1088,12 +1095,16 @@ The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:23
 > **Problem.** `normalize_path` calls `canonicalize` (`utils.rs`; `template_engine.rs:1929` until v23.4.12), and `update` and `merge` key candidates with it. When `CLAUDE.md` is a symlink to `AGENTS.md` (a common setup), CLAUDE.md's template is keyed as AGENTS.md. Bare `update` can then write CLAUDE.md's template over AGENTS.md, `merge` replaces AGENTS.md's expected content with CLAUDE.md's, and `update --file CLAUDE.md` errors with "is the merged AGENTS.md".
 >
 > **Proposal.** Normalize lexically (`std::path::absolute` plus component cleanup). Detect symlinks at a target and skip them with a message, since the user chose to link the file.
+>
+> **Resolved in v25.0.0.** `normalize_path` is lexical; `canonical_path` keeps resolving only the identity of the workspace (tracker keys, legacy migration). A symbolic link at a target is never written: `TargetState::Symlink` (`SkipSymlink` in `init` and bare `update`), partial `update`, `merge` and a symlinked AGENTS.md in `init` skip it with "a symbolic link; slopctl never writes through it", and `doctor --fix` leaves a dangling link alone. `test_no_command_writes_through_a_symlinked_target`, `test_normalize_path_keeps_a_symlink_its_own_target`.
 
 > <a id="spec-50"></a>**SPEC-50** · P2 · workspace root
 >
 > **Problem.** slopctl uses the current directory as the workspace. Running it from a subdirectory creates a second `.slopctl/` there, and until v23.3.6 `status` wrote one through registration.
 >
 > **Proposal.** Search upward for `.slopctl/` (stop at the git root or `$HOME`) and use that directory. Without one, `init` uses the current directory and every other command errors with "not a slopctl workspace".
+>
+> **Resolved in v25.0.0.** `find_workspace_root` searches from the current directory up to and including the git root or home. `init` in a subdirectory works on the workspace found above (decision with user). `update`, `merge`, `remove` and `doctor` fail outside a workspace (`require_workspace`; a pending legacy global tracker still counts, so it can be migrated); `status` runs and says no workspace was found (decision with user); `config` and the catalog commands do not need one. `test_find_workspace_root_searches_upward_to_the_git_root_or_home`, `test_workspace_commands_refuse_a_directory_that_is_no_workspace`.
 
 ### 9.6 Documentation drift
 
@@ -1244,19 +1255,19 @@ All issues are open unless marked resolved.
 | [SPEC-09](#spec-09) | P2 | list | language and agent skills listed twice | **resolved in v25.0.0** |
 | [SPEC-13](#spec-13) | P2 | tracker | unordered, unversioned, all-or-nothing load | **resolved in v25.0.0** |
 | [SPEC-27](#spec-27) | P2 | skills | same-name agent variants duplicate | **resolved in v25.0.0** |
-| [SPEC-28](#spec-28) | P2 | init | wrong help text; `--force` scope | help text fixed in v25.0.0; `--force` with SPEC-41 |
+| [SPEC-28](#spec-28) | P2 | init | wrong help text; `--force` scope | **resolved in v25.0.0** |
 | [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | see box |
 | [SPEC-33](#spec-33) | P2 | update | `--file` misses section entries | **resolved** (test in v25.0.0) |
 | [SPEC-35](#spec-35) | P2 | update | untracked reported as modified | **resolved in v25.0.0** |
 | [SPEC-37](#spec-37) | P2 | merge | merges plain copies; exit 0 on failure; stuck partials | **resolved in v25.0.0** |
-| [SPEC-41](#spec-41) | P2 | flags | `--force` overloaded | `--yes` and `--force` |
+| [SPEC-41](#spec-41) | P2 | flags | `--force` overloaded | **resolved in v25.0.0** |
 | [SPEC-42](#spec-42) | P2 | remove | missing entries kept; removed files can return | **resolved in v25.0.0** |
 | [SPEC-43](#spec-43) | P2 | remove | mixed canonicalization | **resolved in v25.0.0** |
 | [SPEC-44](#spec-44) | P2 | doctor | wrong hints; missing checks | **resolved in v25.0.0** |
 | [SPEC-45](#spec-45) | P2 | doctor --smart | fragile parsing | **resolved in v25.0.0** |
 | [SPEC-47](#spec-47) | P2 | models | `--list` fails without file; wrong hints | **resolved in v25.0.0** |
-| [SPEC-49](#spec-49) | P2 | paths | symlinks canonicalized | lexical normalization |
-| [SPEC-50](#spec-50) | P2 | workspace | no root discovery | search upward |
+| [SPEC-49](#spec-49) | P2 | paths | symlinks canonicalized | **resolved in v25.0.0** |
+| [SPEC-50](#spec-50) | P2 | workspace | no root discovery | **resolved in v25.0.0** |
 | [SPEC-51](#spec-51) | P2 | docs | stale comments and README | **resolved in v25.0.0** |
 
 ### Suggested order

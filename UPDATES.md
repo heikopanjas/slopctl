@@ -4,6 +4,25 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, flags, paths and workspace root)
+
+- fourth batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-49: paths are normalized lexically, so a target linked to
+  AGENTS.md (e.g. CLAUDE.md) is no longer keyed as AGENTS.md, which let
+  update and merge write over it; no command writes through a symbolic
+  link at a target, under any flag
+- SPEC-41: `remove --yes` answers the confirmation, `--force` only widens
+  what is deleted and still asks (decision with user: a strict split);
+  `init --force` replaces untracked files like `update --force` (decision
+  with user); SPEC-28 is resolved with it
+- SPEC-50: the workspace is the nearest directory with `.slopctl/`, up to
+  the git root or home; `init` in a subdirectory uses it (decision with
+  user); `update`, `merge`, `remove` and `doctor` refuse to run outside a
+  workspace; `status` runs and says none was found (decision with user)
+- breaking: `remove --force` asks unless `--yes` is given; workspace
+  commands fail outside a workspace
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, merge and doctor fixes)
 
 - third batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0

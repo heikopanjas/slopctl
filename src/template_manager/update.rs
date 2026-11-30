@@ -85,9 +85,7 @@ impl TemplateManager
 
             if main_target.as_ref() == Some(&resolved)
             {
-                return Err(anyhow::anyhow!(
-                    "'{}' is the merged AGENTS.md and cannot be refreshed as a single file. Use 'slopctl merge' or 'slopctl init' instead.", requested
-                ));
+                return Err(anyhow::anyhow!("'{}' is the merged AGENTS.md and cannot be refreshed as a single file. Use 'slopctl merge' instead.", requested));
             }
 
             if let Some(entry) = candidates.get(&resolved)
@@ -142,6 +140,14 @@ impl TemplateManager
                 "'{}' holds a user-owned changelog log and cannot be refreshed as a single file. Use 'slopctl merge' instead.",
                 display_path(target, workspace)
             ));
+        }
+
+        // A selected target that is a symbolic link is never written through (SPEC-49).
+        let linked: Vec<PathBuf> = selected.keys().filter(|target| crate::utils::is_symlink(target) == true).cloned().collect();
+        for target in &linked
+        {
+            selected.remove(target);
+            self.ui.item(Mark::Skip, &format!("{} (skipped - a symbolic link; slopctl never writes through it)", display_path(target, workspace).yellow()));
         }
 
         // Copies of the selected skills that the full placement no longer contains are stale (SPEC 10.2).
@@ -285,7 +291,9 @@ pub(super) struct SkipReport
     /// Changelog-marker files (`merge` only; `--force` does not override)
     changelog: Vec<String>,
     /// Files slopctl did not install at catalog targets (`--force` replaces, `merge` combines)
-    untracked: Vec<String>
+    untracked: Vec<String>,
+    /// Symbolic links at catalog targets (never written, SPEC-49)
+    linked:    Vec<String>
 }
 
 impl SkipReport
@@ -293,7 +301,7 @@ impl SkipReport
     /// Number of skipped files
     pub(super) fn total(&self) -> usize
     {
-        self.modified.len() + self.merged.len() + self.changelog.len() + self.untracked.len()
+        self.modified.len() + self.merged.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
     }
 
     /// Prints one line per skipped file
@@ -318,6 +326,10 @@ impl SkipReport
                 Mark::Skip,
                 &format!("{} (skipped - exists but not installed by slopctl; use --force to replace it or 'slopctl merge' to combine it)", path.yellow())
             );
+        }
+        for path in &self.linked
+        {
+            ui.item(Mark::Skip, &format!("{} (skipped - a symbolic link; slopctl never writes through it)", path.yellow()));
         }
     }
 }
@@ -372,7 +384,8 @@ pub(super) fn plan_refresh<'a>(
             | RefreshBucket::SkipModified => plan.skips.modified.push(display_path(target, workspace)),
             | RefreshBucket::SkipMerged => plan.skips.merged.push(display_path(target, workspace)),
             | RefreshBucket::SkipChangelog => plan.skips.changelog.push(display_path(target, workspace)),
-            | RefreshBucket::SkipUntracked => plan.skips.untracked.push(display_path(target, workspace))
+            | RefreshBucket::SkipUntracked => plan.skips.untracked.push(display_path(target, workspace)),
+            | RefreshBucket::SkipSymlink => plan.skips.linked.push(display_path(target, workspace))
         }
     }
     for target in stale

@@ -364,8 +364,8 @@ impl FileTracker
         }
 
         // Slow path: canonicalize both sides to resolve symlinks, short names, etc.
-        let absolute = crate::utils::normalize_path(file_path);
-        let workspace_canon = crate::utils::normalize_path(&self.workspace);
+        let absolute = crate::utils::canonical_path(file_path);
+        let workspace_canon = crate::utils::canonical_path(&self.workspace);
 
         if let Ok(relative) = absolute.strip_prefix(&workspace_canon)
         {
@@ -744,7 +744,7 @@ impl FileTracker
 
         let contents = fs::read_to_string(global_tracker_path)?;
         let global_entries: HashMap<String, LegacyMetadata> = serde_json::from_str(&contents).unwrap_or_else(|_| HashMap::new());
-        let (migrated, remaining) = partition_legacy(global_entries, &crate::utils::normalize_path(&self.workspace));
+        let (migrated, remaining) = partition_legacy(global_entries, &crate::utils::canonical_path(&self.workspace));
         let count = migrated.len();
         self.metadata.extend(migrated);
 

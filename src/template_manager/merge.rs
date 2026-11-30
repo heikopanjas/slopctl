@@ -186,6 +186,14 @@ impl TemplateManager
             }
         }
         let mut file_tracker = tracker?;
+        // A target that is a symbolic link is the user's choice; merge never writes through it (SPEC-49).
+        let mut linked: Vec<PathBuf> = content_map.keys().filter(|target| crate::utils::is_symlink(target) == true).cloned().collect();
+        linked.sort();
+        for target in &linked
+        {
+            content_map.remove(target);
+            self.ui.item(Mark::Skip, &format!("{} (skipped - a symbolic link; slopctl never writes through it)", display_path(target, workspace).yellow()));
+        }
         let classified = settle_tracked(classify_files(&content_map, workspace)?, &file_tracker);
         let skills = collect_skills(&content_map);
 

@@ -317,6 +317,7 @@ impl TemplateManager
                 | PlannedFileActionKind::SkipModified => ("○".yellow().to_string(), "skipped - local modifications preserved"),
                 | PlannedFileActionKind::SkipChangelog => ("○".yellow().to_string(), "skipped - changelog log preserved"),
                 | PlannedFileActionKind::SkipUntracked => ("○".yellow().to_string(), "skipped - not installed by slopctl; use --force to replace it"),
+                | PlannedFileActionKind::SkipSymlink => ("○".yellow().to_string(), "skipped - a symbolic link; slopctl never writes through it"),
                 | PlannedFileActionKind::RefreshTracker => ("○".yellow().to_string(), "already installed, tracker would be refreshed"),
                 | PlannedFileActionKind::Copy if entry.target.exists() == true => ("●".yellow().to_string(), "would be overwritten"),
                 | PlannedFileActionKind::Copy => ("●".green().to_string(), "would be created")
@@ -366,6 +367,13 @@ impl TemplateManager
     /// Returns an error if file operations fail
     fn handle_main_template(&self, ctx: &TemplateContext, options: &UpdateOptions, skip_agents_md: bool, file_tracker: &mut FileTracker) -> Result<()>
     {
+        if crate::utils::is_symlink(&ctx.target) == true
+        {
+            // The user linked AGENTS.md to another file; writing would change that file (SPEC-49).
+            file_tracker.add_owners(&ctx.target, &options.main_provenance());
+            self.ui.item(Mark::Skip, &format!("{} (skipped - a symbolic link; slopctl never writes through it)", ctx.target.display().to_string().yellow()));
+            return Ok(());
+        }
         if skip_agents_md && options.force == false
         {
             // The kept file still records what this run installs, so a language or agent without
@@ -435,6 +443,11 @@ impl TemplateManager
             {
                 // A skill file the user put where the placement wants a copy stays theirs (SPEC 10.2).
                 self.ui.item(Mark::Skip, &format!("{} (skipped - not installed by slopctl; use --force to replace it)", target.display().to_string().yellow()));
+            }
+            else if planned.kind == PlannedFileActionKind::SkipSymlink
+            {
+                // The user linked this file, e.g. CLAUDE.md to AGENTS.md; writing would change the link's target (SPEC-49).
+                self.ui.item(Mark::Skip, &format!("{} (skipped - a symbolic link; slopctl never writes through it)", target.display().to_string().yellow()));
             }
             else if planned.kind == PlannedFileActionKind::SkipChangelog
             {

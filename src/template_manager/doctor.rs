@@ -107,6 +107,8 @@ enum MissingFix<'a>
     Prune,
     /// AGENTS.md: `merge` recreates it
     Merge,
+    /// A dangling symbolic link: never written through (SPEC-49)
+    Linked,
     /// The catalog could not be resolved: keep the entry
     Keep
 }
@@ -248,6 +250,7 @@ impl TemplateManager
                     | MissingFix::Restore(_) => "Would restore from the template cache",
                     | MissingFix::Prune => "Would prune tracker entry (no longer provided)",
                     | MissingFix::Merge => "Would leave for 'slopctl merge'",
+                    | MissingFix::Linked => "Would leave the symbolic link alone",
                     | MissingFix::Keep => "Would keep tracker entry (catalog unavailable)"
                 };
                 self.ui.item(Mark::Info, &format!("{}: {}", action, rel(path)));
@@ -298,7 +301,7 @@ impl TemplateManager
                     tracker.remove_entry(path);
                     self.ui.item(Mark::Ok, &format!("Pruned tracker entry (no longer provided): {}", rel(path)));
                 }
-                | MissingFix::Merge | MissingFix::Keep => self.ui.item(Mark::Warn, &format!("Kept tracker entry: {}", rel(path)))
+                | MissingFix::Merge | MissingFix::Linked | MissingFix::Keep => self.ui.item(Mark::Warn, &format!("Kept tracker entry: {}", rel(path)))
             }
         }
         for path in unmerged
@@ -505,6 +508,7 @@ fn plan_missing<'a>(tracker: &FileTracker, path: &Path, view: Option<&'a Catalog
     match view
     {
         | _ if main == true => MissingFix::Merge,
+        | _ if crate::utils::is_symlink(path) == true => MissingFix::Linked,
         | None => MissingFix::Keep,
         | Some(view) => view.provided.get(&normalize_path(path)).map_or(MissingFix::Prune, MissingFix::Restore)
     }

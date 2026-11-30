@@ -15,7 +15,7 @@ use crate::{
     file_tracker::{FileStatus, FileTracker},
     template_engine::AGENTS_MD,
     ui::{Mark, Ui},
-    utils::{normalize_path, plural, sorted_keys}
+    utils::{plural, sorted_keys}
 };
 
 impl TemplateManager
@@ -45,17 +45,12 @@ impl TemplateManager
     /// Collects the slopctl-managed workspace files: every tracked file that exists, sorted
     ///
     /// Only the tracker counts; a catalog file the user or an agent app wrote is not managed
-    /// (SPEC-46). Paths are canonicalized so the list matches the canonical workspace prefix.
+    /// (SPEC-46).
     fn collect_managed_files(current_dir: &Path, file_tracker: &FileTracker) -> Vec<PathBuf>
     {
         // Relative tracker keys resolve against the workspace; only files that exist are managed.
-        let mut normalized: Vec<PathBuf> = file_tracker
-            .get_entries()
-            .into_iter()
-            .map(|(file, _)| current_dir.join(file))
-            .filter(|file| file.exists() == true)
-            .map(|file| normalize_path(&file))
-            .collect();
+        let mut normalized: Vec<PathBuf> =
+            file_tracker.get_entries().into_iter().map(|(file, _)| current_dir.join(file)).filter(|file| file.exists() == true).collect();
         normalized.sort();
         normalized.dedup();
         normalized
@@ -119,6 +114,15 @@ impl TemplateManager
 
         // AGENTS.md status
         self.ui.heading("Project Status:");
+        // The workspace was searched upward from the current directory (SPEC-50).
+        if self.require_workspace().is_ok() == true
+        {
+            self.ui.item(Mark::Ok, &format!("Workspace: {}", current_dir.display().to_string().yellow()));
+        }
+        else
+        {
+            self.ui.item(Mark::Skip, &format!("No slopctl workspace here or above; 'slopctl init' creates one in {}", current_dir.display().to_string().yellow()));
+        }
         let agents_md_path = current_dir.join(AGENTS_MD);
         let file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         if agents_md_path.exists() == true
@@ -186,14 +190,12 @@ impl TemplateManager
 
             self.ui.blank();
 
-            let canonical_dir = normalize_path(current_dir);
-
             if managed_files.is_empty() == false
             {
                 self.ui.heading("Managed Files:");
                 for file in &managed_files
                 {
-                    let display_path = file.strip_prefix(&canonical_dir).unwrap_or(file);
+                    let display_path = file.strip_prefix(current_dir).unwrap_or(file);
                     self.ui.line(&format!("  • {}", display_path.display().to_string().yellow()));
                 }
             }

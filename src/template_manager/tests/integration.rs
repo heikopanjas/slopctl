@@ -224,17 +224,17 @@ providers:
 
     fn remove_all(&self) -> anyhow::Result<()>
     {
-        self.manager().remove(None, None, true, false, &mut crate::test_support::ScriptedPrompt::default())
+        self.manager().remove(None, None, true, false, &mut crate::utils::AssumeYes)
     }
 
     fn remove_agent(&self, agent: &str) -> anyhow::Result<()>
     {
-        self.manager().remove(Some(agent), None, true, false, &mut crate::test_support::ScriptedPrompt::default())
+        self.manager().remove(Some(agent), None, true, false, &mut crate::utils::AssumeYes)
     }
 
     fn remove_lang(&self, lang: &str) -> anyhow::Result<()>
     {
-        self.manager().remove(None, Some(lang), true, false, &mut crate::test_support::ScriptedPrompt::default())
+        self.manager().remove(None, Some(lang), true, false, &mut crate::utils::AssumeYes)
     }
 
     fn doctor(&self, fix: bool, dry_run: bool) -> anyhow::Result<()>
@@ -824,6 +824,51 @@ fn test_doctor_reports_unfetched_and_stale_layers() -> anyhow::Result<()>
     let out = captured.out.text();
     assert!(out.contains("Template layer 'fake-layer' was fetched from another source; run 'slopctl templates --update'") == true, "got: {}", out);
     assert!(out.contains("Template layer 'unfetched' is not fetched") == true, "got: {}", out);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_no_command_writes_through_a_symlinked_target() -> anyhow::Result<()>
+{
+    // Regression (SPEC-49): a target linked to AGENTS.md was keyed as AGENTS.md, so update and
+    // merge wrote its template over AGENTS.md.
+    let fixture = IntegrationFixture::new()?;
+    let cwd = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let agents_md = fs::read_to_string(cwd.join("AGENTS.md"))?;
+    let linked = cwd.join(".rpp.toml");
+    fs::remove_file(&linked)?;
+    std::os::unix::fs::symlink("AGENTS.md", &linked)?;
+    let unchanged = || -> anyhow::Result<bool> { Ok(fs::read_to_string(cwd.join("AGENTS.md"))? == agents_md && crate::utils::is_symlink(&linked) == true) };
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.update_full(None, None, true, false)?;
+    assert!(unchanged()? == true, "update --force");
+    manager.update_partial(&[".rpp.toml".to_string()], &[], None, None, true, false)?;
+    assert!(unchanged()? == true, "update --file --force");
+    manager.merge(&MergeOptions::default(), false, false, false)?;
+    assert!(unchanged()? == true, "merge");
+    manager.init(&UpdateOptions { lang: Some("Rust++"), agent: Some("fake"), force: true, dry_run: true, ..Default::default() })?;
+    manager.init(&UpdateOptions { lang: Some("Rust++"), agent: Some("fake"), force: true, ..Default::default() })?;
+    assert!(crate::utils::is_symlink(&linked) == true, "init --force");
+    let out = captured.out.text();
+    assert!(out.matches("a symbolic link; slopctl never writes through it").count() >= 5, "every command reports the link: {}", out);
+
+    // A dangling link is missing, but doctor --fix does not create its target.
+    fs::remove_file(&linked)?;
+    std::os::unix::fs::symlink("nowhere.toml", &linked)?;
+    manager.doctor(true, true, false, false)?;
+    manager.doctor(true, false, false, false)?;
+    assert!(cwd.join("nowhere.toml").exists() == false && crate::utils::is_symlink(&linked) == true);
+    assert!(captured.out.text().contains("Would leave the symbolic link alone") == true);
+
+    // A symlinked AGENTS.md is left alone by init too.
+    fs::rename(cwd.join("AGENTS.md"), cwd.join("REAL.md"))?;
+    std::os::unix::fs::symlink("REAL.md", cwd.join("AGENTS.md"))?;
+    manager.init(&UpdateOptions { lang: Some("Rust++"), agent: Some("fake"), force: true, ..Default::default() })?;
+    assert!(crate::utils::is_symlink(&cwd.join("AGENTS.md")) == true);
     Ok(())
 }
 
@@ -2410,7 +2455,7 @@ fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::R
     let orphans = crate::template_manager::doctor::tests::orphans(&fixture.manager(), &cwd)?;
     assert_eq!(orphans, vec![(crate::utils::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
 
-    fixture.manager().remove_source("fake-layer", true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    fixture.manager().remove_source("fake-layer", true, false, &mut crate::utils::AssumeYes)?;
     assert!(cwd.join(".agents/skills/fake-review").exists() == false, "remove --source deletes the layer's files");
     assert!(cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == true, "baseline files stay");
     assert!(crate::template_manager::doctor::tests::orphans(&fixture.manager(), &cwd)?.is_empty() == true);
@@ -2605,20 +2650,20 @@ fn test_remove_commands_report_unusable_catalogs_trackers_and_files() -> anyhow:
     let manager = fixture.manager();
 
     replace_with_directory(&workspace.join(".rpp.toml"))?;
-    assert!(manager.remove(None, Some("Rust++"), true, false, &mut no_answers()).is_err() == true);
-    assert!(manager.remove_source("baseline", true, false, &mut no_answers()).is_err() == true);
-    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes).is_err() == true);
+    assert!(manager.remove_source("baseline", true, false, &mut crate::utils::AssumeYes).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut crate::utils::AssumeYes).is_err() == true);
 
     let tracker = workspace.join(".slopctl/tracker.yml");
     fs::remove_file(&tracker)?;
     fs::create_dir_all(&tracker)?;
-    assert!(manager.remove(None, Some("Rust++"), true, false, &mut no_answers()).is_err() == true);
-    assert!(manager.remove_source("baseline", true, false, &mut no_answers()).is_err() == true);
-    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes).is_err() == true);
+    assert!(manager.remove_source("baseline", true, false, &mut crate::utils::AssumeYes).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut crate::utils::AssumeYes).is_err() == true);
 
     fs::write(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
-    assert!(manager.remove(Some("fake"), None, true, false, &mut no_answers()).is_err() == true);
-    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove(Some("fake"), None, true, false, &mut crate::utils::AssumeYes).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut crate::utils::AssumeYes).is_err() == true);
     Ok(())
 }
 
@@ -2646,8 +2691,8 @@ fn test_remove_lang_lists_and_keeps_log_files_and_forgets_deleted_ones() -> anyh
     fs::write(&rpp, format!("max_width = 120\n{}\n# my notes\n", CHANGELOG_MARKER))?;
     fs::remove_file(workspace.join(".gitignore"))?;
 
-    fixture.manager().remove(None, Some("Rust++"), true, true, &mut no_answers())?;
-    fixture.manager().remove(None, Some("Rust++"), true, false, &mut no_answers())?;
+    fixture.manager().remove(None, Some("Rust++"), true, true, &mut crate::utils::AssumeYes)?;
+    fixture.manager().remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes)?;
     assert!(rpp.is_file() == true, "a file with a user log is kept");
     Ok(())
 }
@@ -2659,17 +2704,17 @@ fn test_remove_handles_workspaces_with_only_directories_or_kept_files() -> anyho
     let workspace = fixture.workspace().path().to_path_buf();
 
     fs::create_dir_all(workspace.join(".bogus"))?;
-    fixture.manager().remove(Some("bogus"), None, true, false, &mut no_answers())?;
+    fixture.manager().remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes)?;
     assert!(workspace.join(".bogus").exists() == false, "an empty marker directory goes with the agent");
 
     let user_skill = workspace.join(".bogus/skills/mine/SKILL.md");
     fs::create_dir_all(user_skill.with_file_name(""))?;
     fs::write(&user_skill, "# Mine\n")?;
-    fixture.manager().remove(Some("bogus"), None, true, false, &mut no_answers())?;
+    fixture.manager().remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes)?;
     assert!(user_skill.is_file() == true, "an untracked skill is the user's");
 
     fs::write(workspace.join(".rpp.toml"), format!("{}\n", CHANGELOG_MARKER))?;
-    fixture.manager().remove(None, Some("Rust++"), true, false, &mut no_answers())?;
+    fixture.manager().remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes)?;
     assert!(workspace.join(".rpp.toml").is_file() == true);
     Ok(())
 }
@@ -2683,7 +2728,7 @@ fn test_remove_agent_never_deletes_agents_md_named_by_an_agent() -> anyhow::Resu
     fs::write(fixture.config_dir.path().join("templates.yml"), catalog)?;
     fixture.init(Some("foobar"), None)?;
 
-    fixture.manager().remove(Some("foobar"), None, true, false, &mut no_answers())?;
+    fixture.manager().remove(Some("foobar"), None, true, false, &mut crate::utils::AssumeYes)?;
     assert!(fixture.workspace().path().join("AGENTS.md").is_file() == true);
     Ok(())
 }
@@ -2696,12 +2741,12 @@ fn test_remove_source_previews_reports_and_forgets_deleted_files() -> anyhow::Re
     let workspace = fixture.workspace().path().to_path_buf();
     let manager = fixture.manager();
 
-    manager.remove_source("unknown-layer", true, false, &mut no_answers())?;
+    manager.remove_source("unknown-layer", true, false, &mut crate::utils::AssumeYes)?;
     fs::remove_file(workspace.join(".gitignore"))?;
-    manager.remove_source("baseline", true, true, &mut no_answers())?;
+    manager.remove_source("baseline", true, true, &mut crate::utils::AssumeYes)?;
     assert!(workspace.join(".rpp.toml").is_file() == true, "a dry run deletes nothing");
 
-    manager.remove_source("baseline", true, false, &mut no_answers())?;
+    manager.remove_source("baseline", true, false, &mut crate::utils::AssumeYes)?;
     assert!(workspace.join(".rpp.toml").exists() == false);
     assert!(workspace.join("UPDATES.md").is_file() == true, "a file with a user log is kept");
     assert!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.get_metadata(&workspace.join(".gitignore")).is_none() == true);
@@ -2713,7 +2758,7 @@ fn test_remove_purge_previews_and_reports_what_it_keeps() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
     let manager = fixture.manager();
-    manager.remove_purge(true, false, &mut no_answers())?;
+    manager.remove_purge(true, false, &mut crate::utils::AssumeYes)?;
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     let agents_md = fixture.workspace().path().join("AGENTS.md");
@@ -2723,7 +2768,7 @@ fn test_remove_purge_previews_and_reports_what_it_keeps() -> anyhow::Result<()>
     assert!(agents_md.is_file() == true, "a customized AGENTS.md stays without --force");
     assert!(fixture.workspace().path().join("UPDATES.md").is_file() == true, "a file with a user log stays without --force");
 
-    manager.remove_purge(true, false, &mut no_answers())?;
+    manager.remove_purge(true, false, &mut crate::utils::AssumeYes)?;
     assert!(agents_md.exists() == false, "--force purges a customized AGENTS.md");
     Ok(())
 }
@@ -2742,7 +2787,7 @@ fn test_remove_commands_report_files_and_trackers_they_cannot_write() -> anyhow:
 
     // A read-only workspace keeps its files; the failure is reported and the entry stays tracked.
     set_mode(&workspace, 0o555)?;
-    let result = manager.remove(None, Some("Rust++"), true, false, &mut no_answers());
+    let result = manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes);
     set_mode(&workspace, 0o755)?;
     result?;
     assert!(workspace.join(".rpp.toml").is_file() == true);
@@ -2750,9 +2795,9 @@ fn test_remove_commands_report_files_and_trackers_they_cannot_write() -> anyhow:
     let tracker = workspace.join(".slopctl/tracker.yml");
     set_mode(&tracker, 0o444)?;
     let results = [
-        manager.remove(None, Some("Rust++"), true, false, &mut no_answers()),
-        manager.remove_source("baseline", true, false, &mut no_answers()),
-        manager.remove_purge(true, false, &mut no_answers())
+        manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes),
+        manager.remove_source("baseline", true, false, &mut crate::utils::AssumeYes),
+        manager.remove_purge(true, false, &mut crate::utils::AssumeYes)
     ];
     set_mode(&tracker, 0o644)?;
     assert!(results.iter().all(|result| result.is_err() == true), "a read-only tracker cannot be saved");
@@ -3128,7 +3173,7 @@ fn test_userprofile_targets_and_skill_dirs_are_rejected() -> anyhow::Result<()>
     let defaults = fs::read_to_string(other.config_dir.path().join(AGENT_DEFAULTS_FILE))?
         .replace("skill_dir: '$workspace/.bogus/skills'", "skill_dir: '$userprofile/.bogus/skills'");
     fs::write(other.config_dir.path().join(AGENT_DEFAULTS_FILE), defaults)?;
-    let removal = other.manager().remove(Some("bogus"), None, true, false, &mut no_answers());
+    let removal = other.manager().remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
     assert!(
         removal.is_err_and(|e| e.to_string().contains("no longer supported: slopctl installs only into the workspace")) == true,
         "even remove refuses the catalog"
@@ -4204,5 +4249,30 @@ fn test_merge_resumes_or_discards_a_leftover_partial() -> anyhow::Result<()>
     fixture.manager().merge(&MergeOptions { partials: crate::PartialHandling::Discard, ..merge_options() }, false, false, false)?;
     assert_eq!(fs::read_to_string(&session)?, "# Merged again\n");
     assert!(workspace.join(".fake/commands/init-session.md.partial").exists() == false);
+    Ok(())
+}
+
+#[test]
+fn test_remove_force_still_asks_and_init_force_replaces_untracked_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let cwd = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+
+    // Regression (SPEC-41): --force meant both 'do not ask' and 'delete my changes'.
+    let mut declined = crate::test_support::ScriptedPrompt::answering(&[false]);
+    fixture.manager().remove(None, Some("Rust++"), true, false, &mut declined)?;
+    assert_eq!(declined.questions.len(), 1, "--force still asks");
+    assert!(cwd.join(".rpp.toml").exists() == true, "a declined removal deletes nothing");
+
+    // Regression (SPEC-41): init --force refused an untracked file that update --force replaces.
+    let mut tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
+    tracker.remove_entry(&cwd.join(".rpp.toml"));
+    tracker.save()?;
+    fs::write(cwd.join(".rpp.toml"), "mine\n")?;
+    let refused = fixture.init(Some("bogus"), Some("Rust++"));
+    assert!(refused.is_err_and(|e| e.to_string().contains("replace it with --force")) == true, "without --force an untracked file stops init");
+    fixture.manager().init(&UpdateOptions { lang: Some("Rust++"), agent: Some("fake"), force: true, ..Default::default() })?;
+    assert!(fs::read_to_string(cwd.join(".rpp.toml"))? != "mine\n", "init --force replaces it");
     Ok(())
 }

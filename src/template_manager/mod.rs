@@ -75,7 +75,7 @@ impl TemplateManager
     pub fn new(ui: Ui) -> Result<Self>
     {
         let home = dirs::home_dir().unwrap_or_default();
-        let workspace = std::env::current_dir()?;
+        let workspace = find_workspace_root(&std::env::current_dir()?, &home);
         let env: fn(&str) -> Option<String> = |key| std::env::var(key).ok();
         Ok(Self {
             config_dir: crate::utils::global_cache_dir(&home, env("XDG_CACHE_HOME")),
@@ -229,6 +229,28 @@ impl TemplateManager
         workspace.join(SLOPCTL_DIR)
     }
 
+    /// Fails unless this is a slopctl workspace: one with `.slopctl/`, or with entries still in the legacy global tracker
+    ///
+    /// `update`, `merge`, `remove` and `doctor` call it; outside a workspace they would otherwise
+    /// work on, or create, a `.slopctl/` in whatever directory they run in (SPEC-50).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the directory and pointing to `slopctl init`
+    pub fn require_workspace(&self) -> Result<()>
+    {
+        let legacy = file_tracker::legacy_tracker_path(&self.config_dir).exists();
+        require!(
+            Self::slopctl_dir(&self.workspace).is_dir() == true || legacy == true,
+            Err(anyhow::anyhow!(
+                "'{}' is not a slopctl workspace: no {}/ here or above it, up to the git root. Run 'slopctl init' first.",
+                self.workspace.display(),
+                SLOPCTL_DIR
+            ))
+        );
+        Ok(())
+    }
+
     /// Returns true if the workspace has a local tracker file
     pub fn is_workspace_initialized(workspace: &Path) -> bool
     {
@@ -323,6 +345,27 @@ impl TemplateManager
 /// # Errors
 ///
 /// Returns an error naming `slopctl templates --update`
+/// The workspace for a command run in `start`: the nearest directory at or above it holding `.slopctl/`
+///
+/// The search stops at the git root (a directory holding `.git`) and at `home`, both included,
+/// so a workspace never extends past its repository. Without one, `start` itself is the
+/// workspace, which is where `init` creates it (SPEC-50).
+pub(crate) fn find_workspace_root(start: &Path, home: &Path) -> PathBuf
+{
+    for dir in start.ancestors()
+    {
+        if dir.join(SLOPCTL_DIR).is_dir() == true
+        {
+            return dir.to_path_buf();
+        }
+        if dir.join(".git").exists() == true || dir == home
+        {
+            break;
+        }
+    }
+    start.to_path_buf()
+}
+
 pub(crate) fn require_global_templates(config_dir: &Path) -> Result<()>
 {
     require!(

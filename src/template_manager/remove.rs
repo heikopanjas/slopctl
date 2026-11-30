@@ -172,16 +172,16 @@ fn report_referenced(ui: &Ui, referenced: &[(PathBuf, String)])
     }
 }
 
-/// Asks `question` unless `force` is set; prints the cancel line when the answer is no
+/// Asks `question`; prints the cancel line when the answer is no
 ///
-/// Returns true when the removal should go ahead.
+/// `--force` never skips the question; `--yes` answers it through [`crate::utils::AssumeYes`]
+/// (SPEC-41). Returns true when the removal should go ahead.
 ///
 /// # Errors
 ///
 /// Returns an error if the question cannot be asked or answered
-fn confirm_or_cancel(prompt: &mut dyn Prompt, ui: &Ui, force: bool, question: &str) -> Result<bool>
+fn confirm_or_cancel(prompt: &mut dyn Prompt, ui: &Ui, question: &str) -> Result<bool>
 {
-    require!(force == false, Ok(true));
     let proceed = prompt.confirm(question)?;
     if proceed == false
     {
@@ -267,9 +267,9 @@ impl TemplateManager
     ///
     /// * `agent` - Optional agent name. If Some, removes files for that agent only.
     /// * `lang` - Optional language name. If Some, removes disk files for that language.
-    /// * `force` - If true, skip confirmation prompt
+    /// * `force` - If true, also delete installed files the user modified
     /// * `dry_run` - If true, only show what would be removed without actually removing
-    /// * `prompt` - Asks for confirmation unless `force` is set
+    /// * `prompt` - Asks for confirmation (`--yes` passes one that always agrees)
     ///
     /// # Errors
     ///
@@ -426,7 +426,7 @@ impl TemplateManager
         skills.skips.print(&self.ui);
         self.ui.blank();
 
-        if confirm_or_cancel(prompt, &self.ui, force, &format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, &format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
             return Ok(());
         }
@@ -458,7 +458,7 @@ impl TemplateManager
         self.ui.ok(&format!("Removed {} file{} for {}", removed_count, plural(removed_count, "", "s"), description));
         if kept.is_empty() == false
         {
-            self.ui.info(&format!("Kept {} file{} that are not slopctl's to delete", kept.len(), plural(kept.len(), "", "s")));
+            self.ui.info(&format!("Kept {} file{} {} not slopctl's to delete", kept.len(), plural(kept.len(), "", "s"), plural(kept.len(), "that is", "that are")));
         }
 
         Ok(())
@@ -614,9 +614,9 @@ impl TemplateManager
     /// # Arguments
     ///
     /// * `source` - Template system id, as recorded in the tracker
-    /// * `force` - Skip the confirmation prompt
+    /// * `force` - Also delete installed files the user modified
     /// * `dry_run` - Preview what would be removed without making changes
-    /// * `prompt` - Asks for confirmation unless `force` is set
+    /// * `prompt` - Asks for confirmation (`--yes` passes one that always agrees)
     ///
     /// # Errors
     ///
@@ -650,7 +650,7 @@ impl TemplateManager
             self.ui.dry_run_complete();
             return Ok(());
         }
-        if confirm_or_cancel(prompt, &self.ui, force, &format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, &format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
             return Ok(());
         }
@@ -675,9 +675,9 @@ impl TemplateManager
     ///
     /// # Arguments
     ///
-    /// * `force` - Skip confirmation prompt; also deletes a customized AGENTS.md
+    /// * `force` - Also delete modified files, a customized AGENTS.md and changelog files
     /// * `dry_run` - Preview what would be removed without making changes
-    /// * `prompt` - Asks for confirmation unless `force` is set
+    /// * `prompt` - Asks for confirmation (`--yes` passes one that always agrees)
     ///
     /// # Errors
     ///
@@ -729,7 +729,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        if confirm_or_cancel(prompt, &self.ui, force, &format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, &format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
         {
             return Ok(());
         }

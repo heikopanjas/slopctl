@@ -63,7 +63,7 @@ pub enum Commands
         #[arg(short, long)]
         mission: Option<String>,
 
-        /// Reinstall what is already installed, and overwrite files you modified and a customized AGENTS.md
+        /// Reinstall what is already installed, and replace files you modified, files slopctl did not install, and a customized AGENTS.md
         #[arg(short, long, default_value = "false")]
         force: bool,
 
@@ -141,10 +141,14 @@ pub enum Commands
         #[arg(long, default_value = "false")]
         purge: bool,
 
-        /// Skip confirmation prompt and also delete installed files you modified.
-        /// With --purge: also deletes a customized AGENTS.md. Files slopctl did not install and files outside the workspace are never deleted.
+        /// Also delete installed files you modified; with --purge, also a customized AGENTS.md and
+        /// changelog files. Files slopctl did not install and files outside the workspace are never deleted.
         #[arg(short, long, default_value = "false")]
         force: bool,
+
+        /// Answer the confirmation prompt with yes
+        #[arg(short, long, default_value = "false")]
+        yes: bool,
 
         /// Preview what would be removed without making changes
         #[arg(short = 'n', long, default_value = "false")]

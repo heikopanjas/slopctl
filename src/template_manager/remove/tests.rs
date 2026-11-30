@@ -165,7 +165,7 @@ fn test_remove_lang_removes_tracked_stale_file_when_language_exists() -> anyhow:
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes)?;
 
     assert!(stale_file.exists() == false, "tracked stale language file must be removed even when the language remains in the catalog");
     assert!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_metadata(&stale_file).is_none() == true);
@@ -191,7 +191,7 @@ fn test_remove_lang_releases_shared_file_owner_and_keeps_file() -> anyhow::Resul
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes)?;
 
     assert!(shared_file.exists() == true, "shared file must remain for its other language owner");
     let tracker_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
@@ -223,7 +223,7 @@ fn test_remove_lang_fallback_removes_language_skills_but_keeps_main() -> anyhow:
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(lang_file.exists() == false);
@@ -252,7 +252,7 @@ fn test_remove_lang_discovers_template_skill_files() -> anyhow::Result<()>
     record_lang_skill_files(workspace.path(), &[&skill_file])?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(skill_file.exists() == false);
@@ -279,7 +279,7 @@ fn test_remove_lang_discovers_url_skill_by_source_path_name() -> anyhow::Result<
     record_lang_skill_files(workspace.path(), &[&skill_file, &nested_file])?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes)?;
 
     assert!(skill_file.exists() == false, "an installed URL skill must be found by the source path's skill name");
     assert!(nested_file.exists() == false);
@@ -305,7 +305,7 @@ fn test_remove_lang_removes_empty_url_skill_root() -> anyhow::Result<()>
     fs::create_dir_all(&skill_dir)?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes)?;
 
     assert!(skill_dir.exists() == false, "empty skill root must be removed even when it contains no files");
     Ok(())
@@ -332,7 +332,7 @@ fn test_remove_agent_without_tracker_keeps_untracked_files() -> anyhow::Result<(
     fs::write(&skill_file, "# My Skill")?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     // Regression (SPEC-11): without a tracker, remove used to register every file on disk
@@ -439,11 +439,11 @@ fn test_remove_lang_and_purge_keep_userprofile_skill() -> anyhow::Result<()>
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
 
     // Regression (SPEC-25): removing a language deleted the shared skill for every project.
-    manager.remove(None, Some("Rust++"), true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove(None, Some("Rust++"), true, false, &mut crate::utils::AssumeYes)?;
     assert!(lang_file.exists() == false, "the workspace's own language file must be removed");
     assert!(shared_skill.exists() == true, "remove --lang must keep a skill outside the workspace");
 
-    manager.remove_purge(true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove_purge(true, false, &mut crate::utils::AssumeYes)?;
     assert!(shared_skill.exists() == true, "purge --force must keep a skill outside the workspace");
     Ok(())
 }
@@ -466,7 +466,7 @@ fn test_remove_all_keeps_untracked_skill_files() -> anyhow::Result<()>
     fs::write(&other_file, "# Project")?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    manager.remove(None, None, true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove(None, None, true, false, &mut crate::utils::AssumeYes)?;
 
     assert!(user_skill.exists() == true, "remove --all must keep untracked user skills, even with --force");
     assert!(installed_skill.exists() == false, "remove --all must delete slopctl-installed skills");
@@ -494,7 +494,7 @@ fn test_remove_agent_keeps_untracked_file_at_catalog_target() -> anyhow::Result<
     fs::write(&user_skill, "# My Skill")?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes)?;
 
     assert!(installed_skill.exists() == false, "the agent's installed skill must be removed");
     assert!(user_instructions.exists() == true, "an untracked file at a catalog target belongs to the user");
@@ -535,7 +535,7 @@ fn test_remove_purge_deduplicates_bom_and_tracker_paths() -> anyhow::Result<()>
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove_purge(true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove_purge(true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(agent_file.exists() == false);
@@ -556,7 +556,7 @@ fn test_remove_purge_keeps_untracked_skill_files() -> anyhow::Result<()>
     write_tracked_skill(workspace.path(), &installed_skill, "# Installed Skill")?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    manager.remove_purge(true, false, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove_purge(true, false, &mut crate::utils::AssumeYes)?;
 
     assert!(user_skill.exists() == true, "purge --force must keep untracked user skills");
     assert!(installed_skill.exists() == false, "purge must delete slopctl-installed skills");
@@ -580,7 +580,7 @@ fn test_remove_purge_skips_userprofile_skill_dir_scan() -> anyhow::Result<()>
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove_purge(true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove_purge(true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(agent_file.exists() == false);
@@ -682,7 +682,7 @@ fn test_remove_agent_cleans_up_empty_marker_dir() -> anyhow::Result<()>
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(agent_file.exists() == false);
@@ -709,7 +709,7 @@ fn test_remove_agent_keeps_nonempty_marker_dir() -> anyhow::Result<()>
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(agent_file.exists() == false);
@@ -780,7 +780,7 @@ fn test_remove_lang_clears_installed_language_from_tracker() -> anyhow::Result<(
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
     // remove --lang CppScript: lang_file must be deleted, AGENTS.md must remain
-    let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(lang_file.exists() == false, "language file must be deleted");
@@ -827,7 +827,7 @@ fn test_remove_lang_removes_native_agent_skill_copies() -> anyhow::Result<()>
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path(), workspace.path());
-    let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     assert!(cc_skill_file.exists() == false, "cross-client lang skill must be removed");
@@ -873,7 +873,7 @@ fn test_remove_agent_removes_lang_skills_in_agent_skill_dir() -> anyhow::Result<
     tracker.save()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
     // Both language skills physically in the agent dir must be deleted
@@ -893,7 +893,7 @@ fn test_remove_agent_does_not_disturb_lang_artifacts() -> anyhow::Result<()>
     let (data_dir, workspace, agent_file, lang_file, agent_skill_file, lang_skill_file, agents_md) = setup_workspace_with_agent_and_lang()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
 
@@ -918,7 +918,7 @@ fn test_remove_lang_then_status_reports_no_lang() -> anyhow::Result<()>
     let (data_dir, workspace, agent_file, lang_file, _agent_skill_file, lang_skill_file, agents_md) = setup_workspace_with_agent_and_lang()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::test_support::ScriptedPrompt::default());
+    let result = manager.remove(None, Some("CppScript"), true, false, &mut crate::utils::AssumeYes);
 
     assert!(result.is_ok() == true);
 
@@ -1082,7 +1082,7 @@ fn test_remove_all_releases_every_agent_owner() -> anyhow::Result<()>
     let (data_dir, workspace, agents_md) = workspace_with_owned_agents_md("# Agents\n<!-- SLOPCTL-TEMPLATE -->\n", true)?;
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
 
-    manager.remove(None, None, true, false, &mut ScriptedPrompt::default())?;
+    manager.remove(None, None, true, false, &mut crate::utils::AssumeYes)?;
 
     let tracker = tracker_of(workspace.path())?;
     assert!(tracker.get_installed_agents().is_empty() == true, "AGENTS.md must not keep agent owners after --all");
@@ -1098,11 +1098,11 @@ fn test_remove_releases_owners_when_the_files_are_already_gone() -> anyhow::Resu
     let mut manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
     let captured = crate::test_support::capture(&mut manager);
 
-    manager.remove(Some("bogus"), Some("CppScript"), true, true, &mut ScriptedPrompt::default())?;
+    manager.remove(Some("bogus"), Some("CppScript"), true, true, &mut crate::utils::AssumeYes)?;
     assert_eq!(tracker_of(workspace.path())?.get_installed_agents(), vec!["bogus".to_string(), "fake".to_string()], "a dry run releases nothing");
     assert!(captured.out.take().contains("Released") == false);
 
-    manager.remove(Some("bogus"), Some("CppScript"), true, false, &mut ScriptedPrompt::default())?;
+    manager.remove(Some("bogus"), Some("CppScript"), true, false, &mut crate::utils::AssumeYes)?;
     let out = captured.out.take();
     assert!(out.contains("No files found for") == true, "got: {}", out);
     assert!(out.contains("Released the tracker ownership of") == true, "got: {}", out);
@@ -1110,11 +1110,11 @@ fn test_remove_releases_owners_when_the_files_are_already_gone() -> anyhow::Resu
     assert_eq!(tracker.get_installed_agents(), vec!["fake".to_string()], "the hand-deleted agent is no longer installed");
     assert!(tracker.get_installed_languages().is_empty() == true, "the hand-deleted language is no longer installed");
 
-    manager.remove(Some("bogus"), None, true, false, &mut ScriptedPrompt::default())?;
+    manager.remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes)?;
     assert!(captured.out.take().contains("Released") == false, "nothing left to release");
 
     let empty = tempfile::TempDir::new()?;
-    crate::test_support::manager_in(data_dir.path().to_path_buf(), empty.path()).remove(Some("bogus"), None, true, false, &mut ScriptedPrompt::default())?;
+    crate::test_support::manager_in(data_dir.path().to_path_buf(), empty.path()).remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes)?;
     assert!(empty.path().join(crate::file_tracker::SLOPCTL_DIR).exists() == false, "no tracker is written when nothing was installed");
     Ok(())
 }
@@ -1148,19 +1148,19 @@ fn test_remove_purge_drops_entries_when_every_file_is_already_gone() -> anyhow::
     let mut manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
     let captured = crate::test_support::capture(&mut manager);
 
-    manager.remove_purge(true, true, &mut ScriptedPrompt::default())?;
+    manager.remove_purge(true, true, &mut crate::utils::AssumeYes)?;
     assert_eq!(tracker_of(workspace.path())?.get_installed_agents(), vec!["bogus".to_string()], "a dry run changes nothing");
 
-    manager.remove_purge(true, false, &mut ScriptedPrompt::default())?;
+    manager.remove_purge(true, false, &mut crate::utils::AssumeYes)?;
     let out = captured.out.take();
     assert!(out.contains("No slopctl files found to purge") == true && out.contains("Dropped the tracker entries") == true, "got: {}", out);
     assert!(tracker_of(workspace.path())?.get_entries().is_empty() == true);
 
-    manager.remove_purge(true, false, &mut ScriptedPrompt::default())?;
+    manager.remove_purge(true, false, &mut crate::utils::AssumeYes)?;
     assert!(captured.out.take().contains("Dropped") == false, "nothing left to drop");
 
     let empty = tempfile::TempDir::new()?;
-    crate::test_support::manager_in(data_dir.path().to_path_buf(), empty.path()).remove_purge(true, false, &mut ScriptedPrompt::default())?;
+    crate::test_support::manager_in(data_dir.path().to_path_buf(), empty.path()).remove_purge(true, false, &mut crate::utils::AssumeYes)?;
     assert!(empty.path().join(crate::file_tracker::SLOPCTL_DIR).exists() == false, "no tracker is written for an untracked workspace");
     Ok(())
 }
@@ -1183,8 +1183,8 @@ fn test_remove_reports_a_tracker_it_cannot_save_after_releasing_owners() -> anyh
         fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
     }
     let remove =
-        crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path()).remove(Some("bogus"), None, true, false, &mut ScriptedPrompt::default());
-    let purge = crate::test_support::manager_in(data_dir.path().to_path_buf(), purge_workspace.path()).remove_purge(true, false, &mut ScriptedPrompt::default());
+        crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path()).remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
+    let purge = crate::test_support::manager_in(data_dir.path().to_path_buf(), purge_workspace.path()).remove_purge(true, false, &mut crate::utils::AssumeYes);
     for file in &tracker_files
     {
         fs::set_permissions(file, fs::Permissions::from_mode(0o644))?;
