@@ -443,7 +443,7 @@ This section answers the question this spec was started for: which skill copies 
 
 `target` omitted or the bare string `$workspace` means "use placement". The set of directories is computed by `non_agent_skill_target_dirs` (`template_engine.rs:467`):
 
-1. Start from the **detected** agents (marker directories) plus the agent named by `--agent`.
+1. Start from the **installed** agents (tracker owners, `UpdateOptions.installed_agents`) plus the agent named by `--agent`. Until v25.0.0 this used the agents detected by marker directories ([SPEC-19](#spec-19)).
 2. Add `.agents/skills/` if any of them is a cross-client reader, or if the set is empty.
 3. Add each native-only agent's `skill_dir`. Every catalog path starts with `$workspace`, so this adds a workspace directory and the list is never empty.
 
@@ -462,13 +462,13 @@ Hydration: `init --agent <native-only>` **without** `--lang` copies the skills o
 
 | Event | Current behavior |
 |---|---|
-| `init --lang L` | Language and top-level skills go to the placement directories of the detected agents. |
+| `init --lang L` | Language and top-level skills go to the placement directories of the installed agents. |
 | `init --agent <native-only>` (no `--lang`) | Agent skills to its dir. Top-level skills placed again with the new agent added as owner on every copy. Installed languages' skills hydrated into its dir. |
 | `init --agent <native-only> --lang L2` with L1 installed | No hydration. L1's skills are missing from the new agent's dir until a bare `update`. |
 | `init --agent <cross-client>` when only native-only agents exist | Language skills are not placed into `.agents/skills/`. A later bare `update` fills the gap. |
-| bare `update` | Resolves every installed language against every detected agent and places skills accordingly. Prunes tracked copies of still-resolved skills that the whole workspace no longer produces; with `--agent`/`--lang` only inside the skill directories the run writes to (since v23.3.7). |
-| `update --skill S` | Resolves S for the detected agents. Prunes tracked copies of S that the whole workspace no longer produces, with the same scope limit. Blocks on modified, merged or untracked targets without `--force`. |
-| `remove --agent A` | Deletes tracked, unedited files under A's workspace `skill_dir`, whatever their owners. If A is a cross-client reader and no other detected agent is, deletes tracked, unedited non-language files in `.agents/skills/`. Untracked files are kept; modified files only go with `--force` (since v23.3.5, [SPEC-39](#spec-39)). |
+| bare `update` | Resolves every installed language against every installed agent and places skills accordingly. Prunes tracked copies of still-resolved skills that the whole workspace no longer produces; with `--agent`/`--lang` only inside the skill directories the run writes to (since v23.3.7). |
+| `update --skill S` | Resolves S for the installed agents. Prunes tracked copies of S that the whole workspace no longer produces, with the same scope limit. Blocks on modified, merged or untracked targets without `--force`. |
+| `remove --agent A` | Deletes tracked, unedited files under A's workspace `skill_dir`, whatever their owners. If A is a cross-client reader and no other installed agent is, deletes tracked, unedited non-language files in `.agents/skills/`. Untracked files are kept; modified files only go with `--force` (since v23.3.5, [SPEC-39](#spec-39)). |
 | `remove --lang L` | For each of L's skill names, deletes tracked, unedited files in all skill directories. Deletes any tracked file whose last owner was L. |
 | skill removed upstream | Kept. `doctor` reports it as `Orphaned`. `remove` cleans it up. |
 | user-added skill | Every command treats it as the user's: `update` skips it, `remove` keeps it (also with `--force`), and nothing registers it ([SPEC-11](#spec-11), since v23.3.6). |
@@ -497,6 +497,8 @@ Hydration: `init --agent <native-only>` **without** `--lang` copies the skills o
 > The split leaks. Bare `update` creates missing skill files for every detected agent, because the creation gate only checks `category == "agent"` (`partial_update.rs:589-592`) and skills are `skill`. The top-level copies it writes record the detected agent as an owner (`template_engine.rs:1201`, `partial_update.rs:464`). That makes the agent installed, so the **next** `update` creates its `CLAUDE.md` and prompts. A user who once opened Claude Code in the repository gets Claude's files after two updates. The existing test runs `update` once and misses this. `merge` without `--agent` creates instruction and prompt files for any detected agent outright.
 >
 > **Proposal.** One definition: installed means "owns a tracker entry" ([section 10.1](#101-one-definition-of-installed)). Placement, `update`, `merge`, `remove` and `status` use the installed set. Markers are hints only: `status` shows "detected, not installed: claude (run `slopctl init --agent claude`)".
+>
+> **Resolved in v25.0.0.** Installed means owning a tracker entry, everywhere. `effective_agent_scope` takes the installed agents, so bare and partial `update`, `doctor`'s orphan check and `merge` scope over them; `--agent` must be installed in all of them (`Owner::require_installed`). Placement uses `UpdateOptions.installed_agents` plus `--agent` instead of markers. `remove`'s last cross-client reader check reads the tracker, and its skill-directory search covers every catalog agent. With marker-scoped agents gone, `update`'s per-agent creation gate (`may_create_missing`, `RefreshBucket::SkipAgent`) could never trigger and was removed. Markers remain hints in `status` only ([SPEC-46](#spec-46)). `test_a_marker_directory_never_installs_an_agent` reproduces the two-update scenario.
 
 > <a id="spec-20"></a>**SPEC-20** · P1 · skill ownership · *verified*
 >
@@ -687,19 +689,19 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 | `--file` | Workspace path to refresh. Repeatable. Selects partial mode. |
 | `-s`, `--skill` | Skill name to refresh. Repeatable. Selects partial mode. |
 | `-l`, `--lang` | Replaces the installed languages, in bare and partial mode. Must exist in the catalog and be installed, else error with a `slopctl init --lang` hint (since v24.0.1, [SPEC-31](#spec-31)). |
-| `-a`, `--agent` | Bare: must be installed, else error. Partial: must exist in the catalog. |
-| `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection or the agent creation gate. |
+| `-a`, `--agent` | Must exist in the catalog and be installed, else error with a `slopctl init --agent` hint, in bare and partial mode (partial since v25.0.0, [SPEC-19](#spec-19)). |
+| `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection. |
 | `-n`, `--dry-run` | Show the plan, write nothing. |
 
 `update` never touches AGENTS.md, never fetches, and reads only the local cache.
 
 **Bare update** (`update_full`, `partial_update.rs:282`):
 1. Require the cache, migrate the legacy tracker, load the strict catalogs.
-2. `resolve_workspace_sets`: every installed language (or `--lang`) crossed with every detected agent (or `--agent`).
+2. `resolve_workspace_sets`: every installed language (or `--lang`) crossed with every installed agent (or `--agent`).
 3. Collect candidates keyed by normalized target. Last one wins ([SPEC-34](#spec-34)).
 4. Compute stale skill copies against the whole workspace ([SPEC-22](#spec-22)).
 5. Classify each candidate:
-   - Missing: create it if the category is not `agent`, or the target is still tracked, or an owning agent is installed. Otherwise report "run `slopctl init --agent X`".
+   - Missing: create it. Only installed agents are resolved, so every candidate belongs to something `init` installed (until v25.0.0 an agent-category file needed an installed owner, a gate that marker-detected scope made necessary).
    - Changelog-protected: skip.
    - Unmodified or Deleted: refresh when the source SHA differs.
    - Merged: up to date while the template is unchanged; otherwise skipped with a `merge` hint, or refreshed with `--force`.
@@ -709,7 +711,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_install` over the same target facts. A directory at a target fails both with "target '...' exists as a directory" (until v23.5.1 `update` failed on hashing it instead).
 
 **Partial update** (`update_partial`, `partial_update.rs:45`):
-1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every detected agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
+1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every installed agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
 2. `--file` matches language files, integration files, agent instructions and prompts. `--skill` matches agent, language and top-level skills. A missing cached source is a hard error.
 3. Errors: AGENTS.md selected; selected source contains the changelog marker; a file inside a skill directory (use `--skill`); no match (lists what exists).
 4. Any modified, merged or untracked target without `--force` fails the whole run.
@@ -758,7 +760,7 @@ slopctl merge [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [
 | Flag | Meaning |
 |---|---|
 | `-l`, `--lang` | Language whose files and fragments take part. No fallback today ([SPEC-36](#spec-36)). |
-| `-a`, `--agent` | Limit to one agent. Without it, every detected agent; the first one wins on a shared target. |
+| `-a`, `--agent` | Limit to one installed agent. Without it, every installed agent; the first one wins on a shared target (installed rather than detected since v25.0.0, [SPEC-19](#spec-19)). |
 | `-m`, `--mission` | Mission text or `@file`. |
 | `--preview` | Write `<file>.merged` next to each original; skip files that already have one; do not update the tracker. |
 | `-n`, `--dry-run` | List new and diverged files without calling the LLM. |
@@ -921,13 +923,15 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
 slopctl status [-v|--verbose]
 ```
 
-Prints the cache location, its version and the available agents and languages; whether AGENTS.md exists and is customized; installed agents; installed languages; installed skills grouped by name. `-v` adds a "Managed Files" list built from every agent's catalog files on disk, every tracker entry, and AGENTS.md.
+Prints the cache location, its version and the available agents and languages; whether AGENTS.md exists and is customized; installed agents (tracker owners); agents whose marker directory exists but that are not installed, as "Detected, not installed" with an `init --agent` hint; installed languages; installed skills grouped by name. `-v` adds a "Managed Files" list of every tracked file that exists (since v25.0.0; before, it also listed every agent catalog file on disk and AGENTS.md).
 
 > <a id="spec-46"></a>**SPEC-46** · P1 · status · *verified*
 >
 > **Problem.** "Installed agents" comes from markers (`list.rs:172-179`), "installed languages" from the tracker. A repository where someone once ran Claude Code shows `claude` as installed. `status -v` lists the catalog files of every agent present on disk as managed, even files slopctl never wrote. Until v23.3.6 `status` also wrote a tracker through registration ([SPEC-11](#spec-11)); since v23.3.9 `status` writes nothing at all ([SPEC-48](#spec-48)).
 >
 > **Proposal.** Installed agents from the tracker. A separate line "Detected, not installed". Managed files from the tracker only. `status` is read-only.
+>
+> **Resolved in v25.0.0.** `status` takes installed agents from the tracker and prints "Detected, not installed: …" for marker-only agents (`detected_agent_names`). `status -v` lists only tracked files that exist. `templates --list` marks agents `(installed)` from the tracker as well.
 
 ### 8.9 `config`
 
@@ -1128,7 +1132,7 @@ All issues are open unless marked resolved.
 | [SPEC-16](#spec-16) | P1 | AGENTS.md | assembled from flags only; languages and mission lost | assemble from installed state |
 | [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | **merge split resolved in v23.5.0**; one line-based check for the rest |
 | [SPEC-18](#spec-18) | P1 | terminology | "adopt" has three meanings | **resolved in v23.3.6** |
-| [SPEC-19](#spec-19) | P1 | installed | markers vs tracker; detected agents become installed via skills | tracker only (10.1) |
+| [SPEC-19](#spec-19) | P1 | installed | markers vs tracker; detected agents become installed via skills | **resolved in v25.0.0** |
 | [SPEC-20](#spec-20) | P1 | skills | top-level skill owners taken from flags | workspace owner |
 | [SPEC-21](#spec-21) | P1 | skills | native copies have no agent owner; delete by location | placement (10.2) |
 | [SPEC-23](#spec-23) | P1 | remove | cross-client-only agent wipes `.agents/skills` | placement (10.2) |
@@ -1140,7 +1144,7 @@ All issues are open unless marked resolved.
 | [SPEC-36](#spec-36) | P1 | merge | no language fallback | all installed languages |
 | [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | **resolved in v24.0.2** |
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | compute plan once |
-| [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | tracker only, read-only |
+| [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | validate |
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | clap conflicts |
@@ -1169,7 +1173,7 @@ All issues are open unless marked resolved.
 ### Suggested order
 
 1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
-2. **One definition of installed** (10.1): [SPEC-19](#spec-19), [SPEC-46](#spec-46), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38) (done).
+2. **One definition of installed** (10.1): [SPEC-19](#spec-19) (done), [SPEC-46](#spec-46) (done), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38) (done).
 3. **Skill placement** (10.2): [SPEC-18](#spec-18) (done), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27). This is a MAJOR version because skill ownership in the tracker changes meaning.
 4. **URL skills and identity**: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).
 5. **AGENTS.md**: [SPEC-15](#spec-15), [SPEC-16](#spec-16), [SPEC-17](#spec-17), [SPEC-36](#spec-36).

@@ -786,7 +786,7 @@ fn test_update_full_does_not_create_files_for_agents_that_were_never_installed()
     manager.update_full(None, None, false, false)?;
     assert!(workspace.path().join("BOGUS.md").exists() == false, "a marker directory is not an install record");
 
-    // A tracked file is restored even when no installed agent owns it.
+    // A tracked entry without owners does not install the agent either (SPEC-19, SPEC-42).
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(
         &workspace.path().join("BOGUS.md"),
@@ -796,6 +796,12 @@ fn test_update_full_does_not_create_files_for_agents_that_were_never_installed()
         crate::file_tracker::AGENT_ALL.into(),
         "agent".into()
     );
+    tracker.save()?;
+    manager.update_full(None, None, false, false)?;
+    assert!(workspace.path().join("BOGUS.md").exists() == false, "only an installed agent's files are in scope");
+
+    // Once bogus owns an entry, its missing files are created.
+    tracker.record_installation(&workspace.path().join("BOGUS.md"), "sha".into(), 5, crate::file_tracker::LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
     manager.update_full(None, None, false, false)?;
     assert_eq!(fs::read_to_string(workspace.path().join("BOGUS.md"))?, "# Bogus\n");

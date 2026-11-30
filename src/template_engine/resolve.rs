@@ -270,6 +270,7 @@ impl TemplateEngine
         let mut run = Resolution {
             agent_catalog,
             agent: options.agent,
+            installed_agents: options.installed_agents,
             requested: options.partial.map(|partial| partial.skills),
             temp_path,
             local_cache_only,

@@ -225,7 +225,7 @@ pub enum Commands
         #[arg(short, long)]
         lang: Option<String>,
 
-        /// AI coding agent scope (defaults to detected agents)
+        /// AI coding agent scope (defaults to the installed agents; must be installed)
         #[arg(short, long)]
         agent: Option<String>,
 

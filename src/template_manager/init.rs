@@ -200,7 +200,9 @@ impl TemplateManager
         // A tracker error is reported after resolution errors, as resolution runs without it.
         let tracker = FileTracker::open(&self.workspace, &self.ui, self.now);
         let installed_languages = tracker.as_ref().map(FileTracker::get_installed_languages).unwrap_or_default();
-        let resolved = engine.resolve_all_files_with(&UpdateOptions { installed_languages: &installed_languages, ..*options }, catalogs)?;
+        let installed_agents = tracker.as_ref().map(FileTracker::get_installed_agents).unwrap_or_default();
+        let resolved =
+            engine.resolve_all_files_with(&UpdateOptions { installed_languages: &installed_languages, installed_agents: &installed_agents, ..*options }, catalogs)?;
         let ctx = &resolved.context;
         let mut file_tracker = tracker?;
 

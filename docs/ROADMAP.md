@@ -1,6 +1,6 @@
 # slopctl Roadmap
 
-**Last updated:** 2026-11-30 (v24.0.2)
+**Last updated:** 2026-11-30 (v25.0.0)
 
 The single list of planned and open work for slopctl. Each item names where
 its detail lives, so this file stays short: behavior issues are specified in
@@ -20,14 +20,6 @@ Detail: [SPEC.md, section 11](SPEC.md#11-issue-register) holds every issue
 with severity, analysis and fix direction; [section 10](SPEC.md#10-target-model)
 describes the model they converge on. Resolved issues stay in the spec and
 are not listed here.
-
-### 2.1 One definition of installed (SPEC 10.1)
-
-A language or agent is installed if and only if it owns a tracker entry;
-markers are hints shown only by `status`.
-
-- SPEC-19 (P1) installed agents: markers versus tracker
-- SPEC-46 (P1) `status` derives agents from markers and writes the tracker
 
 ### 2.2 Skill placement as reconciliation (SPEC 10.2)
 
@@ -114,4 +106,5 @@ See [UPDATES.md](../UPDATES.md) for the full, newest-first history of
 released changes. The most recent roadmap items to ship were the seven
 refactoring phases of [REFACTOR-PLAN.md](REFACTOR-PLAN.md) (former track 1,
 v23.4.10 to v23.6.0) and the removal of installs into the home directory
-(item 3.1, v24.0.0).
+(item 3.1, v24.0.0), and item 2.1, one definition of installed (SPEC-31,
+SPEC-38, SPEC-19 and SPEC-46, v24.0.1 to v25.0.0).

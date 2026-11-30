@@ -7,43 +7,27 @@ use crate::{
 };
 
 #[test]
-fn test_collect_managed_files_dedups_across_sources() -> anyhow::Result<()>
+fn test_collect_managed_files_lists_only_tracked_files_that_exist() -> anyhow::Result<()>
 {
     let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-
-    // templates.yml whose agent BoM yields a './'-prefixed workspace path.
-    std::fs::write(
-        config_dir.path().join("templates.yml"),
-        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus:\n    prompts:\n      - source: bogus/init.md\n        target: \
-         '$workspace/.bogus/commands/init.md'\nlanguages: {}\n"
-    )?;
-
-    // AGENTS.md and the agent file exist on disk and are tracked (relative keys).
     let agents_md = workspace.path().join("AGENTS.md");
     std::fs::write(&agents_md, "# Project\n")?;
     let agent_file = workspace.path().join(".bogus/commands/init.md");
     std::fs::create_dir_all(agent_file.parent().ok_or_else(|| anyhow::anyhow!("missing parent"))?)?;
     std::fs::write(&agent_file, "# init\n")?;
+    // Written by the user or the agent app, never by slopctl.
+    std::fs::write(workspace.path().join(".bogus/commands/mine.md"), "# mine\n")?;
 
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agents_md, "sha1".into(), 5, LANG_NONE.into(), AGENT_ALL.into(), "main".into());
     tracker.record_installation(&agent_file, "sha2".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
+    tracker.record_installation(&workspace.path().join("gone.md"), "sha3".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
 
-    // agents_md_path is passed as an absolute path, matching status.
-    let collected = TemplateManager::collect_managed_files(workspace.path(), crate::bom::TemplateConfig::load(config_dir.path()).ok().as_ref(), &tracker, &agents_md);
+    let collected = TemplateManager::collect_managed_files(workspace.path(), &tracker);
 
     let canonical_dir = std::fs::canonicalize(workspace.path())?;
     let relative: Vec<PathBuf> = collected.iter().map(|p| p.strip_prefix(&canonical_dir).unwrap_or(p).to_path_buf()).collect();
-
-    let agents_md_count = relative.iter().filter(|p| p.as_os_str() == "AGENTS.md").count();
-    assert_eq!(agents_md_count, 1, "AGENTS.md must appear exactly once, got {:?}", relative);
-
-    let mut deduped = relative.clone();
-    deduped.sort();
-    deduped.dedup();
-    assert_eq!(deduped.len(), relative.len(), "managed files must contain no duplicate spellings: {:?}", relative);
-
+    assert_eq!(relative, vec![PathBuf::from(".bogus/commands/init.md"), PathBuf::from("AGENTS.md")], "only tracked files that exist are managed (SPEC-46)");
     Ok(())
 }
 
@@ -66,40 +50,62 @@ fn test_tracked_skill_names_ignores_untracked_empty_directories() -> anyhow::Res
     Ok(())
 }
 
-#[test]
-fn test_installed_agent_names_detects_marker_only_agent() -> anyhow::Result<()>
+/// Agent defaults for `bogus` (marker `.bogus`) and `fake` (marker `.fake`)
+fn write_bogus_and_fake_defaults(config_dir: &std::path::Path) -> anyhow::Result<()>
 {
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-    std::fs::create_dir(workspace.path().join(".bogus"))?;
     std::fs::write(
-        config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-         '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
+        config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
+        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    skill_dir: '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n  - \
+         name: fake\n    markers:\n      - .fake\n    skill_dir: '$workspace/.fake/skills'\n    reads_cross_client_skills: true\n"
     )?;
-
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
-    let agents = manager.installed_agent_names(workspace.path())?;
-
-    assert_eq!(agents, vec!["bogus".to_string()]);
     Ok(())
 }
 
 #[test]
-fn test_installed_agent_names_detects_bogus_from_defaults() -> anyhow::Result<()>
+fn test_detected_agent_names_reports_marker_only_agents() -> anyhow::Result<()>
 {
     let workspace = tempfile::TempDir::new()?;
     let config_dir = tempfile::TempDir::new()?;
     std::fs::create_dir(workspace.path().join(".bogus"))?;
-    std::fs::write(
-        config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-         '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
-    )?;
+    write_bogus_and_fake_defaults(config_dir.path())?;
 
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
-    let agents = manager.installed_agent_names(workspace.path())?;
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    assert_eq!(manager.detected_agent_names()?, vec!["bogus".to_string()]);
+    Ok(())
+}
 
-    assert_eq!(agents, vec!["bogus".to_string()]);
+#[test]
+fn test_status_takes_installed_agents_from_the_tracker_and_shows_markers_as_hints() -> anyhow::Result<()>
+{
+    let workspace = tempfile::TempDir::new()?;
+    let config_dir = tempfile::TempDir::new()?;
+    write_bogus_and_fake_defaults(config_dir.path())?;
+    std::fs::create_dir(workspace.path().join(".bogus"))?;
+    std::fs::create_dir(workspace.path().join(".fake"))?;
+    let fake_file = workspace.path().join(".fake/instructions.md");
+    std::fs::write(&fake_file, "fake\n")?;
+    std::fs::write(workspace.path().join(".bogus/instructions.md"), "written by the agent app\n")?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    tracker.record_installation(&fake_file, "sha".into(), 5, LANG_NONE.into(), "fake".into(), "agent".into());
+    tracker.save()?;
+
+    let mut manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    let captured = crate::test_support::capture(&mut manager);
+    manager.status(true)?;
+
+    let out = captured.out.text();
+    assert!(out.contains("Installed agents: fake\n") == true, "got: {}", out);
+    assert!(out.contains("Detected, not installed: bogus (use 'slopctl init --agent <agent>' to install)") == true, "got: {}", out);
+    assert!(out.contains(".fake/instructions.md") == true && out.contains(".bogus/instructions.md") == false, "only tracked files are managed: {}", out);
+
+    let only_installed = tempfile::TempDir::new()?;
+    let mut tracker = FileTracker::new(only_installed.path(), crate::test_support::fixed_now)?;
+    tracker.record_installation(&only_installed.path().join("x.md"), "sha".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
+    tracker.save()?;
+    std::fs::create_dir(only_installed.path().join(".bogus"))?;
+    let mut manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), only_installed.path());
+    let captured = crate::test_support::capture(&mut manager);
+    manager.status(false)?;
+    assert!(captured.out.text().contains("Detected, not installed") == false, "an installed agent's marker is no hint");
     Ok(())
 }

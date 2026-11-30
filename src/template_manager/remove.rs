@@ -432,7 +432,8 @@ impl TemplateManager
         // one is installed, the directory stays.
         if agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true
         {
-            let other_cross_client: Vec<String> = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, current_dir)
+            let other_cross_client: Vec<String> = tracker
+                .get_installed_agents()
                 .into_iter()
                 .filter(|other| *other != agent_name)
                 .filter(|other| agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, other) == true)

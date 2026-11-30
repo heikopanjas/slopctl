@@ -112,10 +112,7 @@ fn test_classify_refresh_covers_every_status_and_flag()
     ];
     for ((status, current, identical, adds, force), expected) in expand(rows)
     {
-        for may_create in [false, true]
-        {
-            assert_eq!(classify_refresh(&file(status, current, identical, adds), force, may_create), Ok(expected), "{:?}", (status, current, force));
-        }
+        assert_eq!(classify_refresh(&file(status, current, identical, adds), force), Ok(expected), "{:?}", (status, current, force));
     }
 }
 
@@ -124,10 +121,9 @@ fn test_classify_refresh_handles_missing_directory_and_changelog_targets()
 {
     for force in [false, true]
     {
-        assert_eq!(classify_refresh(&TargetState::Missing, force, true), Ok(RefreshBucket::Refresh));
-        assert_eq!(classify_refresh(&TargetState::Missing, force, false), Ok(RefreshBucket::SkipAgent), "--force never overrides the agent gate");
-        assert_eq!(classify_refresh(&TargetState::Directory, force, true), Err(InstallConflict::Directory));
-        assert_eq!(classify_refresh(&TargetState::ChangelogProtected, force, true), Ok(RefreshBucket::SkipChangelog));
+        assert_eq!(classify_refresh(&TargetState::Missing, force), Ok(RefreshBucket::Refresh));
+        assert_eq!(classify_refresh(&TargetState::Directory, force), Err(InstallConflict::Directory));
+        assert_eq!(classify_refresh(&TargetState::ChangelogProtected, force), Ok(RefreshBucket::SkipChangelog));
     }
 }
 

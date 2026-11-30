@@ -271,7 +271,7 @@ agents:
 }
 
 #[test]
-fn test_detect_all_installed_agents_none() -> anyhow::Result<()>
+fn test_detect_agents_by_markers_none() -> anyhow::Result<()>
 {
     let temp_dir = tempfile::TempDir::new()?;
     let workspace = temp_dir.path();
@@ -288,12 +288,12 @@ agents:
 "#
     )?;
 
-    assert!(detect_all_installed_agents_from_catalog(&catalog, workspace).is_empty() == true);
+    assert!(detect_agents_by_markers(&catalog, workspace).is_empty() == true);
     Ok(())
 }
 
 #[test]
-fn test_detect_all_installed_agents_single() -> anyhow::Result<()>
+fn test_detect_agents_by_markers_single() -> anyhow::Result<()>
 {
     let temp_dir = tempfile::TempDir::new()?;
     let workspace = temp_dir.path();
@@ -311,13 +311,13 @@ agents:
     )?;
 
     std::fs::create_dir(workspace.join(".bogus"))?;
-    let agents = detect_all_installed_agents_from_catalog(&catalog, workspace);
+    let agents = detect_agents_by_markers(&catalog, workspace);
     assert_eq!(agents, vec!["bogus".to_string()]);
     Ok(())
 }
 
 #[test]
-fn test_detect_all_installed_agents_multiple() -> anyhow::Result<()>
+fn test_detect_agents_by_markers_multiple() -> anyhow::Result<()>
 {
     let temp_dir = tempfile::TempDir::new()?;
     let workspace = temp_dir.path();
@@ -343,7 +343,7 @@ agents:
     std::fs::create_dir(workspace.join(".bogus"))?;
     std::fs::create_dir(workspace.join(".fake"))?;
 
-    let agents = detect_all_installed_agents_from_catalog(&catalog, workspace);
+    let agents = detect_agents_by_markers(&catalog, workspace);
     assert!(agents.contains(&"bogus".to_string()) == true);
     assert!(agents.contains(&"fake".to_string()) == true);
     assert_eq!(agents.len(), 2);
@@ -409,11 +409,14 @@ fn test_workspace_skill_search_dirs_dedupe_the_cross_client_dir() -> anyhow::Res
          skill_dir: '$workspace/.idle/skills'\n    reads_cross_client_skills: false\n"
     )?;
     std::fs::create_dir(workspace.join(".bogus"))?;
-    std::fs::create_dir(workspace.join(".fake"))?;
 
     let dirs = get_workspace_skill_search_dirs_from_catalog(&catalog, workspace);
     let cross_client = workspace.join(".agents/skills");
-    assert_eq!(dirs, vec![cross_client.clone(), cross_client], "only detected agents count, and the cross-client dir is not appended again");
+    assert_eq!(
+        dirs,
+        vec![cross_client.clone(), cross_client, workspace.join(".idle/skills")],
+        "every catalog agent counts, with or without a marker, and the cross-client dir is not appended again"
+    );
     Ok(())
 }
 

@@ -25,7 +25,7 @@ pub struct MergeOptions<'a>
 {
     /// Language/framework override (falls back to installed language from tracker)
     pub lang:    Option<&'a str>,
-    /// Agent override; when omitted, all agents detected in the workspace are included
+    /// Agent override; must be installed. When omitted, every installed agent is included
     pub agent:   Option<&'a str>,
     /// Mission statement to use when generating the fresh template for comparison
     pub mission: Option<&'a str>
@@ -118,16 +118,24 @@ impl TemplateManager
 
         let workspace = &self.workspace;
 
-        // Without --agent, union the resolved content across all detected agents so
-        // every agent's instruction and prompt files participate in the merge.
+        // Without --agent, union the resolved content across all installed agents so every
+        // agent's instruction and prompt files participate in the merge; an agent that is only
+        // detected by its marker directory gets no files (SPEC-19, SPEC-37).
         let catalogs = self.catalogs()?;
         // A tracker error is reported after resolution errors, as resolution runs without it.
         let tracker = self.open_tracker(dry_run == false);
         let installed_languages = tracker.as_ref().map(FileTracker::get_installed_languages).unwrap_or_default();
-        let update_options =
-            UpdateOptions { lang: options.lang, agent: options.agent, mission: options.mission, installed_languages: &installed_languages, ..Default::default() };
+        let installed_agents = tracker.as_ref().map(FileTracker::get_installed_agents).unwrap_or_default();
+        let update_options = UpdateOptions {
+            lang: options.lang,
+            agent: options.agent,
+            mission: options.mission,
+            installed_languages: &installed_languages,
+            installed_agents: &installed_agents,
+            ..Default::default()
+        };
         let mut content_map = HashMap::new();
-        for agent_opt in super::scope::effective_agent_scope(options.agent, &catalogs, workspace)?
+        for agent_opt in super::scope::effective_agent_scope(options.agent, &catalogs, &installed_agents)?
         {
             let per_agent_options = UpdateOptions { agent: agent_opt.as_deref(), ..update_options };
             for (target, resolved) in engine.build_target_content_map(&per_agent_options, &catalogs)?

@@ -11,7 +11,7 @@ use super::{TemplateManager, scope::target_set};
 use crate::{
     Result,
     decision::{self, RefreshBucket, TargetState},
-    file_tracker::{FileStatus, FileTracker, Owner},
+    file_tracker::{FileStatus, FileTracker},
     template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles},
     ui::{Mark, Ui},
     utils::{display_path, normalize_path, plural}
@@ -35,7 +35,7 @@ impl TemplateManager
     /// * `files` - Workspace file paths to refresh
     /// * `skills` - Skill names to refresh
     /// * `lang` - Language scope override (defaults to the installed language)
-    /// * `agent` - Agent scope override (defaults to detected agents)
+    /// * `agent` - Agent scope override (defaults to the installed agents; must be installed)
     /// * `force` - Overwrite customized or untracked files
     /// * `dry_run` - Preview changes without applying them
     ///
@@ -181,7 +181,7 @@ impl TemplateManager
     /// Refreshes the whole workspace from the global catalog
     ///
     /// Invoked by `slopctl update` without `--file`/`--skill` selectors. Resolves the
-    /// full template set for every installed language and detected agent (overridable
+    /// full template set for every installed language and agent (overridable
     /// via `lang`/`agent`), then brings the workspace up to the cached template state:
     /// missing and deleted files are restored, unmodified files are overwritten, and
     /// locally modified or untracked files are skipped with a report unless `force`
@@ -191,7 +191,7 @@ impl TemplateManager
     /// # Arguments
     ///
     /// * `lang` - Language scope override (defaults to all installed languages)
-    /// * `agent` - Agent scope override (defaults to detected agents)
+    /// * `agent` - Agent scope override (defaults to the installed agents; must be installed)
     /// * `force` - Also overwrite customized or untracked files
     /// * `dry_run` - Preview changes without applying them
     ///
@@ -208,14 +208,6 @@ impl TemplateManager
 
         let mut tracker = self.open_tracker(dry_run == false)?;
         let config = &catalogs.templates;
-
-        // An explicitly requested agent must already be tracker-installed: --agent narrows
-        // scope, it never authorizes creating that agent's files (see the candidate-loop
-        // gate below). Marker-detected scope (agent omitted) is unaffected.
-        if let Some(name) = agent
-        {
-            tracker.require_installed(Owner::Agent, name)?;
-        }
 
         // The narrowed scope resolves first, so an unknown --lang is reported before anything else.
         let narrowed = lang.is_some() == true || agent.is_some() == true;
@@ -238,12 +230,6 @@ impl TemplateManager
             candidates.keys().filter_map(|target| TemplateManager::extract_skill_name_from_path(target)).collect::<BTreeSet<String>>().into_iter().collect();
         let stale = collect_stale_skill_files(&tracker, workspace, &resolved_skill_names, &candidates, &desired, narrowed);
 
-        // Per-agent installed-ness, probed once: an agent counts as installed when it owns
-        // at least one tracker entry. Never derived from marker dirs (agents create their
-        // own) and never from a per-file lookup, which misses a newly catalogued or
-        // previously deleted file belonging to an agent the user genuinely installed.
-        let installed_agents: BTreeSet<String> = tracker.get_installed_agents().into_iter().collect();
-
         // Classify: refresh unmodified/missing/deleted targets, skip modified or
         // untracked ones (kept with a report; --force overwrites), drop up-to-date copies.
         let mut to_refresh: Vec<(&PathBuf, &ResolvedFile)> = Vec::new();
@@ -254,8 +240,7 @@ impl TemplateManager
         {
             let state =
                 FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(&tracker, target, &source_sha, &entry.provenance))?;
-            let may_create = may_create_missing(entry, target, &tracker, &installed_agents);
-            let bucket = decision::classify_refresh(&state, force, may_create).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
+            let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
             if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
             {
                 origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
@@ -266,14 +251,7 @@ impl TemplateManager
                 | RefreshBucket::UpToDate => up_to_date += 1,
                 | RefreshBucket::SkipModified => skips.modified.push(display_path(target, workspace)),
                 | RefreshBucket::SkipMerged => skips.merged.push(display_path(target, workspace)),
-                | RefreshBucket::SkipChangelog => skips.changelog.push(display_path(target, workspace)),
-                | RefreshBucket::SkipAgent =>
-                {
-                    for owner in &entry.provenance.agent
-                    {
-                        *skips.agent.entry(owner.clone()).or_insert(0) += 1;
-                    }
-                }
+                | RefreshBucket::SkipChangelog => skips.changelog.push(display_path(target, workspace))
             }
         }
 
@@ -337,9 +315,7 @@ struct SkipReport
     /// Merged files whose template changed (`merge` updates, `--force` overwrites)
     merged:    Vec<String>,
     /// Changelog-marker files (`merge` only; `--force` does not override)
-    changelog: Vec<String>,
-    /// Agent files not created per agent that slopctl never installed (`init --agent` adds them)
-    agent:     BTreeMap<String, usize>
+    changelog: Vec<String>
 }
 
 impl SkipReport
@@ -347,10 +323,10 @@ impl SkipReport
     /// Number of skipped files
     fn total(&self) -> usize
     {
-        self.modified.len() + self.merged.len() + self.changelog.len() + self.agent.values().sum::<usize>()
+        self.modified.len() + self.merged.len() + self.changelog.len()
     }
 
-    /// Prints one line per skipped file, and one per agent for the agent files
+    /// Prints one line per skipped file
     fn print(&self, ui: &Ui)
     {
         for path in &self.modified
@@ -364,19 +340,6 @@ impl SkipReport
         for path in &self.changelog
         {
             ui.item(Mark::Skip, &format!("{} (skipped - changelog log preserved; use 'slopctl merge')", path.yellow()));
-        }
-        for (agent, count) in &self.agent
-        {
-            ui.item(
-                Mark::Skip,
-                &format!(
-                    "agent '{}' not installed by slopctl; {} file{} not created (use 'slopctl init --agent {}')",
-                    agent.yellow(),
-                    count,
-                    plural(*count, "", "s"),
-                    agent
-                )
-            );
         }
     }
 }
@@ -429,22 +392,6 @@ fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: 
         ui.item(Mark::Ok, &format!("{} (removed stale)", display_path(target, workspace).red()));
     }
     tracker.save()
-}
-
-/// Returns true when a missing target may be created by a full update
-///
-/// Non-agent files are always created. Agent-category files are gated so that marker
-/// detection alone (the agent app created its own marker dir) cannot conjure prompt or
-/// instruction files for an agent the user never installed. An agent qualifies when it
-/// owns at least one tracker entry; a target that is still tracked itself is restored
-/// regardless, covering a tracked-but-deleted file of any category. Neither side can carry
-/// the `AGENT_ALL` sentinel: `Provenance::new` maps it to an empty owner vector and
-/// `normalize_ownership` strips it from tracker entries, so the set test is sentinel-safe.
-fn may_create_missing(entry: &ResolvedFile, target: &Path, tracker: &FileTracker, installed_agents: &BTreeSet<String>) -> bool
-{
-    entry.provenance.category != "agent" ||
-        tracker.get_metadata(target).is_some() == true ||
-        entry.provenance.agent.iter().any(|owner| installed_agents.contains(owner)) == true
 }
 
 /// Collects tracked skill files of the requested skills that no longer have a template source
