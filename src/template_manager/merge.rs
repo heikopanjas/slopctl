@@ -375,7 +375,7 @@ impl TemplateManager
     /// the provider cannot be set up (unknown name, missing API key)
     pub(super) fn llm_client(&self) -> Result<LlmClient>
     {
-        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
+        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl models --update", e))?;
         let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
         LlmClient::new(Provider::from_name(&provider_name)?, model_name.as_deref(), &catalog, self.env)
     }

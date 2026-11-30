@@ -4,6 +4,29 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, small P2 fixes)
+
+- first batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-03: `config` modes (key, `--set`, `--list`, `--delete`) are
+  mutually exclusive, and `--set` is accepted once
+- SPEC-28: `init --lang` and `--force` help texts describe what they do;
+  unifying `--force` stays with SPEC-41
+- SPEC-35: `update` reports untracked files at catalog targets as "exists
+  but not installed by slopctl", not as local modifications
+- SPEC-42: `remove` drops the entries of missing files only the removed
+  owners had
+- SPEC-43: `remove` and `--purge` normalize every path before deduplicating;
+  catalog paths were resolved against the process working directory, so
+  in tests they were never found and in a workspace behind a symlink they
+  were listed twice
+- SPEC-09: `templates --list` lists each skill once, under its list, marks
+  installed ones, and shows orphaned skills in their own section
+- SPEC-47: model-catalog errors point to `slopctl models --update`
+- SPEC-51: stale comments and README lines fixed (placement, Vibe as a
+  cross-client reader, no `merge --list-models`)
+- SPEC-33 was already resolved; a test now covers it
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, remaining P1 issues)
 
 - track 2.5 of the roadmap; part of the unreleased 25.0.0

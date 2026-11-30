@@ -5,7 +5,8 @@
 //! from `model-defaults.yml` in the global template cache. There is no
 //! compile-time embedded fallback: the catalog is authoritative, matching
 //! `templates.yml` and `agent-defaults.yml`, and callers must handle a missing
-//! or unparsable cache by pointing the user at `slopctl templates --update`.
+//! or unparsable cache by pointing the user at `slopctl models --update`, which refreshes an existing
+//! catalog (`templates --update` only fetches it when it is missing).
 
 use std::path::Path;
 
@@ -81,7 +82,7 @@ pub fn get_endpoint_from_catalog<'a>(catalog: &'a ModelCatalog, provider: &str) 
 ///
 /// Returns an error if `model-defaults.yml` is missing, unreadable, unparsable,
 /// or fails validation. Callers should point the user at
-/// `slopctl templates --update` when this fails.
+/// `slopctl models --update` when this fails.
 pub fn load_model_catalog_from_dir(config_dir: &Path) -> Result<ModelCatalog>
 {
     crate::utils::load_catalog(config_dir, MODEL_DEFAULTS_FILE, validate_model_catalog)

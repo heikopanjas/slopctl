@@ -129,6 +129,8 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 > **Problem.** `config` takes a key, `--set`, `--list` and `--delete` with no clap conflicts. It evaluates them in a fixed order and silently ignores the rest. `--set a b --set c d` produces four values, so nothing is set and help is printed (`main.rs:387`).
 >
 > **Proposal.** Make the four modes mutually exclusive in clap and allow `--set` once.
+>
+> **Resolved in v25.0.0.** The key, `--set`, `--list` and `--delete` conflict in clap, and `--set` is accepted once. `test_config_modes_are_mutually_exclusive`.
 
 ---
 
@@ -644,6 +646,8 @@ Any issue makes the exit code non-zero.
 > **Problem.** `templates --list` treats only top-level skills as template skills (`list.rs:365-375`), so installed language and agent skills appear again as extra "(installed)" entries.
 >
 > **Proposal.** Group skills by the list that defines them and mark which ones are installed.
+>
+> **Resolved in v25.0.0.** `templates --list` lists each skill under the list that defines it, marks installed ones, and shows only skills no list defines any more under "Installed Skills Not in the Catalog". `test_templates_list_shows_each_skill_once_and_marks_installed_ones`.
 
 ### 8.2 `agents` and `models`
 
@@ -665,6 +669,8 @@ Same flags and rules as `templates`.
 > **Proposal.** Fall back to the embedded catalog in `--list`. Point error messages to `slopctl models --update`. Either expose `list_models` (for example `models --list --remote`) or delete it.
 >
 > **`list_models` removed in v23.3.15.** `LlmClient::list_models` and its provider variants had no caller and were deleted together with the client's models endpoint. The `models_endpoint` catalog field stays, because `model-defaults.yml` is shared with slopctl-starter and `models --list` shows it. The `--list` fallback and the error hints are still open.
+>
+> **Resolved in v25.0.0.** No embedded catalog exists by design, so `models --list` without a catalog stays an error; it and every model-catalog error now point to `slopctl models --update`.
 
 ### 8.3 `init`
 
@@ -714,6 +720,8 @@ Pipeline:
 > **Problem.** The `--lang` help says "use merge to add another", but `init --lang` is the documented way to add a language. The `--force` help says "without confirmation", but `init` never prompts. `--force` overwrites modified files but not untracked ones, while `update --force` overwrites both.
 >
 > **Proposal.** Help text: "--lang: language to install (repeat init to add another)", "--force: overwrite modified files and a customized AGENTS.md". Unify `--force` semantics ([SPEC-41](#spec-41)).
+>
+> **Partly resolved in v25.0.0.** The help reads "Programming language or framework to install (repeat init to add another)" and "Reinstall what is already installed, and overwrite files you modified and a customized AGENTS.md". Unifying `--force` stays with [SPEC-41](#spec-41).
 
 > <a id="spec-29"></a>**SPEC-29** · P2 · init
 >
@@ -781,6 +789,8 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 > **Problem.** `update --file` searches only language, integration and agent entries (`template_engine.rs:881-952`). Preamble, principles and mission entries with real file targets can never be selected.
 >
 > **Proposal.** Search every non-fragment entry.
+>
+> **Resolved.** Partial update runs every section entry, preamble, principles and mission included, through the same selector filter (`resolve.rs`); `test_update_file_selects_section_files_with_real_targets` covers a principles file.
 
 > <a id="spec-34"></a>**SPEC-34** · P1 · update
 >
@@ -795,6 +805,8 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 > **Problem.** Bare update reports untracked files at catalog targets as "local modifications preserved", which suggests slopctl installed them.
 >
 > **Proposal.** Report them separately: "exists but not installed by slopctl: <path> (use `--force` to replace it or `slopctl merge` to combine it)".
+>
+> **Resolved in v25.0.0.** `classify_refresh` puts untracked files in `RefreshBucket::SkipUntracked`, reported as "exists but not installed by slopctl; use --force to replace it or 'slopctl merge' to combine it". `test_update_reports_untracked_files_apart_from_modified_ones`.
 
 ### 8.5 `merge`
 
@@ -919,12 +931,16 @@ Copies of catalog skills are never candidates in these three modes: `remove` rec
 > **Problem.** Entries for files that are already missing are never pruned. Their owners are released and they stay with no owners. Because `update` recreates any target that is still tracked (`partial_update.rs:589-592`), a later `update` with the agent's marker present can bring back files of a removed agent.
 >
 > **Proposal.** `remove` drops entries for missing files it would have deleted. `update` never recreates an entry with no owners.
+>
+> **Resolved in v25.0.0.** `remove` drops the entries of missing files that only the removed owners had (`release_owners`). `update` resolves only installed languages and agents since [SPEC-19](#spec-19), so it never brings back a removed agent's file. `test_remove_drops_the_entries_of_files_that_are_already_gone`.
 
 > <a id="spec-43"></a>**SPEC-43** · P2 · remove
 >
 > **Problem.** BoM paths are canonicalized and tracker paths are not (`remove.rs:99` against `:116`). With a symlinked directory in the workspace the same file can appear twice in the list.
 >
 > **Proposal.** Normalize every path through one helper that does not follow symlinks ([SPEC-49](#spec-49)).
+>
+> **Resolved in v25.0.0.** `remove` and `--purge` normalize every candidate and directory with one helper before deduplicating. Catalog paths are joined with the workspace; before, they were resolved against the process's working directory. `test_remove_lists_a_file_once_in_a_workspace_reached_through_a_symlink`. Whether `normalize_path` should follow symlinks stays with [SPEC-49](#spec-49).
 
 ### 8.7 `doctor`
 
@@ -1072,6 +1088,8 @@ The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:23
 >
 >
 > **Proposal.** Fix the comments and README in one docs pass. From now on, this spec is updated in the same change as the behavior.
+>
+> **Resolved in v25.0.0.** The `bom.rs` and `CROSS_CLIENT_SKILL_DIR` comments describe placement and `reads_cross_client_skills`; the README lists Vibe as a cross-client reader and no longer documents `merge --list-models`; AGENTS.md names the section tracker categories.
 
 ### 9.7 Output
 
@@ -1198,28 +1216,28 @@ All issues are open unless marked resolved.
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | validate |
-| [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | clap conflicts |
+| [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | **resolved in v25.0.0** |
 | [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | reject |
 | [SPEC-06](#spec-06) | P2 | skills | identity by `derive_name` vs discovered name | **resolved in v25.0.0** |
 | [SPEC-07](#spec-07) | P2 | catalogs | no git for agents/models; never refreshed | `CatalogSource` everywhere |
 | [SPEC-08](#spec-08) | P2 | verify | unreachable handling and freshness differ | unify |
-| [SPEC-09](#spec-09) | P2 | list | language and agent skills listed twice | group by list |
+| [SPEC-09](#spec-09) | P2 | list | language and agent skills listed twice | **resolved in v25.0.0** |
 | [SPEC-13](#spec-13) | P2 | tracker | unordered, unversioned, all-or-nothing load | BTreeMap, format version |
 | [SPEC-27](#spec-27) | P2 | skills | same-name agent variants duplicate | **resolved in v25.0.0** |
-| [SPEC-28](#spec-28) | P2 | init | wrong help text; `--force` scope | fix text |
+| [SPEC-28](#spec-28) | P2 | init | wrong help text; `--force` scope | help text fixed in v25.0.0; `--force` with SPEC-41 |
 | [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | see box |
-| [SPEC-33](#spec-33) | P2 | update | `--file` misses section entries | search all |
-| [SPEC-35](#spec-35) | P2 | update | untracked reported as modified | separate message |
+| [SPEC-33](#spec-33) | P2 | update | `--file` misses section entries | **resolved** (test in v25.0.0) |
+| [SPEC-35](#spec-35) | P2 | update | untracked reported as modified | **resolved in v25.0.0** |
 | [SPEC-37](#spec-37) | P2 | merge | merges plain copies; exit 0 on failure; stuck partials | see box |
 | [SPEC-41](#spec-41) | P2 | flags | `--force` overloaded | `--yes` and `--force` |
-| [SPEC-42](#spec-42) | P2 | remove | missing entries kept; removed files can return | prune |
-| [SPEC-43](#spec-43) | P2 | remove | mixed canonicalization | one path helper |
+| [SPEC-42](#spec-42) | P2 | remove | missing entries kept; removed files can return | **resolved in v25.0.0** |
+| [SPEC-43](#spec-43) | P2 | remove | mixed canonicalization | **resolved in v25.0.0** |
 | [SPEC-44](#spec-44) | P2 | doctor | wrong hints; missing checks | see box |
 | [SPEC-45](#spec-45) | P2 | doctor --smart | fragile parsing | see box |
-| [SPEC-47](#spec-47) | P2 | models | `--list` fails without file; wrong hints | fallback |
+| [SPEC-47](#spec-47) | P2 | models | `--list` fails without file; wrong hints | **resolved in v25.0.0** |
 | [SPEC-49](#spec-49) | P2 | paths | symlinks canonicalized | lexical normalization |
 | [SPEC-50](#spec-50) | P2 | workspace | no root discovery | search upward |
-| [SPEC-51](#spec-51) | P2 | docs | stale comments and README | docs pass |
+| [SPEC-51](#spec-51) | P2 | docs | stale comments and README | **resolved in v25.0.0** |
 
 ### Suggested order
 

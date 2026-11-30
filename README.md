@@ -790,7 +790,6 @@ slopctl merge --mission "My new mission"         # Use a custom mission for the 
 slopctl merge --preview                          # Write .merged sidecars instead of replacing
 slopctl merge --dry-run                          # Show candidates without calling the LLM
 slopctl merge --verbose                          # Show token usage summary after merging
-slopctl merge --list-models                      # List available models from the resolved provider
 ```
 
 **Options:**
@@ -800,7 +799,6 @@ slopctl merge --list-models                      # List available models from th
 - `--mission` / `-m` - Custom mission statement for the fresh template (use `@filename` to read from a file); stored like `init --mission`, and the stored mission is used when it is left out.
 - `--preview` - Write `.merged` sidecar files instead of replacing originals
 - `--dry-run` / `-n` - Show merge candidates without calling the LLM
-- `--list-models` / `-L` - List available models from the resolved provider
 - `--verbose` / `-v` - Show token usage summary after merging (input/output tokens, stop reason). Warns if any file was truncated due to max token limits.
 
 **Provider priority:** config `merge.provider` > environment auto-detect > error. Set with `slopctl config --set merge.provider <name>` or via API key env vars.
@@ -874,7 +872,7 @@ slopctl models --list
 - `--from` / `-f` - Path or URL used by `--update` and `--verify`
 - `--dry-run` / `-n` - Preview what would be downloaded (requires `--update`)
 
-`templates --update` bootstraps `model-defaults.yml` only when it is missing. Use `merge --list-models` to query the live model list from the resolved provider.
+`templates --update` bootstraps `model-defaults.yml` only when it is missing; `slopctl models --update` refreshes an existing one, and `slopctl models --list` shows it.
 
 ### `config` - Manage Configuration
 
@@ -1472,7 +1470,7 @@ When you run `slopctl init --lang rust`:
 4. Downloads main AGENTS.md template
 5. Merges fragments (mission, principles, skill hints, integration) into AGENTS.md at insertion points
 6. Copies language config files (.rustfmt.toml, .editorconfig) and integration files (UPDATES.md)
-7. Installs language skills (e.g. rust-coding-conventions, rust-build-commands) and top-level skills to `.agents/skills/` (or native agent dirs for Claude/Vibe)
+7. Installs language skills (e.g. rust-coding-conventions, rust-build-commands) and top-level skills to `.agents/skills/` (or native agent dirs for native-only agents such as Claude)
 8. Single AGENTS.md works with all agents
 9. Optional `--agent` adds agent-specific files (e.g. `.cursor/commands/init-session.md`, `.opencode/commands/init-session.md`), agent skills, and creates agent directories (e.g. `.cursor/plans`)
 10. You're ready to start coding with any agent
@@ -1748,8 +1746,8 @@ Add it to the relevant `skills:` section in `templates.yml`, then run `slopctl t
 It depends on how the skill is defined and which agents are installed. See the [slopctl skill routing decisions](#agent-skills) table for the full matrix. In short:
 
 - **No agents installed**: language and top-level skills go to `.agents/skills/`
-- **Cross-client agents** (`cursor`, `codex`, `copilot`, `opencode`, `pi`, `goose`): one shared copy in `.agents/skills/`
-- **Native-only agents** (`claude`, `vibe`, `kiro`, `cline`): one copy in the agent's native workspace dir (e.g. `.claude/skills/`) — these agents do not read `.agents/skills/`
+- **Cross-client agents** (`cursor`, `codex`, `copilot`, `vibe`, `opencode`, `pi`, `goose`): one shared copy in `.agents/skills/`
+- **Native-only agents** (`claude`, `kiro`, `cline`): one copy in the agent's native workspace dir (e.g. `.claude/skills/`) — these agents do not read `.agents/skills/`
 - **Mixed agents**: both the shared `.agents/skills/` copy and native-only copies
 - **Adding or removing an agent**: every skill copy is reconciled against the new set of agents; unedited copies move, copies you modified stay
 - **Agent-specific skills** (`agents.<name>.skills`): always go to that agent's native workspace dir

@@ -88,7 +88,7 @@ impl Provider
     fn default_model<'a>(&self, catalog: &'a ModelCatalog) -> Result<&'a str>
     {
         model_defaults::get_default_model_from_catalog(catalog, self.name())
-            .ok_or_else(|| anyhow::anyhow!("no default model configured for provider '{}'; run slopctl templates --update", self.name()))
+            .ok_or_else(|| anyhow::anyhow!("no default model configured for provider '{}'; run slopctl models --update", self.name()))
     }
 
     /// Returns the base API endpoint URL for chat completions from a specific catalog
@@ -99,7 +99,7 @@ impl Provider
     fn endpoint<'a>(&self, catalog: &'a ModelCatalog) -> Result<&'a str>
     {
         model_defaults::get_endpoint_from_catalog(catalog, self.name())
-            .ok_or_else(|| anyhow::anyhow!("no endpoint configured for provider '{}'; run slopctl templates --update", self.name()))
+            .ok_or_else(|| anyhow::anyhow!("no endpoint configured for provider '{}'; run slopctl models --update", self.name()))
     }
 }
 

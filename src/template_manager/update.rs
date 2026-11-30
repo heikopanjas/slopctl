@@ -283,7 +283,9 @@ pub(super) struct SkipReport
     /// Merged files whose template changed (`merge` updates, `--force` overwrites)
     merged:    Vec<String>,
     /// Changelog-marker files (`merge` only; `--force` does not override)
-    changelog: Vec<String>
+    changelog: Vec<String>,
+    /// Files slopctl did not install at catalog targets (`--force` replaces, `merge` combines)
+    untracked: Vec<String>
 }
 
 impl SkipReport
@@ -291,7 +293,7 @@ impl SkipReport
     /// Number of skipped files
     pub(super) fn total(&self) -> usize
     {
-        self.modified.len() + self.merged.len() + self.changelog.len()
+        self.modified.len() + self.merged.len() + self.changelog.len() + self.untracked.len()
     }
 
     /// Prints one line per skipped file
@@ -308,6 +310,14 @@ impl SkipReport
         for path in &self.changelog
         {
             ui.item(Mark::Skip, &format!("{} (skipped - changelog log preserved; use 'slopctl merge')", path.yellow()));
+        }
+        // Not "local modifications": slopctl never installed these (SPEC-35).
+        for path in &self.untracked
+        {
+            ui.item(
+                Mark::Skip,
+                &format!("{} (skipped - exists but not installed by slopctl; use --force to replace it or 'slopctl merge' to combine it)", path.yellow())
+            );
         }
     }
 }
@@ -361,7 +371,8 @@ pub(super) fn plan_refresh<'a>(
             | RefreshBucket::UpToDate => plan.up_to_date += 1,
             | RefreshBucket::SkipModified => plan.skips.modified.push(display_path(target, workspace)),
             | RefreshBucket::SkipMerged => plan.skips.merged.push(display_path(target, workspace)),
-            | RefreshBucket::SkipChangelog => plan.skips.changelog.push(display_path(target, workspace))
+            | RefreshBucket::SkipChangelog => plan.skips.changelog.push(display_path(target, workspace)),
+            | RefreshBucket::SkipUntracked => plan.skips.untracked.push(display_path(target, workspace))
         }
     }
     for target in stale

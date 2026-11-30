@@ -167,7 +167,9 @@ pub(crate) enum RefreshBucket
     /// Merged file whose template changed; `merge` updates, `--force` overwrites
     SkipMerged,
     /// Changelog-marker file; `merge` only, `--force` does not override
-    SkipChangelog
+    SkipChangelog,
+    /// A file slopctl did not install at a catalog target; `--force` replaces it, `merge` combines it
+    SkipUntracked
 }
 
 /// Decides what a full `update` does with a target
@@ -194,7 +196,8 @@ pub(crate) fn classify_refresh(state: &TargetState, force: bool) -> std::result:
         | FileStatus::Merged if force == true => RefreshBucket::Refresh,
         | FileStatus::Merged => RefreshBucket::SkipMerged,
         | FileStatus::Modified | FileStatus::NotTracked if force == true => RefreshBucket::Refresh,
-        | FileStatus::Modified | FileStatus::NotTracked => RefreshBucket::SkipModified
+        | FileStatus::Modified => RefreshBucket::SkipModified,
+        | FileStatus::NotTracked => RefreshBucket::SkipUntracked
     })
 }
 
