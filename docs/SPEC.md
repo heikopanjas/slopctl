@@ -700,12 +700,12 @@ slopctl init [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [-
 | `-n`, `--dry-run` | Show the plan, write nothing (see [SPEC-48](#spec-48)). |
 
 Pipeline:
-1. If the cache has no baseline, fetch it (with fallback) and fetch the agent and model catalogs. With `--dry-run`, print a message and exit 0.
-2. Fetch layers that are configured but not cached.
+1. If the cache has no baseline, fetch it (with fallback) and fetch the agent and model catalogs. With `--dry-run`, fail with a hint to run `templates --update` first: a dry run never fetches, so it has nothing to preview against (since v25.0.0, [SPEC-29](#spec-29)).
+2. Fetch layers that are configured but not cached. With `--dry-run`, such a layer is an error with the same hint.
 3. Migrate the legacy global tracker if no tracker exists (with `--dry-run`, only report pending entries).
 4. **No-op guard.** Unless `--force`, fail when every requested language and agent is already installed.
-5. Check the baseline `version` (2 to 5).
-6. Resolve files (`resolve_all_files`): sections, language files, integration files, agent directories, instructions and prompts, then agent, language and top-level skills, then hydration. Missing sources are dropped silently.
+5. The strict loader checks the baseline `version` (2 to 5), for every command since v25.0.0; a layer must match it.
+6. Resolve files (`resolve_all_files`): sections, language files, integration files, agent directories, instructions and prompts, then agent, language and top-level skills. A local source missing from the cache is an error (since v25.0.0); a URL file that cannot be downloaded is a warning.
 7. Preflight. Every hard error is collected; one error aborts the run before anything is written.
 
 | Situation | Plan |
@@ -743,6 +743,8 @@ Pipeline:
 > **Problem.** `init --dry-run` with no cached baseline exits 0 without a preview (`main.rs:567-571`). With a newly configured layer it does not fetch the layer, and the strict loader then refuses it, so the dry run fails. Only `init` checks the catalog version, and only the baseline's. Only `init` creates agent `directories`. A missing source is silently dropped in full resolution and a hard error in partial resolution.
 >
 > **Proposal.** Dry runs fetch into a temporary cache when the real one is missing, so they can preview. Version checks happen in the loader for every system. `update` creates missing agent directories for installed agents. A missing source is an error in both modes, with `templates --verify` as the place to find it first.
+>
+> **Resolved in v25.0.0.** A dry run never fetches (decision with user, instead of a temporary cache): `init --dry-run` without a cache, or with a layer that is not fetched or whose configuration changed, fails with a hint to run `templates --update` first. `bom::require_supported_version` runs in the strict loader, so every command checks the baseline version and layers must match it. `update` creates the missing agent directories of its scope (`create_missing_directories`). A local source missing from the cache is an error in full and partial resolution; URL files keep warning in a full run. `test_update_creates_agent_directories_and_fails_on_missing_sources`, `test_init_merges_identical_file_entries_and_fails_on_missing_sources`, `test_fetch_layers_skips_cached_layers_previews_dry_runs_and_reports_failures`.
 
 ### 8.4 `update`
 
@@ -772,7 +774,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
    - Unmodified or Deleted: refresh when the source SHA differs.
    - Merged: up to date while the template is unchanged; otherwise skipped with a `merge` hint, or refreshed with `--force`.
    - Modified or not tracked: refresh only with `--force`.
-6. Write, prune stale copies (modified and merged ones only with `--force`), save the tracker.
+6. Create the missing agent directories of the scope (since v25.0.0; a dry run lists them), write, prune stale copies (modified and merged ones only with `--force`), save the tracker. A local source missing from the cache fails the run; a URL file only warns, since `update` never downloads.
 
 Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_install` over the same target facts. A directory at a target fails both with "target '...' exists as a directory" (until v23.5.1 `update` failed on hashing it instead).
 
@@ -1263,7 +1265,7 @@ All issues are open unless marked resolved.
 | [SPEC-13](#spec-13) | P2 | tracker | unordered, unversioned, all-or-nothing load | **resolved in v25.0.0** |
 | [SPEC-27](#spec-27) | P2 | skills | same-name agent variants duplicate | **resolved in v25.0.0** |
 | [SPEC-28](#spec-28) | P2 | init | wrong help text; `--force` scope | **resolved in v25.0.0** |
-| [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | see box |
+| [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | **resolved in v25.0.0** |
 | [SPEC-33](#spec-33) | P2 | update | `--file` misses section entries | **resolved** (test in v25.0.0) |
 | [SPEC-35](#spec-35) | P2 | update | untracked reported as modified | **resolved in v25.0.0** |
 | [SPEC-37](#spec-37) | P2 | merge | merges plain copies; exit 0 on failure; stuck partials | **resolved in v25.0.0** |

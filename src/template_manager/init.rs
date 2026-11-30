@@ -41,7 +41,7 @@ impl TemplateManager
 {
     /// Installs a language and/or agent into the workspace (`slopctl init`)
     ///
-    /// Checks the template version, then resolves and installs the requested files.
+    /// Loads the catalogs (which checks their version), then resolves and installs the requested files.
     ///
     /// # Arguments
     ///
@@ -84,35 +84,23 @@ impl TemplateManager
         // A given mission is stored for later runs; without one the stored mission applies (SPEC-16).
         let mission = self.mission(options.mission, options.dry_run)?;
         let options = &UpdateOptions { mission: mission.as_deref(), ..*options };
-        let config = crate::bom::TemplateConfig::load(&self.config_dir)?;
-        let version = config.version;
-
-        match version
+        // The strict loader checks the catalog version of every system (SPEC-29).
+        let catalogs = self.catalogs()?;
+        if options.lang.is_some() && options.agent.is_some()
         {
-            | 1 => Err(anyhow::anyhow!(
-                "V1 templates are no longer supported. Migrate to V5: slopctl config --set templates.uri https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"
-            )),
-            | 2..=5 =>
-            {
-                if options.lang.is_some() && options.agent.is_some()
-                {
-                    self.ui.info("Installing language setup + agent-specific files");
-                }
-                else if options.lang.is_some()
-                {
-                    self.ui.info("Installing language setup");
-                }
-                else
-                {
-                    self.ui.info("Installing agent-specific files");
-                }
-
-                let catalogs = self.catalogs()?;
-                let engine = TemplateEngine::new(self);
-                self.install(&engine, options, &catalogs)
-            }
-            | _ => Err(anyhow::anyhow!("Unsupported template version: {}. Please update slopctl to the latest version.", version))
+            self.ui.info("Installing language setup + agent-specific files");
         }
+        else if options.lang.is_some()
+        {
+            self.ui.info("Installing language setup");
+        }
+        else
+        {
+            self.ui.info("Installing agent-specific files");
+        }
+
+        let engine = TemplateEngine::new(self);
+        self.install(&engine, options, &catalogs)
     }
 
     fn push_parent_conflict(conflicts: &mut Vec<String>, path: &Path)

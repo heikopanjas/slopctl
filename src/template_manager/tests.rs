@@ -201,9 +201,13 @@ fn test_fetch_layers_skips_cached_layers_previews_dry_runs_and_reports_failures(
     config.save_workspace(&manager.workspace)?;
     let layer_dir = template_layer::layer_cache_dir(&manager.config_dir, "fake-layer");
 
-    manager.fetch_layers(true, true)?;
+    manager.fetch_layers(false, true)?;
     assert!(layer_dir.exists() == false, "a dry run fetches nothing");
+    // Regression (SPEC-29): init --dry-run went on with an unfetched layer and failed in the loader.
+    let init_preview = manager.fetch_layers(true, true);
+    assert!(init_preview.is_err_and(|e| e.to_string().contains("a dry run does not fetch it")) == true);
     manager.fetch_layers(true, false)?;
+    manager.fetch_layers(true, true)?;
     assert!(layer_dir.join("templates.yml").is_file() == true);
     fs::remove_file(source.path().join("templates.yml"))?;
     manager.fetch_layers(true, false)?;

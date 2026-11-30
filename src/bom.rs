@@ -488,6 +488,32 @@ pub fn skill_source_conflicts(config: &TemplateConfig) -> Vec<SkillSourceConflic
         .collect()
 }
 
+/// The `templates.yml` versions this slopctl reads
+pub const SUPPORTED_VERSIONS: std::ops::RangeInclusive<u32> = 2..=5;
+
+/// Fails unless slopctl reads `templates.yml` version `version`
+///
+/// The strict catalog loader checks it, so every command that installs or refreshes files does,
+/// not only `init` (SPEC-29); a layer must match the baseline's version.
+///
+/// # Errors
+///
+/// Returns an error pointing to the V5 catalog for version 1, or to a newer slopctl otherwise
+pub fn require_supported_version(version: u32) -> Result<()>
+{
+    require!(
+        version != 1,
+        Err(anyhow::anyhow!(
+        "V1 templates are no longer supported. Migrate to V5: slopctl config --set templates.uri https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"
+    ))
+    );
+    require!(
+        SUPPORTED_VERSIONS.contains(&version) == true,
+        Err(anyhow::anyhow!("Unsupported template version: {}. Please update slopctl to the latest version.", version))
+    );
+    Ok(())
+}
+
 /// Rejects a catalog whose shared skill lists define one skill name with several sources
 ///
 /// # Errors

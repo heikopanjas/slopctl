@@ -538,7 +538,8 @@ slopctl init --lang rust --dry-run
 - Tracked files with local modifications that add no new owners are skipped (local version kept); `merge` is their update path, `--force` overwrites
 - **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint to combine it with `slopctl merge`, move it aside, or replace it with `--force`. slopctl never records your existing files on its own, so no command overwrites or deletes them without `--force`
 - If `--force` is specified, overwrites local files regardless of modifications, except changelog-marker files and symbolic links
-- If `--dry-run` is specified, shows what would be created/modified without making changes
+- If `--dry-run` is specified, shows what would be created/modified without making changes. A dry run never downloads: without a template cache, or with a template layer that is not fetched yet, it stops with a hint to run `slopctl templates --update` first
+- A template file the cache does not have stops `init` and `update` with a hint to run `slopctl templates --verify`, which lists missing files; a URL file that cannot be downloaded is only a warning
 - Files are placed according to `templates.yml` configuration with placeholder resolution:
   - `$workspace` resolves to current directory
 - Merges language-specific and integration fragments into AGENTS.md
@@ -831,7 +832,7 @@ slopctl merge --verbose                          # Show token usage summary afte
 
 ### `update` - Refresh Installed Templates
 
-Refresh installed templates from the **local global template cache**. Without selectors, `slopctl update` refreshes the whole workspace: every installed language and agent is resolved, missing or deleted tracked files are restored, unmodified files are brought up to the cached template state, and locally modified or untracked files are skipped with a report (use `--force` to overwrite them). With `--file`/`--skill` selectors it refreshes only the selected targets.
+Refresh installed templates from the **local global template cache**. Without selectors, `slopctl update` refreshes the whole workspace: every installed language and agent is resolved, missing or deleted tracked files are restored, missing agent directories (an agent's `directories`) are created, unmodified files are brought up to the cached template state, and locally modified or untracked files are skipped with a report (use `--force` to overwrite them). With `--file`/`--skill` selectors it refreshes only the selected targets.
 
 Run `slopctl templates --update` first to refresh the global catalog (including URL-based skills cached under `skills/<name>/`). The `update` command never fetches from GitHub or other remote sources; it copies only the selected targets from that cache into the workspace.
 

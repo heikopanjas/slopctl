@@ -169,20 +169,27 @@ impl TemplateEngine
         downloaded.map(|()| temp_path)
     }
 
-    /// Resolves a catalog file source to a local path; `None` for a file the cache does not have
+    /// Resolves a catalog file source to a local path
+    ///
+    /// A file the cache does not have is an error in every run, full or partial (SPEC-29);
+    /// `templates --verify` reports it first.
     ///
     /// # Errors
     ///
     /// Returns an error if a URL source cannot be downloaded or `local_cache_only` forbids the
-    /// download, or if `require_cached` is set and the file is missing from the cache
-    fn source_file(&self, source: &str, temp_path: &Path, local_cache_only: bool, require_cached: bool) -> Result<Option<PathBuf>>
+    /// download, or if the file is missing from the cache
+    fn source_file(&self, source: &str, temp_path: &Path, local_cache_only: bool) -> Result<PathBuf>
     {
-        let path = self.resolve_source_to_path(source, temp_path, local_cache_only)?;
-        require!(
-            path.exists() == true || require_cached == false,
-            Err(anyhow::anyhow!("Template file '{}' not found in local template cache. Run 'slopctl templates --update' first.", source))
-        );
-        Ok(Some(path).filter(|path| path.exists() == true))
+        self.resolve_source_to_path(source, temp_path, local_cache_only).and_then(|path| {
+            require!(
+                path.exists() == true,
+                Err(anyhow::anyhow!(
+                    "Template file '{}' not found in local template cache. Run 'slopctl templates --verify' to list missing files, then 'slopctl templates --update'.",
+                    source
+                ))
+            );
+            Ok(path)
+        })
     }
 
     /// `(skill name, source)` pairs to install for a skill definition
@@ -269,13 +276,12 @@ impl TemplateEngine
         let local_cache_only = options.local_cache_only;
         let partial_files = options.partial.map(|partial| partial.files);
         let mut run = Resolution { requested: options.partial.map(|partial| partial.skills), local_cache_only, files: Vec::new() };
-        // A partial refresh reports a file missing from the cache; a full run installs what the cache has.
-        let require_cached = options.partial.is_some() == true && local_cache_only == true;
 
         // The installed set after this run: the installed languages and agents plus the run's own.
         let languages = with_requested(options.installed_languages, options.lang);
         let agents = with_requested(options.installed_agents, options.agent);
         let mut process_errors: Vec<String> = Vec::new();
+        let mut missing_sources: Vec<String> = Vec::new();
         {
             let mut process_entry = |source: &str, target: &str, category: &str, lang: &str, agent: &str| {
                 let target_path = self.resolve(target);
@@ -283,12 +289,11 @@ impl TemplateEngine
                 {
                     return;
                 }
-                match self.source_file(source, temp_path, local_cache_only, require_cached)
+                match self.source_file(source, temp_path, local_cache_only)
                 {
-                    | Ok(Some(source_path)) if target.starts_with("$instructions") == true => fragments.push((source_path, category.to_string())),
-                    | Ok(Some(source_path)) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
-                    | Ok(None) =>
-                    {}
+                    | Ok(source_path) if target.starts_with("$instructions") == true => fragments.push((source_path, category.to_string())),
+                    | Ok(source_path) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
+                    | Err(e) if github::is_url(source) == false => missing_sources.push(format!("Failed to resolve {}: {}", source, e)),
                     | Err(e) => process_errors.push(format!("Failed to resolve {}: {}", source, e))
                 }
             };
@@ -341,7 +346,12 @@ impl TemplateEngine
         fragments.retain(|fragment| seen_fragments.insert(fragment.clone()) == true);
 
         // A partial refresh fails on any unresolvable selected file; a full run warns and goes on.
-        require!(options.partial.is_none() == true || process_errors.is_empty() == true, Err(anyhow::anyhow!("{}", process_errors.join("\n"))));
+        // A catalog file missing from the cache fails every run instead of being left out (SPEC-29). A
+        // URL source that cannot be fetched only warns in a full run: update never downloads.
+        if missing_sources.is_empty() == false || (options.partial.is_some() == true && process_errors.is_empty() == false)
+        {
+            return Err(anyhow::anyhow!("{}", missing_sources.into_iter().chain(process_errors).collect::<Vec<_>>().join("\n")));
+        }
         for err in &process_errors
         {
             self.ui.warn(&err.yellow().to_string());

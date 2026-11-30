@@ -91,7 +91,7 @@ impl TemplateManager
         };
 
         // Version range
-        if (2..=5).contains(&config.version) == true
+        if bom::SUPPORTED_VERSIONS.contains(&config.version) == true
         {
             self.ui.item(Mark::Ok, &format!("version: {}", config.version));
         }

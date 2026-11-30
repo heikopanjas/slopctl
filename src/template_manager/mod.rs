@@ -185,11 +185,12 @@ impl TemplateManager
     /// # Arguments
     ///
     /// * `only_missing` - Skip layers whose cache matches their configuration
-    /// * `dry_run` - Only report what would be fetched
+    /// * `dry_run` - Only report what would be fetched; with `only_missing`, a layer that needs fetching is an error
     ///
     /// # Errors
     ///
-    /// Returns an error if the layer configuration is invalid or a fetch fails
+    /// Returns an error if the layer configuration is invalid, a fetch fails, or `init --dry-run`
+    /// finds a layer it would have to fetch
     pub fn fetch_layers(&self, only_missing: bool, dry_run: bool) -> Result<()>
     {
         for (spec, scope) in EffectiveConfig::configured_layers(self.global_dir.as_deref(), &self.workspace)?
@@ -199,6 +200,14 @@ impl TemplateManager
             if only_missing == true && current == true
             {
                 self.ui.ok(&format!("Template layer '{}' is cached", spec.id.green()));
+            }
+            // `init --dry-run` previews against the cache and never fetches, so it cannot preview a layer it lacks (SPEC-29).
+            else if only_missing == true && dry_run == true
+            {
+                return Err(anyhow::anyhow!(
+                    "Template layer '{}' is not fetched or its configuration changed; a dry run does not fetch it. Run 'slopctl templates --update' first.",
+                    spec.id
+                ));
             }
             else if dry_run == true
             {

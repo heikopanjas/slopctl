@@ -383,7 +383,9 @@ fn test_init_downloads_missing_templates_and_installs() -> Result<()>
     let mut manager = temp_manager(&dir);
     let source = catalog_source(true)?;
 
-    run_args(&manager, &["init", "--lang", "Rust++", "--dry-run"])?;
+    // Regression (SPEC-29): without a cache the dry run exited 0 with nothing to show.
+    let preview = run_args(&manager, &["init", "--lang", "Rust++", "--dry-run"]);
+    assert!(preview.is_err_and(|e| e.to_string().contains("No template cache to preview against")) == true);
     assert!(manager.has_global_templates() == false);
     assert!(run_args(&manager, &["init", "--agent", "bogus"]).is_err() == true, "the default source is offline");
 
