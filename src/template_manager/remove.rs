@@ -189,6 +189,13 @@ fn scan_skill_dirs(dir: &Path, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>
     }
 }
 
+/// Releases each owner on every tracker entry; true when any entry had one of them
+fn release_owners(tracker: &mut FileTracker, owners: &[(Owner, String)]) -> bool
+{
+    // Not `any`: every owner must be released, not only the first one found.
+    owners.iter().filter(|(kind, name)| tracker.clear_owner(*kind, name) == true).count() > 0
+}
+
 /// Deletes a file and drops its tracker entry; a failure is reported and keeps the entry
 fn delete_tracked_file(ui: &Ui, file: &Path, tracker: &mut FileTracker) -> bool
 {
@@ -247,6 +254,17 @@ impl TemplateManager
             self.ui.warnings(&[mismatch.to_string()]);
         }
         let remove_all = agent.is_none() && lang.is_none();
+        // The owners this run releases: the named agent and language, or with --all every
+        // installed agent (languages keep their files and stay installed). Released in every
+        // outcome except a dry run or a declined prompt (SPEC-38).
+        let owners: Vec<(Owner, String)> = if remove_all == true
+        {
+            file_tracker.get_installed_agents().into_iter().map(|name| (Owner::Agent, name)).collect()
+        }
+        else
+        {
+            [(Owner::Lang, lang), (Owner::Agent, agent)].into_iter().filter_map(|(kind, name)| name.map(|name| (kind, name.to_string()))).collect()
+        };
 
         let mut removal = Removal::default();
         // Directories of the agent being removed; tracked files inside them go with the agent.
@@ -282,6 +300,12 @@ impl TemplateManager
         if files_to_remove.is_empty() == true && dirs.is_empty() == true && changelog_kept.is_empty() == true && kept.is_empty() == true
         {
             self.ui.info(&format!("No files found for {} in current directory", description));
+            // Files deleted by hand must not leave their owner installed forever.
+            if dry_run == false && release_owners(&mut file_tracker, &owners) == true
+            {
+                file_tracker.save()?;
+                self.ui.ok(&format!("Released the tracker ownership of {}", description));
+            }
             return Ok(());
         }
 
@@ -312,13 +336,12 @@ impl TemplateManager
             return Ok(());
         }
 
-        let owners: Vec<(Owner, &str)> = [(Owner::Lang, lang), (Owner::Agent, agent)].into_iter().filter_map(|(kind, name)| name.map(|name| (kind, name))).collect();
         let mut removed_count = 0;
         for file in &files_to_remove
         {
-            for &(kind, name) in &owners
+            for (kind, name) in &owners
             {
-                file_tracker.release_owner(file, kind, name);
+                file_tracker.release_owner(file, *kind, name);
             }
 
             // Tracked files that physically live inside the agent's directory tree are
@@ -348,10 +371,7 @@ impl TemplateManager
 
         // Main AGENTS.md stays on disk during normal remove operations, so release
         // ownership there explicitly even when it was not in the deletion candidate list.
-        for &(kind, name) in &owners
-        {
-            file_tracker.clear_owner(kind, name);
-        }
+        release_owners(&mut file_tracker, &owners);
 
         file_tracker.save()?;
         remove_empty_dirs(&self.ui, &dirs);
@@ -601,6 +621,12 @@ impl TemplateManager
         if files_to_purge.is_empty() == true && agents_md_skipped == false && changelog_skipped.is_empty() == true && kept.is_empty() == true
         {
             self.ui.info("No slopctl files found to purge");
+            // Entries of files deleted by hand would otherwise keep their owners installed (SPEC-38).
+            if dry_run == false && file_tracker.release_all() == true
+            {
+                file_tracker.save()?;
+                self.ui.ok("Dropped the tracker entries of files that are already gone");
+            }
             return Ok(());
         }
 
@@ -639,6 +665,8 @@ impl TemplateManager
             .inspect(|file| self.ui.info(&format!("Removing {}", file.display().to_string().yellow())))
             .filter(|file| delete_tracked_file(&self.ui, file, &mut file_tracker) == true)
             .count();
+        // Kept files stay recorded without owners, so nothing counts as installed afterwards.
+        file_tracker.release_all();
         file_tracker.save()?;
 
         remove_empty_dirs(&self.ui, &agent_defaults::all_workspace_marker_dirs(&catalogs.agents, current_dir));

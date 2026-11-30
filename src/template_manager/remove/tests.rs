@@ -1138,3 +1138,157 @@ fn test_keep_reason_covers_every_status_and_force()
         assert_eq!(keep_reason(status, force), expected, "{:?} with force {}", status, force);
     }
 }
+
+// ── SPEC-38: owners are released in every mode ───────────────────────────
+
+/// A workspace whose AGENTS.md is owned by `CppScript`, `bogus` and `fake`, plus a tracked
+/// `.bogus/instructions.md` that exists only when `with_agent_file` is set
+///
+/// Returns `(data_dir, workspace, agents_md)`.
+fn workspace_with_owned_agents_md(agents_md_content: &str, with_agent_file: bool) -> anyhow::Result<(tempfile::TempDir, tempfile::TempDir, PathBuf)>
+{
+    let data_dir = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    write_synthetic_agent_defaults(data_dir.path(), &[("bogus", false, None, None), ("fake", false, None, None)])?;
+
+    let agents_md = workspace.path().join("AGENTS.md");
+    fs::write(&agents_md, agents_md_content)?;
+    let agent_file = workspace.path().join(".bogus/instructions.md");
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    for agent in ["bogus", "fake"]
+    {
+        tracker.record_installation(&agents_md, FileTracker::calculate_sha256(&agents_md)?, 5, "CppScript".into(), agent.into(), "main".into());
+    }
+    if with_agent_file == true
+    {
+        fs::create_dir_all(workspace.path().join(".bogus"))?;
+        fs::write(&agent_file, "instructions")?;
+    }
+    tracker.record_installation(&agent_file, FileTracker::calculate_sha256_bytes(b"instructions"), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
+    tracker.record_installation(&workspace.path().join(".editorconfig"), "sha".into(), 5, "CppScript".into(), AGENT_ALL.into(), "language".into());
+    tracker.save()?;
+    Ok((data_dir, workspace, agents_md))
+}
+
+fn tracker_of(workspace: &std::path::Path) -> anyhow::Result<FileTracker>
+{
+    FileTracker::new(workspace, crate::test_support::fixed_now)
+}
+
+#[test]
+fn test_remove_all_releases_every_agent_owner() -> anyhow::Result<()>
+{
+    let (data_dir, workspace, agents_md) = workspace_with_owned_agents_md("# Agents\n<!-- SLOPCTL-TEMPLATE -->\n", true)?;
+    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+
+    manager.remove(None, None, true, false, &mut ScriptedPrompt::default())?;
+
+    let tracker = tracker_of(workspace.path())?;
+    assert!(tracker.get_installed_agents().is_empty() == true, "AGENTS.md must not keep agent owners after --all");
+    assert_eq!(tracker.get_installed_languages(), vec!["CppScript".to_string()], "--all keeps languages installed");
+    assert!(agents_md.exists() == true, "--all keeps AGENTS.md");
+    Ok(())
+}
+
+#[test]
+fn test_remove_releases_owners_when_the_files_are_already_gone() -> anyhow::Result<()>
+{
+    let (data_dir, workspace, _agents_md) = workspace_with_owned_agents_md("# Agents\n", false)?;
+    let mut manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let captured = crate::test_support::capture(&mut manager);
+
+    manager.remove(Some("bogus"), Some("CppScript"), true, true, &mut ScriptedPrompt::default())?;
+    assert_eq!(tracker_of(workspace.path())?.get_installed_agents(), vec!["bogus".to_string(), "fake".to_string()], "a dry run releases nothing");
+    assert!(captured.out.take().contains("Released") == false);
+
+    manager.remove(Some("bogus"), Some("CppScript"), true, false, &mut ScriptedPrompt::default())?;
+    let out = captured.out.take();
+    assert!(out.contains("No files found for") == true, "got: {}", out);
+    assert!(out.contains("Released the tracker ownership of") == true, "got: {}", out);
+    let tracker = tracker_of(workspace.path())?;
+    assert_eq!(tracker.get_installed_agents(), vec!["fake".to_string()], "the hand-deleted agent is no longer installed");
+    assert!(tracker.get_installed_languages().is_empty() == true, "the hand-deleted language is no longer installed");
+
+    manager.remove(Some("bogus"), None, true, false, &mut ScriptedPrompt::default())?;
+    assert!(captured.out.take().contains("Released") == false, "nothing left to release");
+
+    let empty = tempfile::TempDir::new()?;
+    crate::test_support::manager_in(data_dir.path().to_path_buf(), empty.path()).remove(Some("bogus"), None, true, false, &mut ScriptedPrompt::default())?;
+    assert!(empty.path().join(crate::file_tracker::SLOPCTL_DIR).exists() == false, "no tracker is written when nothing was installed");
+    Ok(())
+}
+
+#[test]
+fn test_remove_purge_resets_the_tracker_to_the_kept_files() -> anyhow::Result<()>
+{
+    let (data_dir, workspace, agents_md) = workspace_with_owned_agents_md("# My own instructions\n", true)?;
+    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+
+    manager.remove_purge(false, false, &mut ScriptedPrompt::answering(&[true]))?;
+
+    assert!(agents_md.exists() == true, "a customized AGENTS.md is kept without --force");
+    let tracker = tracker_of(workspace.path())?;
+    let entries: Vec<PathBuf> = tracker.get_entries().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(entries, vec![PathBuf::from("AGENTS.md")], "entries of deleted and missing files are dropped");
+    assert!(tracker.get_installed_agents().is_empty() == true && tracker.get_installed_languages().is_empty() == true, "nothing counts as installed");
+    Ok(())
+}
+
+#[test]
+fn test_remove_purge_drops_entries_when_every_file_is_already_gone() -> anyhow::Result<()>
+{
+    let data_dir = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    write_synthetic_agent_defaults(data_dir.path(), &[("bogus", false, None, None)])?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    tracker.record_installation(&workspace.path().join(".bogus/instructions.md"), "sha".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
+    tracker.save()?;
+    let mut manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
+    let captured = crate::test_support::capture(&mut manager);
+
+    manager.remove_purge(true, true, &mut ScriptedPrompt::default())?;
+    assert_eq!(tracker_of(workspace.path())?.get_installed_agents(), vec!["bogus".to_string()], "a dry run changes nothing");
+
+    manager.remove_purge(true, false, &mut ScriptedPrompt::default())?;
+    let out = captured.out.take();
+    assert!(out.contains("No slopctl files found to purge") == true && out.contains("Dropped the tracker entries") == true, "got: {}", out);
+    assert!(tracker_of(workspace.path())?.get_entries().is_empty() == true);
+
+    manager.remove_purge(true, false, &mut ScriptedPrompt::default())?;
+    assert!(captured.out.take().contains("Dropped") == false, "nothing left to drop");
+
+    let empty = tempfile::TempDir::new()?;
+    crate::test_support::manager_in(data_dir.path().to_path_buf(), empty.path()).remove_purge(true, false, &mut ScriptedPrompt::default())?;
+    assert!(empty.path().join(crate::file_tracker::SLOPCTL_DIR).exists() == false, "no tracker is written for an untracked workspace");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_remove_reports_a_tracker_it_cannot_save_after_releasing_owners() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let (data_dir, workspace, _agents_md) = workspace_with_owned_agents_md("# Agents\n", false)?;
+    let purge_workspace = tempfile::TempDir::new()?;
+    let mut tracker = FileTracker::new(purge_workspace.path(), crate::test_support::fixed_now)?;
+    tracker.record_installation(&purge_workspace.path().join("gone.md"), "sha".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
+    tracker.save()?;
+    let tracker_files = [workspace.path(), purge_workspace.path()].map(|dir| dir.join(crate::file_tracker::SLOPCTL_DIR).join("tracker.yml"));
+
+    for file in &tracker_files
+    {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
+    }
+    let remove =
+        crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path()).remove(Some("bogus"), None, true, false, &mut ScriptedPrompt::default());
+    let purge = crate::test_support::manager_in(data_dir.path().to_path_buf(), purge_workspace.path()).remove_purge(true, false, &mut ScriptedPrompt::default());
+    for file in &tracker_files
+    {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644))?;
+    }
+
+    assert!(remove.is_err() == true, "releasing owners of hand-deleted files saves the tracker");
+    assert!(purge.is_err() == true, "dropping entries of hand-deleted files saves the tracker");
+    Ok(())
+}

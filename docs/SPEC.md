@@ -829,7 +829,7 @@ Every mode passes its candidates through one gate before deleting (`split_user_o
 | `--source ID` | tracked files with `origin == ID` | always, except changelog-protected; entries for missing files are dropped |
 | `--purge` | every agent's catalog files; every tracker entry; every skill directory; AGENTS.md | always, except customized AGENTS.md and changelog-protected files without `--force`; empty marker directories removed |
 
-After `--agent` or `--lang`, the owner is released on every tracker entry.
+After `--agent` or `--lang`, the owner is released on every tracker entry; `--all` releases every installed agent. This also happens when no files are left to delete. `--purge` drops the entries of files that are gone and clears every owner of the files it kept. Dry runs and a declined prompt release nothing (since v24.0.2, [SPEC-38](#spec-38)).
 
 > <a id="spec-39"></a>**SPEC-39** · P0 · remove · *verified*
 >
@@ -854,6 +854,8 @@ After `--agent` or `--lang`, the owner is released on every tracker entry.
 >
 >
 > **Proposal.** Owner release runs in every mode, before the early return, and `--purge` deletes the tracker (or resets it to the kept files with no owners).
+>
+> **Resolved in v24.0.2.** `remove` builds its owner list before collecting files: the named agent and language, or with `--all` every installed agent (languages keep their files and stay installed). The "No files found" return releases them too and saves the tracker only when something changed, so a workspace without a tracker gets none. `--purge` resets the tracker to the kept files with no owners (`FileTracker::release_all`), also when nothing was left to purge. `FileTracker::clear_owner` now reports whether it released anything. Tests: `test_remove_all_releases_every_agent_owner`, `test_remove_releases_owners_when_the_files_are_already_gone`, `test_remove_purge_resets_the_tracker_to_the_kept_files`, `test_remove_purge_drops_entries_when_every_file_is_already_gone`.
 
 > <a id="spec-40"></a>**SPEC-40** · P1 · remove
 >
@@ -1136,7 +1138,7 @@ All issues are open unless marked resolved.
 | [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
 | [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | duplicate-target check |
 | [SPEC-36](#spec-36) | P1 | merge | no language fallback | all installed languages |
-| [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | release in every mode |
+| [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | **resolved in v24.0.2** |
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | compute plan once |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | tracker only, read-only |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
@@ -1167,7 +1169,7 @@ All issues are open unless marked resolved.
 ### Suggested order
 
 1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
-2. **One definition of installed** (10.1): [SPEC-19](#spec-19), [SPEC-46](#spec-46), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38).
+2. **One definition of installed** (10.1): [SPEC-19](#spec-19), [SPEC-46](#spec-46), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38) (done).
 3. **Skill placement** (10.2): [SPEC-18](#spec-18) (done), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27). This is a MAJOR version because skill ownership in the tracker changes meaning.
 4. **URL skills and identity**: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).
 5. **AGENTS.md**: [SPEC-15](#spec-15), [SPEC-16](#spec-16), [SPEC-17](#spec-17), [SPEC-36](#spec-36).

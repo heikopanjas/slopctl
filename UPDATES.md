@@ -4,6 +4,25 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v24.0.2, remove releases owners in every mode)
+
+- SPEC-38 resolved: `remove --all` releases every installed agent, so
+  AGENTS.md no longer keeps agent owners and `init --agent` works again
+  afterwards; languages keep their files and stay installed
+- `remove --agent`/`--lang` release the owner also when no files are
+  left ("No files found"), so a language or agent whose files were
+  deleted by hand no longer stays installed forever
+- `remove --purge` drops the tracker entries of missing files and keeps
+  the files it preserved without owners (`FileTracker::release_all`),
+  also when there was nothing left to purge
+- early returns save the tracker only when something changed; dry runs
+  and a declined prompt release nothing
+- `FileTracker::clear_owner` returns whether it released anything; it
+  and `release_owners` count with `filter` because `any` would stop at
+  the first match and leave later owners in place
+- rationale: track 2.1 of the roadmap, one definition of installed
+- version bump: 24.0.1 to 24.0.2 (PATCH - bug fix)
+
 ### 2026-11-30 (v24.0.1, update --lang requires an installed language)
 
 - SPEC-31 resolved: `update --lang L` and `update --file`/`--skill
