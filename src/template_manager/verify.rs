@@ -10,42 +10,19 @@ use owo_colors::OwoColorize;
 use super::{CatalogSource, TemplateManager};
 use crate::{
     Result,
-    agent_overlay::{EffectiveCatalogs, configured_layers, load_effective_catalogs},
+    agent_overlay::EffectiveCatalogs,
     bom::{self, TemplateConfig},
-    config::LayerSpec,
+    config::{EffectiveConfig, LayerSpec},
     git,
-    github::{download_file, is_github_url, is_url, parse_github_url},
-    template_engine::load_template_config,
-    template_layer::{self, SourceManifest}
+    github::{GitHub, is_github_url, is_url, parse_github_url},
+    template_layer::{self, SourceManifest},
+    ui::{Mark, Ui},
+    utils::{plural, sorted_keys}
 };
 
 impl TemplateManager
 {
-    /// Verify local templates for YAML validity, file integrity, and source freshness
-    ///
-    /// Runs four sequential checks and prints results:
-    /// - **C – YAML structure**: parses `templates.yml`, validates version and required fields
-    /// - **A – Local file integrity**: every source file/directory declared in `templates.yml` must exist in the local template cache
-    /// - **L – Template layers**: per configured layer, cache state, structure, file integrity and freshness, plus the override report
-    /// - **D – Agent catalogs**: every agent must be in both `templates.yml` and `agent-defaults.yml`; overlay agents are listed and their sources and targets checked
-    /// - **B – Source freshness**: downloads (or reads) `templates.yml` from the configured source and compares its content with the local copy
-    ///
-    /// Returns `Ok(())` when all checks pass, or `Err` (non-zero exit) if any issue is found.
-    ///
-    /// # Arguments
-    ///
-    /// * `source` - URL or local path used as the template source for the freshness check
-    ///
-    /// # Errors
-    ///
-    /// Returns an error summarising the number of issues found, or an I/O error if a
-    /// critical operation fails before verification can complete.
-    pub fn verify(&self, source: &str) -> Result<()>
-    {
-        self.verify_from(&CatalogSource::uri(source))
-    }
-
-    /// [`Self::verify`] against a source with optional git `ref` and subdirectory `path`
+    /// Verifies the template cache against a source with optional git `ref` and subdirectory `path`
     ///
     /// # Errors
     ///
@@ -56,9 +33,9 @@ impl TemplateManager
 
         if self.has_global_templates() == false
         {
-            eprintln!("{} Global templates not installed", "✗".red());
-            eprintln!("{} Run: slopctl templates --update", "→".blue());
-            return Err(anyhow::anyhow!("Verification found 1 issue(s)"));
+            self.ui.error("Global templates not installed");
+            self.ui.hint("Run: slopctl templates --update");
+            return Err(anyhow::anyhow!("Verification found 1 issue"));
         }
 
         // Section C: YAML structure
@@ -79,15 +56,15 @@ impl TemplateManager
         // Section B: Source freshness
         self.verify_source_freshness(source, &mut issues);
 
-        println!();
+        self.ui.blank();
         if issues.is_empty() == true
         {
-            println!("{} All checks passed", "✓".green());
+            self.ui.ok("All checks passed");
             Ok(())
         }
         else
         {
-            Err(anyhow::anyhow!("Verification found {} issue(s)", issues.len()))
+            Err(anyhow::anyhow!("Verification found {} issue{}", issues.len(), plural(issues.len(), "", "s")))
         }
     }
 
@@ -97,14 +74,14 @@ impl TemplateManager
     /// or `None` when parsing fails (further checks are skipped).
     fn verify_yaml_structure(&self, issues: &mut Vec<String>) -> Option<TemplateConfig>
     {
-        println!("{} YAML structure", "→".blue());
+        self.ui.info("YAML structure");
 
-        let config = match load_template_config(&self.config_dir)
+        let config = match TemplateConfig::load(&self.config_dir)
         {
             | Ok(c) => c,
             | Err(e) =>
             {
-                println!("  {} templates.yml: {}", "✗".red(), e);
+                self.ui.item(Mark::Fail, &format!("templates.yml: {}", e));
                 issues.push(format!("templates.yml parse error: {}", e));
                 return None;
             }
@@ -113,13 +90,11 @@ impl TemplateManager
         // Version range
         if (2..=5).contains(&config.version) == true
         {
-            println!("  {} version: {}", "✓".green(), config.version);
+            self.ui.item(Mark::Ok, &format!("version: {}", config.version));
         }
         else
         {
-            let msg = format!("unsupported version: {}", config.version);
-            println!("  {} {}", "✗".red(), msg);
-            issues.push(msg);
+            fail(&self.ui, issues, format!("unsupported version: {}", config.version));
         }
 
         // Main source present
@@ -127,32 +102,18 @@ impl TemplateManager
         {
             | Some(main) if main.source.is_empty() == false =>
             {
-                println!("  {} main source present", "✓".green());
+                self.ui.item(Mark::Ok, "main source present");
             }
             | _ =>
             {
-                let msg = "main.source is missing or empty".to_string();
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
+                fail(&self.ui, issues, "main.source is missing or empty".to_string());
             }
         }
 
         // No duplicate targets: collect all (source, target) pairs and check
-        let duplicate_issues = collect_duplicate_target_issues(&config, &self.config_dir);
-        if duplicate_issues.is_empty() == true
-        {
-            println!("  {} no duplicate targets", "✓".green());
-        }
-        else
-        {
-            for msg in &duplicate_issues
-            {
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg.clone());
-            }
-        }
+        report_section(&self.ui, "no duplicate targets", collect_duplicate_target_issues(&config, &self.config_dir), issues);
 
-        report_skill_conflicts(&config, issues);
+        report_skill_conflicts(&self.ui, &config, issues);
 
         Some(config)
     }
@@ -160,103 +121,50 @@ impl TemplateManager
     /// Section A: verify that every non-URL source file/dir exists in the local template cache
     fn verify_local_integrity(&self, config: &TemplateConfig, dir: &Path, issues: &mut Vec<String>)
     {
-        println!("{} Local file integrity", "→".blue());
+        self.ui.info("Local file integrity");
+
+        // Sections in a fixed order, groups sorted by name, so the report is stable
+        let mut sources: Vec<&str> = config.main.iter().map(|main| main.source.as_str()).collect();
+        for agent in sorted_keys(&config.agents).into_iter().map(|name| &config.agents[name])
+        {
+            sources.extend(agent.instructions.iter().chain(&agent.prompts).map(|mapping| mapping.source.as_str()));
+            sources.extend(agent.skills.iter().map(|skill| skill.source.as_str()));
+        }
+        for lang in sorted_keys(&config.languages).into_iter().map(|name| &config.languages[name])
+        {
+            sources.extend(lang.files.iter().map(|mapping| mapping.source.as_str()));
+            sources.extend(lang.skills.iter().map(|skill| skill.source.as_str()));
+        }
+        for group in sorted_keys(&config.shared).into_iter().map(|name| &config.shared[name])
+        {
+            sources.extend(group.files.iter().map(|mapping| mapping.source.as_str()));
+            sources.extend(group.skills.iter().map(|skill| skill.source.as_str()));
+        }
+        for group in config.integration.values()
+        {
+            sources.extend(group.files.iter().map(|mapping| mapping.source.as_str()));
+        }
+        sources.extend(config.skills.iter().map(|skill| skill.source.as_str()));
+        sources.extend(config.preamble.iter().chain(&config.principles).chain(&config.mission).map(|mapping| mapping.source.as_str()));
 
         let mut checked = 0u32;
         let mut local_issues: Vec<String> = Vec::new();
-
-        // main source
-        if let Some(main) = &config.main
+        for source in sources
         {
-            check_source_file(dir, &main.source, &mut checked, &mut local_issues);
-        }
-
-        // agent instructions and prompts
-        let mut agent_names: Vec<&str> = config.agents.keys().map(String::as_str).collect();
-        agent_names.sort();
-        for agent in agent_names
-        {
-            let agent_cfg = &config.agents[agent];
-            for mapping in &agent_cfg.instructions
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for mapping in &agent_cfg.prompts
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for skill in &agent_cfg.skills
-            {
-                check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // language files and skills
-        let mut lang_names: Vec<&str> = config.languages.keys().map(String::as_str).collect();
-        lang_names.sort();
-        for lang in lang_names
-        {
-            let lang_cfg = &config.languages[lang];
-            for mapping in &lang_cfg.files
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for skill in &lang_cfg.skills
-            {
-                check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // shared group files and skills
-        let mut shared_names: Vec<&str> = config.shared.keys().map(String::as_str).collect();
-        shared_names.sort();
-        for group in shared_names
-        {
-            let shared_cfg = &config.shared[group];
-            for mapping in &shared_cfg.files
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-            for skill in &shared_cfg.skills
-            {
-                check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // integration files
-        let mut int_names: Vec<&str> = config.integration.keys().map(String::as_str).collect();
-        int_names.sort();
-        for int_key in int_names
-        {
-            for mapping in &config.integration[int_key].files
-            {
-                check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
-            }
-        }
-
-        // top-level skills
-        for skill in &config.skills
-        {
-            check_source_skill(dir, &skill.source, &mut checked, &mut local_issues);
-        }
-
-        // preamble, principles, and mission fragments
-        for mapping in config.preamble.iter().chain(config.principles.iter()).chain(config.mission.iter())
-        {
-            check_source_file(dir, &mapping.source, &mut checked, &mut local_issues);
+            check_source(dir, source, &mut checked, &mut local_issues);
         }
 
         if local_issues.is_empty() == true
         {
-            println!("  {} {} file(s) present", "✓".green(), checked);
+            self.ui.item(Mark::Ok, &format!("{} file{} present", checked, plural(checked as usize, "", "s")));
         }
         else
         {
             for msg in &local_issues
             {
-                println!("  {} {}", "✗".red(), msg);
+                self.ui.item(Mark::Fail, msg);
             }
-            println!("  {} {} of {} file(s) OK", "!".yellow(), checked - local_issues.len() as u32, checked);
+            self.ui.item(Mark::Warn, &format!("{} of {} file{} OK", checked - local_issues.len() as u32, checked, plural(checked as usize, "", "s")));
         }
 
         issues.extend(local_issues);
@@ -265,17 +173,15 @@ impl TemplateManager
     /// Section D: cross-check `templates.yml` against `agent-defaults.yml` and validate overlay agents
     fn verify_agent_catalogs(&self, shipped: Option<&TemplateConfig>, issues: &mut Vec<String>)
     {
-        println!("{} Agent catalogs", "→".blue());
+        self.ui.info("Agent catalogs");
 
-        let catalogs = std::env::current_dir().map_err(anyhow::Error::from).and_then(|workspace| load_effective_catalogs(&self.config_dir, &workspace));
+        let catalogs = self.catalogs();
         let catalogs = match catalogs
         {
             | Ok(c) => c,
             | Err(e) =>
             {
-                let msg = format!("agent catalogs: {}", e);
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
+                fail(&self.ui, issues, format!("agent catalogs: {}", e));
                 return;
             }
         };
@@ -285,39 +191,28 @@ impl TemplateManager
 
         for overlay in &catalogs.overlays
         {
-            println!("  {} overlay agent {} ({}): {}", "→".blue(), overlay.name.green(), overlay.scope, overlay.dir.display());
+            self.ui.item(Mark::Info, &format!("overlay agent {} ({}): {}", overlay.name.green(), overlay.scope, overlay.dir.display()));
         }
-        if catalog_issues.is_empty() == true
-        {
-            println!("  {} agent catalogs consistent", "✓".green());
-        }
-        else
-        {
-            for msg in &catalog_issues
-            {
-                println!("  {} {}", "✗".red(), msg);
-            }
-        }
-        issues.extend(catalog_issues);
+        report_section(&self.ui, "agent catalogs consistent", catalog_issues, issues);
     }
 
     /// Section B: compare local `templates.yml` content with the remote/configured source
     fn verify_source_freshness(&self, source: &CatalogSource, issues: &mut Vec<String>)
     {
-        println!("{} Source freshness", "→".blue());
-        check_freshness(source, &self.config_dir, issues);
+        self.ui.info("Source freshness");
+        check_freshness(&self.ui, &self.github, source, &self.config_dir, issues);
     }
 
     /// Section L: verify every configured template layer and the merged result
     fn verify_layers(&self, baseline_version: Option<u32>, issues: &mut Vec<String>)
     {
-        let layers = match std::env::current_dir().map_err(anyhow::Error::from).and_then(|workspace| configured_layers(&workspace))
+        let layers = match EffectiveConfig::configured_layers(self.global_dir.as_deref(), &self.workspace)
         {
             | Ok(layers) => layers,
             | Err(e) =>
             {
                 let msg = format!("template layer configuration: {}", e);
-                println!("{} Template layers\n  {} {}", "→".blue(), "✗".red(), msg);
+                self.ui.info(&format!("Template layers\n  {} {}", "✗".red(), msg));
                 issues.push(msg);
                 return;
             }
@@ -325,7 +220,7 @@ impl TemplateManager
 
         for (spec, scope) in &layers
         {
-            println!("{} Template layer '{}' ({}, {})", "→".blue(), spec.id.green(), scope, spec.uri);
+            self.ui.info(&format!("Template layer '{}' ({}, {})", spec.id.green(), scope, spec.uri));
             let dir = template_layer::layer_cache_dir(&self.config_dir, &spec.id);
             let unusable = match SourceManifest::read(&dir)
             {
@@ -340,22 +235,21 @@ impl TemplateManager
             };
             if let Some(msg) = unusable
             {
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
+                fail(&self.ui, issues, msg);
             }
         }
 
         if layers.is_empty() == false &&
-            let Ok(catalogs) = std::env::current_dir().map_err(anyhow::Error::from).and_then(|workspace| load_effective_catalogs(&self.config_dir, &workspace))
+            let Ok(catalogs) = self.catalogs()
         {
-            println!("{} Template layer overrides", "→".blue());
+            self.ui.info("Template layer overrides");
             if catalogs.systems.overrides.is_empty() == true
             {
-                println!("  {} no baseline items overridden", "✓".green());
+                self.ui.item(Mark::Ok, "no baseline items overridden");
             }
             for item in &catalogs.systems.overrides
             {
-                println!("  {} {} from '{}' replaces '{}'", "→".blue(), item.item, item.winner, item.shadowed);
+                self.ui.item(Mark::Info, &format!("{} from '{}' replaces '{}'", item.item, item.winner, item.shadowed));
             }
         }
     }
@@ -363,14 +257,12 @@ impl TemplateManager
     /// Checks a fetched layer cache: catalog structure, file integrity and freshness
     fn verify_layer_cache(&self, spec: &LayerSpec, dir: &Path, manifest: &SourceManifest, baseline_version: Option<u32>, issues: &mut Vec<String>)
     {
-        let config = match load_template_config(dir)
+        let config = match TemplateConfig::load(dir)
         {
             | Ok(config) => config,
             | Err(e) =>
             {
-                let msg = format!("layer '{}' templates.yml: {}", spec.id, e);
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
+                fail(&self.ui, issues, format!("layer '{}' templates.yml: {}", spec.id, e));
                 return;
             }
         };
@@ -387,24 +279,17 @@ impl TemplateManager
         }
         structure.extend(collect_duplicate_target_issues(&config, dir));
         structure.extend(
-            url_skill_sources(&config)
+            config
+                .url_skill_sources()
                 .into_iter()
                 .filter(|source| manifest.url_skills.contains_key(*source) == false)
                 .map(|source| format!("layer '{}' skill '{}' is not cached - run: slopctl templates --update", spec.id, source))
         );
-        if structure.is_empty() == true
-        {
-            println!("  {} id, version and targets valid", "✓".green());
-        }
-        for msg in &structure
-        {
-            println!("  {} {}", "✗".red(), msg);
-        }
-        issues.extend(structure);
+        report_section(&self.ui, "id, version and targets valid", structure, issues);
 
-        report_skill_conflicts(&config, issues);
+        report_skill_conflicts(&self.ui, &config, issues);
         self.verify_local_integrity(&config, dir, issues);
-        check_freshness(&CatalogSource::layer(spec), dir, issues);
+        check_freshness(&self.ui, &self.github, &CatalogSource::layer(spec), dir, issues);
     }
 }
 
@@ -413,7 +298,7 @@ impl TemplateManager
 /// Git sources compare the cached commit with the remote ref (`git ls-remote`); other sources
 /// compare `templates.yml` byte for byte. An unreachable source is only a warning (the network
 /// may be unavailable).
-fn check_freshness(source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
+fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
 {
     let fresh = if git::is_git_url(source.uri) == true
     {
@@ -427,66 +312,63 @@ fn check_freshness(source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
             | Some(path) if is_url(source.uri) == false => Path::new(source.uri).join(path).to_string_lossy().into_owned(),
             | _ => source.uri.to_string()
         };
-        match fs::read_to_string(dir.join("templates.yml"))
-        {
-            | Ok(local) => fetch_remote_templates_yml(&remote_root).map(|remote| remote == local),
-            | Err(e) =>
-            {
-                let msg = format!("cannot read local templates.yml: {}", e);
-                println!("  {} {}", "✗".red(), msg);
-                issues.push(msg);
-                return;
-            }
-        }
+        // An unreadable local templates.yml is already an issue of the structure check; here it only skips the comparison.
+        fs::read_to_string(dir.join("templates.yml"))
+            .map_err(anyhow::Error::from)
+            .and_then(|local| fetch_remote_templates_yml(github, &remote_root).map(|remote| remote == local))
     };
 
     match fresh
     {
-        | Ok(true) => println!("  {} local templates match source", "✓".green()),
+        | Ok(true) => ui.item(Mark::Ok, "local templates match source"),
         | Ok(false) =>
         {
             let msg = format!("local templates differ from source {}", source.uri);
-            println!("  {} {} — run: slopctl templates --update", "!".yellow(), msg);
+            ui.item(Mark::Warn, &format!("{} — run: slopctl templates --update", msg));
             issues.push(msg);
         }
-        | Err(e) => println!("  {} could not fetch source: {}", "!".yellow(), e)
+        | Err(e) => ui.item(Mark::Warn, &format!("could not compare with source: {}", e))
     }
 }
 
-/// URL-based skill sources of a catalog, deduplicated
-fn url_skill_sources(config: &TemplateConfig) -> std::collections::BTreeSet<&str>
+/// Prints `msg` as a failed check and records it as an issue
+fn fail(ui: &Ui, issues: &mut Vec<String>, msg: String)
 {
-    config
-        .skills
-        .iter()
-        .chain(config.agents.values().flat_map(|agent| &agent.skills))
-        .chain(config.languages.values().flat_map(|lang| &lang.skills))
-        .chain(config.shared.values().flat_map(|group| &group.skills))
-        .map(|skill| skill.source.as_str())
-        .filter(|source| is_url(source) == true)
-        .collect()
+    ui.item(Mark::Fail, &msg);
+    issues.push(msg);
+}
+
+/// Prints `ok` when a check found nothing, otherwise each message as a failure, and records the messages as issues
+fn report_section(ui: &Ui, ok: &str, msgs: Vec<String>, issues: &mut Vec<String>)
+{
+    if msgs.is_empty() == true
+    {
+        ui.item(Mark::Ok, ok);
+    }
+    for msg in msgs
+    {
+        fail(ui, issues, msg);
+    }
 }
 
 /// Reports skill names with several sources: conflicts in shared lists are issues, agent variants warnings
-fn report_skill_conflicts(config: &TemplateConfig, issues: &mut Vec<String>)
+fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<String>)
 {
     let conflicts = bom::skill_source_conflicts(config);
     if conflicts.is_empty() == true
     {
-        println!("  {} no conflicting skill sources", "✓".green());
+        ui.item(Mark::Ok, "no conflicting skill sources");
     }
     for conflict in &conflicts
     {
         let definitions: Vec<String> = conflict.definitions.iter().map(|(location, source)| format!("'{}' ({})", source, location)).collect();
         if conflict.agent_variants == true
         {
-            println!("  {} skill '{}' has agent-specific variants: {}", "!".yellow(), conflict.name, definitions.join(", "));
+            ui.item(Mark::Warn, &format!("skill '{}' has agent-specific variants: {}", conflict.name, definitions.join(", ")));
         }
         else
         {
-            let msg = format!("skill '{}' has different sources: {}", conflict.name, definitions.join(", "));
-            println!("  {} {}", "✗".red(), msg);
-            issues.push(msg);
+            fail(ui, issues, format!("skill '{}' has different sources: {}", conflict.name, definitions.join(", ")));
         }
     }
 }
@@ -502,18 +384,13 @@ fn agent_catalog_issues(catalogs: &EffectiveCatalogs, config_dir: &Path, shipped
     let mut issues = catalogs.catalog_mismatches();
 
     let mut checked = 0u32;
-    for overlay in &catalogs.overlays
+    // Loading the catalogs added every overlay agent to the templates.
+    for agent_cfg in catalogs.overlays.iter().filter_map(|overlay| catalogs.templates.agents.get(&overlay.name))
     {
-        if let Some(agent_cfg) = catalogs.templates.agents.get(&overlay.name)
+        let sources = agent_cfg.instructions.iter().chain(&agent_cfg.prompts).map(|mapping| &mapping.source).chain(agent_cfg.skills.iter().map(|skill| &skill.source));
+        for source in sources
         {
-            for mapping in agent_cfg.instructions.iter().chain(&agent_cfg.prompts)
-            {
-                check_source_file(config_dir, &mapping.source, &mut checked, &mut issues);
-            }
-            for skill in &agent_cfg.skills
-            {
-                check_source_skill(config_dir, &skill.source, &mut checked, &mut issues);
-            }
+            check_source(config_dir, source, &mut checked, &mut issues);
         }
     }
 
@@ -607,382 +484,45 @@ fn collect_language_duplicate_target_issues(config: &TemplateConfig) -> Vec<Stri
 /// and stripping `$instructions` markers, for use in duplicate-target reporting only.
 fn resolve_target(target: &str, _config_dir: &Path) -> PathBuf
 {
-    let normalized = target
-        .replace("$workspace/", "")
-        .replace("$workspace\\", "")
-        .replace("$instructions", "<instructions>")
-        .replace("$userprofile/", "")
-        .replace("$userprofile\\", "");
+    let normalized = target.replace("$workspace/", "").replace("$workspace\\", "").replace("$instructions", "<instructions>");
     PathBuf::from(normalized)
 }
 
-/// Check that a source file path (relative to `config_dir`) exists on disk
+/// Checks that a local file or skill source exists in the template cache `config_dir`
 ///
-/// Skips `$instructions` and `$userprofile` targets, and URL-based sources.
-/// Increments `checked` for each file inspected.
-fn check_source_file(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut Vec<String>)
+/// URL sources are downloaded at install time and skipped. Increments `checked` for each source inspected.
+fn check_source(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut Vec<String>)
 {
-    if is_url(source) == true
+    if is_url(source) == false
     {
-        return;
-    }
-
-    let path = config_dir.join(source);
-    *checked += 1;
-
-    if path.exists() == false
-    {
-        issues.push(format!("{} (missing)", source));
-    }
-}
-
-/// Check that a skill source directory exists in the local template cache
-///
-/// Only checks local-path skills (skips GitHub URL sources).
-/// Increments `checked` for each directory inspected.
-fn check_source_skill(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut Vec<String>)
-{
-    if is_url(source) == true || is_github_url(source) == true
-    {
-        return;
-    }
-
-    let path = config_dir.join(source);
-    *checked += 1;
-
-    if path.exists() == false
-    {
-        issues.push(format!("{} (missing)", source));
+        *checked += 1;
+        if config_dir.join(source).exists() == false
+        {
+            issues.push(format!("{} (missing)", source));
+        }
     }
 }
 
 /// Fetch `templates.yml` from a remote URL or local path and return its content
 ///
 /// For GitHub URLs the raw download URL for `templates.yml` is constructed via
-/// `GitHubUrl::raw_file_url`. For local paths the file is read directly.
-fn fetch_remote_templates_yml(source: &str) -> Result<String>
+/// `GitHub::raw_file_url`. For local paths the file is read directly.
+fn fetch_remote_templates_yml(github: &GitHub, source: &str) -> Result<String>
 {
     if is_github_url(source) == true
     {
         let gh = parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Cannot parse GitHub URL: {}", source))?;
-        let raw_url = gh.raw_file_url("templates.yml");
-        let tmp = tempfile::NamedTempFile::new()?;
-        download_file(&raw_url, tmp.path())?;
-        Ok(fs::read_to_string(tmp.path())?)
+        github.download_text(&github.raw_file_url(&gh, "templates.yml"))
     }
     else if is_url(source) == true
     {
-        let url = format!("{}/templates.yml", source.trim_end_matches('/'));
-        let tmp = tempfile::NamedTempFile::new()?;
-        download_file(&url, tmp.path())?;
-        Ok(fs::read_to_string(tmp.path())?)
+        github.download_text(&format!("{}/templates.yml", source.trim_end_matches('/')))
     }
     else
     {
         let path = Path::new(source).join("templates.yml");
-        Ok(fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))?)
+        fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))
     }
 }
 
-#[cfg(test)]
-mod tests
-{
-    use std::fs;
-
-    use super::*;
-    use crate::template_manager::cwd_test_guard;
-
-    #[test]
-    fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-        let workspace = tempfile::TempDir::new()?;
-
-        let _g = cwd_test_guard();
-        std::env::set_current_dir(workspace.path())?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let result = manager.verify("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates");
-
-        assert!(result.is_err() == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_yaml_structure_valid_config() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let mut issues: Vec<String> = Vec::new();
-
-        let config = manager.verify_yaml_structure(&mut issues);
-
-        assert!(config.is_some() == true);
-        assert!(issues.is_empty() == true, "unexpected issues: {:?}", issues);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_yaml_structure_unsupported_version() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        let yaml = "version: 99\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let mut issues: Vec<String> = Vec::new();
-
-        manager.verify_yaml_structure(&mut issues);
-
-        assert!(issues.iter().any(|i| i.contains("unsupported version")) == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_yaml_structure_missing_main_source() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        let yaml = "version: 5\nagents: {}\nlanguages: {}\n";
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let mut issues: Vec<String> = Vec::new();
-
-        manager.verify_yaml_structure(&mut issues);
-
-        assert!(issues.iter().any(|i| i.contains("main.source")) == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_local_integrity_present_files() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        fs::write(data_dir.path().join("AGENTS.md"), "# template")?;
-
-        let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let config = crate::template_engine::load_template_config(data_dir.path())?;
-        let mut issues: Vec<String> = Vec::new();
-
-        manager.verify_local_integrity(&config, &manager.config_dir.clone(), &mut issues);
-
-        assert!(issues.is_empty() == true, "unexpected issues: {:?}", issues);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_local_integrity_missing_file() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        // templates.yml references AGENTS.md but we do NOT create it
-        let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents: {}\nlanguages: {}\n";
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let config = crate::template_engine::load_template_config(data_dir.path())?;
-        let mut issues: Vec<String> = Vec::new();
-
-        manager.verify_local_integrity(&config, &manager.config_dir.clone(), &mut issues);
-
-        assert!(issues.iter().any(|i| i.contains("AGENTS.md") && i.contains("missing")) == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_source_freshness_local_match() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-        let source_dir = tempfile::TempDir::new()?;
-
-        let content = "version: 5\nagents: {}\nlanguages: {}\n";
-        fs::write(data_dir.path().join("templates.yml"), content)?;
-        fs::write(source_dir.path().join("templates.yml"), content)?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let mut issues: Vec<String> = Vec::new();
-
-        manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), &mut issues);
-
-        assert!(issues.is_empty() == true, "unexpected freshness issues: {:?}", issues);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_source_freshness_local_mismatch() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-        let source_dir = tempfile::TempDir::new()?;
-
-        fs::write(data_dir.path().join("templates.yml"), "version: 4\nagents: {}\nlanguages: {}\n")?;
-        fs::write(source_dir.path().join("templates.yml"), "version: 5\nagents: {}\nlanguages: {}\n")?;
-
-        let manager = TemplateManager { config_dir: data_dir.path().to_path_buf() };
-        let mut issues: Vec<String> = Vec::new();
-
-        manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), &mut issues);
-
-        assert!(issues.iter().any(|i| i.contains("differ from source")) == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_collect_duplicate_target_issues_no_dups() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus:\n    instructions:\n      - source: \
-                    instructions.md\n        target: '$workspace/.bogus/instructions.md'\nlanguages: {}\n";
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-        let config = crate::template_engine::load_template_config(data_dir.path())?;
-
-        let issues = collect_duplicate_target_issues(&config, data_dir.path());
-        assert!(issues.is_empty() == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_collect_duplicate_target_issues_allows_cross_language_targets() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        let yaml = concat!(
-            "version: 5\n", "main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", "agents: {}\n", "languages:\n", "  Rust++:\n", "    files:\n",
-            "      - source: rpp-editor-config.ini\n        target: '$workspace/.editorconfig'\n", "  CppScript:\n", "    files:\n",
-            "      - source: cppscript-editor-config.ini\n        target: '$workspace/.editorconfig'\n"
-        );
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-        let config = crate::template_engine::load_template_config(data_dir.path())?;
-
-        let issues = collect_duplicate_target_issues(&config, data_dir.path());
-
-        assert!(issues.is_empty() == true, "cross-language duplicate targets must be allowed: {:?}", issues);
-        Ok(())
-    }
-
-    #[test]
-    fn test_collect_duplicate_target_issues_rejects_same_language_duplicate() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        let yaml = concat!(
-            "version: 5\n", "main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", "agents: {}\n", "languages:\n", "  Rust++:\n", "    files:\n",
-            "      - source: rpp-editor-config.ini\n        target: '$workspace/.editorconfig'\n",
-            "      - source: rpp-editor-config-alt.ini\n        target: '$workspace/.editorconfig'\n"
-        );
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-        let config = crate::template_engine::load_template_config(data_dir.path())?;
-
-        let issues = collect_duplicate_target_issues(&config, data_dir.path());
-
-        assert!(
-            issues.iter().any(|i| i.contains("language Rust++") && i.contains("Duplicate target")) == true,
-            "expected same-language duplicate issue: {:?}",
-            issues
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn test_collect_duplicate_target_issues_instructions_exempt() -> anyhow::Result<()>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-
-        // Multiple entries targeting $instructions are intentional and must NOT
-        // be flagged as duplicates.
-        let yaml = concat!(
-            "version: 5\n", "main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", "agents: {}\n", "languages:\n", "  Rust++:\n", "    files:\n",
-            "      - source: rpp.md\n        target: '$instructions'\n", "      - source: rpp-style.md\n        target: '$instructions'\n"
-        );
-        fs::write(data_dir.path().join("templates.yml"), yaml)?;
-        let config = crate::template_engine::load_template_config(data_dir.path())?;
-
-        let issues = collect_duplicate_target_issues(&config, data_dir.path());
-        assert!(issues.is_empty() == true, "instructions targets must not be flagged: {:?}", issues);
-        Ok(())
-    }
-
-    const CATALOG_TEMPLATES: &str = "version: 5\nagents:\n  bogus:\n    instructions:\n      - source: bogus.md\n        target: $workspace/BOGUS.md\nlanguages: {}\n";
-    const CATALOG_DEFAULTS: &str = "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
-                                    $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
-
-    /// Writes shipped catalogs plus an optional `fake` workspace overlay and loads the effective catalogs
-    fn catalogs_with_overlay(templates: &str, overlay: Option<&str>) -> anyhow::Result<(tempfile::TempDir, tempfile::TempDir, EffectiveCatalogs)>
-    {
-        let data_dir = tempfile::TempDir::new()?;
-        let workspace = tempfile::TempDir::new()?;
-        fs::write(data_dir.path().join("templates.yml"), templates)?;
-        fs::write(data_dir.path().join("agent-defaults.yml"), CATALOG_DEFAULTS)?;
-        fs::write(data_dir.path().join("bogus.md"), "x")?;
-        if let Some(content) = overlay
-        {
-            let dir = workspace.path().join(".slopctl/agents/fake");
-            fs::create_dir_all(&dir)?;
-            fs::write(dir.join("agent.yml"), content)?;
-            fs::write(dir.join("fake.md"), "x")?;
-        }
-        let catalogs = load_effective_catalogs(data_dir.path(), workspace.path())?;
-        Ok((data_dir, workspace, catalogs))
-    }
-
-    const FAKE_AGENT: &str = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: \
-                              true\ninstructions:\n  - source: fake.md\n    target: $workspace/FAKE.md\n";
-
-    #[test]
-    fn test_verify_catalogs_consistent_no_issues() -> anyhow::Result<()>
-    {
-        let (data_dir, _ws, catalogs) = catalogs_with_overlay(CATALOG_TEMPLATES, Some(FAKE_AGENT))?;
-        assert!(agent_catalog_issues(&catalogs, data_dir.path(), &[]).is_empty() == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_catalogs_templates_only_agent_reports_issue() -> anyhow::Result<()>
-    {
-        let templates = format!("{}  extra: {{}}\n", CATALOG_TEMPLATES.replace("languages: {}\n", ""));
-        let (data_dir, _ws, catalogs) = catalogs_with_overlay(&format!("{}languages: {{}}\n", templates), None)?;
-        let issues = agent_catalog_issues(&catalogs, data_dir.path(), &[]);
-        assert!(issues.iter().any(|i| i.contains("'extra'") && i.contains("missing from agent-defaults.yml")) == true, "{:?}", issues);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_catalogs_defaults_only_agent_reports_issue() -> anyhow::Result<()>
-    {
-        let templates = "version: 5\nagents: {}\nlanguages: {}\n";
-        let (data_dir, _ws, catalogs) = catalogs_with_overlay(templates, None)?;
-        let issues = agent_catalog_issues(&catalogs, data_dir.path(), &[]);
-        assert!(issues.iter().any(|i| i.contains("'bogus'") && i.contains("missing from templates.yml")) == true, "{:?}", issues);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_overlay_missing_source_reports_issue() -> anyhow::Result<()>
-    {
-        let (data_dir, ws, catalogs) = catalogs_with_overlay(CATALOG_TEMPLATES, Some(FAKE_AGENT))?;
-        fs::remove_file(ws.path().join(".slopctl/agents/fake/fake.md"))?;
-        let issues = agent_catalog_issues(&catalogs, data_dir.path(), &[]);
-        assert!(issues.iter().any(|i| i.contains("fake.md") && i.contains("missing")) == true, "{:?}", issues);
-        Ok(())
-    }
-
-    #[test]
-    fn test_verify_overlay_target_collides_with_shipped_reports_duplicate() -> anyhow::Result<()>
-    {
-        let overlay = FAKE_AGENT.replace("$workspace/FAKE.md", "$workspace/BOGUS.md");
-        let (data_dir, _ws, catalogs) = catalogs_with_overlay(CATALOG_TEMPLATES, Some(&overlay))?;
-        let issues = agent_catalog_issues(&catalogs, data_dir.path(), &[]);
-        assert!(issues.iter().any(|i| i.contains("duplicate target")) == true, "{:?}", issues);
-        Ok(())
-    }
-}
+#[cfg(test)] mod tests;

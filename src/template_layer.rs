@@ -17,7 +17,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf}
 };
 
@@ -28,9 +27,7 @@ use crate::{
     agent_defaults::{self, AGENT_DEFAULTS_FILE, AgentCatalog},
     bom::{self, FileMapping, SkillDefinition, TemplateConfig},
     config::{ConfigScope, LayerSpec, is_valid_system_id},
-    download_manager::UrlSkillNames,
     github,
-    template_engine::load_template_config,
     utils::rebase_source
 };
 
@@ -42,6 +39,9 @@ pub const BASELINE_ID: &str = "baseline";
 
 /// Directory next to the baseline cache that holds one subdirectory per layer
 const LAYER_CACHE_DIR: &str = "layers";
+
+/// Skill names discovered per URL-based skill source, keyed by the source URL
+pub(crate) type UrlSkillNames = BTreeMap<String, Vec<String>>;
 
 /// Records where a cached template system was fetched from
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +73,8 @@ impl SourceManifest
     {
         let path = dir.join(SOURCE_MANIFEST_FILE);
         require!(path.is_file() == true, Ok(None));
-        let manifest = serde_yaml::from_str(&fs::read_to_string(&path)?).map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
+        // A manifest that is a file but cannot be read is reported like an invalid one.
+        let manifest = crate::utils::read_yaml(&path).map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
         Ok(Some(manifest))
     }
 
@@ -84,7 +85,7 @@ impl SourceManifest
     /// Returns an error if the file cannot be written
     pub fn write(&self, dir: &Path) -> Result<()>
     {
-        fs::write(dir.join(SOURCE_MANIFEST_FILE), serde_yaml::to_string(self)?)?;
+        crate::utils::write_yaml(&dir.join(SOURCE_MANIFEST_FILE), self)?;
         Ok(())
     }
 
@@ -133,7 +134,9 @@ pub struct TemplateSystems
     pub systems:      Vec<TemplateSystem>,
     pub overrides:    Vec<Override>,
     /// Ids of the systems defining each keyed entry, e.g. `"languages.swift" -> ["baseline", "private"]`
-    pub contributors: BTreeMap<String, Vec<String>>
+    pub contributors: BTreeMap<String, Vec<String>>,
+    /// Layers a lenient load skipped, one message each; the loader moves them into `EffectiveCatalogs.warnings`
+    pub warnings:     Vec<String>
 }
 
 impl TemplateSystems
@@ -215,7 +218,7 @@ pub fn apply_layers(
             }
             | Err(e) if lenient == true =>
             {
-                eprintln!("! Skipping template layer '{}': {}", spec.id, e);
+                result.warnings.push(format!("Skipping template layer '{}': {}", spec.id, e));
             }
             | Err(e) => return Err(e)
         }
@@ -234,7 +237,7 @@ fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(Te
         Err(anyhow::anyhow!("the configuration of template layer '{}' changed since it was fetched; run 'slopctl templates --update'", spec.id))
     );
 
-    let mut config = load_template_config(dir).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
+    let mut config = TemplateConfig::load(dir).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
     match config.id.as_deref()
     {
         | Some(id) if id == spec.id =>
@@ -267,13 +270,7 @@ fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(Te
 /// one definition per skill the URL yielded.
 fn rebase_layer(config: &mut TemplateConfig, dir: &Path, manifest: &SourceManifest) -> Result<()>
 {
-    let mut mappings: Vec<&mut FileMapping> = Vec::new();
-    mappings.extend(config.preamble.iter_mut().chain(config.principles.iter_mut()).chain(config.mission.iter_mut()));
-    mappings.extend(config.languages.values_mut().flat_map(|lang| lang.files.iter_mut()));
-    mappings.extend(config.shared.values_mut().flat_map(|group| group.files.iter_mut()));
-    mappings.extend(config.integration.values_mut().flat_map(|group| group.files.iter_mut()));
-    mappings.extend(config.agents.values_mut().flat_map(|agent| agent.instructions.iter_mut().chain(agent.prompts.iter_mut())));
-    for mapping in mappings
+    for mapping in config.file_mappings_mut()
     {
         mapping.source = rebase_file_source(&mapping.source, dir)?;
     }
@@ -282,11 +279,7 @@ fn rebase_layer(config: &mut TemplateConfig, dir: &Path, manifest: &SourceManife
         main.source = rebase_file_source(&main.source, dir)?;
     }
 
-    let mut skill_lists: Vec<&mut Vec<SkillDefinition>> = vec![&mut config.skills];
-    skill_lists.extend(config.languages.values_mut().map(|lang| &mut lang.skills));
-    skill_lists.extend(config.shared.values_mut().map(|group| &mut group.skills));
-    skill_lists.extend(config.agents.values_mut().map(|agent| &mut agent.skills));
-    for skills in skill_lists
+    for skills in config.skill_lists_mut()
     {
         let mut rebased = Vec::with_capacity(skills.len());
         for skill in skills.drain(..)
@@ -329,13 +322,10 @@ fn record_contributors(contributors: &mut BTreeMap<String, Vec<String>>, config:
         .chain(config.shared.keys().map(|name| format!("shared.{}", name)))
         .chain(config.integration.keys().map(|name| format!("integration.{}", name)))
         .chain(config.agents.keys().map(|name| format!("agents.{}", name)));
+    // Each system records its keys once, and system ids are unique.
     for key in keys
     {
-        let ids = contributors.entry(key).or_default();
-        if ids.iter().any(|existing| existing == id) == false
-        {
-            ids.push(id.to_string());
-        }
+        contributors.entry(key).or_default().push(id.to_string());
     }
 }
 
@@ -386,14 +376,12 @@ impl Merger<'_>
 
     fn merge(&mut self, base: &mut TemplateConfig, layer: TemplateConfig)
     {
-        if let Some(main) = layer.main
+        // Computed before the layer's file lists are moved out below.
+        let winners: BTreeMap<String, SkillDefinition> = layer.shared_skill_lists().flatten().map(|skill| (skill.derive_name().to_string(), skill.clone())).collect();
+        // Layer sources point into the layer's own cache, so a replaced definition always differs.
+        if let Some(previous) = layer.main.and_then(|main| base.main.replace(main))
         {
-            if let Some(previous) = &base.main &&
-                previous.source != main.source
-            {
-                self.record("main template".to_string(), &previous.source.clone());
-            }
-            base.main = Some(main);
+            self.record("main template".to_string(), &previous.source);
         }
         self.merge_files(&mut base.preamble, layer.preamble, "preamble");
         self.merge_files(&mut base.principles, layer.principles, "principles");
@@ -401,22 +389,11 @@ impl Merger<'_>
 
         // Settle shared-list skills globally first: the layer's definition of a name replaces it in
         // every top-level, language and shared list of the base, keeping one source per install slot.
-        let winners: BTreeMap<String, SkillDefinition> = layer
-            .skills
-            .iter()
-            .chain(layer.languages.values().flat_map(|lang| &lang.skills))
-            .chain(layer.shared.values().flat_map(|group| &group.skills))
-            .map(|skill| (skill.derive_name().to_string(), skill.clone()))
-            .collect();
-        let mut base_lists: Vec<&mut Vec<SkillDefinition>> = vec![&mut base.skills];
-        base_lists.extend(base.languages.values_mut().map(|lang| &mut lang.skills));
-        base_lists.extend(base.shared.values_mut().map(|group| &mut group.skills));
-        for list in base_lists
+        for list in base.shared_skill_lists_mut()
         {
             for skill in list.iter_mut()
             {
-                if let Some(winner) = winners.get(skill.derive_name()) &&
-                    winner.source != skill.source
+                if let Some(winner) = winners.get(skill.derive_name())
                 {
                     let item = format!("skill '{}'", skill.derive_name());
                     let previous = std::mem::replace(skill, winner.clone());
@@ -588,14 +565,11 @@ impl Merger<'_>
             {
                 | Some(position) =>
                 {
-                    let item = format!("agent defaults '{}'", entry.name);
-                    if self.overrides.iter().any(|existing| existing.item == item && existing.winner == winner) == false
-                    {
-                        // Agent defaults carry no source path; the replaced entry is attributed to the
-                        // system that introduced it last, which is the closest earlier contributor.
-                        let shadowed = self.systems.iter().rev().nth(1).map(|system| system.id.clone()).unwrap_or_default();
-                        self.overrides.push(Override { item, winner: winner.clone(), shadowed });
-                    }
+                    // Agent defaults carry no source path; the replaced entry is attributed to the system
+                    // merged just before this layer. A layer names each agent once (validation rejects
+                    // duplicates), so the override is new.
+                    let shadowed = self.systems.iter().rev().nth(1).map(|system| system.id.clone()).unwrap_or_default();
+                    self.overrides.push(Override { item: format!("agent defaults '{}'", entry.name), winner: winner.clone(), shadowed });
                     base.agents[position] = entry;
                 }
                 | None => base.agents.push(entry)
@@ -604,226 +578,4 @@ impl Merger<'_>
     }
 }
 
-#[cfg(test)]
-mod tests
-{
-    use super::*;
-
-    const BASELINE: &str = r#"version: 5
-main:
-  source: AGENTS.md
-  target: '$workspace/AGENTS.md'
-languages:
-  Rust++:
-    files:
-      - source: rpp-hint.md
-        target: '$instructions'
-      - source: rpp.toml
-        target: '$workspace/.rpp.toml'
-    skills:
-      - source: skills/review
-  CppScript:
-    skills:
-      - source: skills/review
-skills:
-  - source: skills/review
-agents:
-  bogus:
-    skills:
-      - source: skills/init
-"#;
-
-    struct Fixture
-    {
-        root:       tempfile::TempDir,
-        config_dir: PathBuf
-    }
-
-    impl Fixture
-    {
-        fn new() -> Self
-        {
-            let root = tempfile::TempDir::new().unwrap();
-            let config_dir = root.path().join("templates");
-            fs::create_dir_all(&config_dir).unwrap();
-            fs::write(config_dir.join("templates.yml"), BASELINE).unwrap();
-            Self { root, config_dir }
-        }
-
-        /// Writes a fetched layer cache with a matching manifest
-        fn layer(&self, id: &str, templates: &str) -> LayerSpec
-        {
-            let dir = layer_cache_dir(&self.config_dir, id);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("templates.yml"), templates).unwrap();
-            let spec = LayerSpec { id: id.to_string(), uri: format!("/src/{}", id), ..Default::default() };
-            SourceManifest { uri: spec.uri.clone(), fetched: "now".to_string(), ..Default::default() }.write(&dir).unwrap();
-            spec
-        }
-
-        fn apply(&self, specs: &[LayerSpec], lenient: bool) -> Result<(TemplateConfig, AgentCatalog, TemplateSystems)>
-        {
-            let mut templates = load_template_config(&self.config_dir)?;
-            let mut agents = AgentCatalog::default();
-            let layers: Vec<(LayerSpec, ConfigScope)> = specs.iter().map(|spec| (spec.clone(), ConfigScope::Global)).collect();
-            let systems = apply_layers(&mut templates, &mut agents, &self.config_dir, &layers, lenient)?;
-            Ok((templates, agents, systems))
-        }
-    }
-
-    fn sources(skills: &[SkillDefinition]) -> Vec<String>
-    {
-        skills.iter().map(|skill| skill.source.clone()).collect()
-    }
-
-    #[test]
-    fn test_apply_layers_none_keeps_baseline()
-    {
-        let fixture = Fixture::new();
-        let (templates, _, systems) = fixture.apply(&[], false).unwrap();
-        assert_eq!(templates.languages.len(), 2);
-        assert_eq!(systems.systems.len(), 1);
-        assert_eq!(systems.systems[0].id, BASELINE_ID);
-        assert!(systems.overrides.is_empty() == true);
-    }
-
-    #[test]
-    fn test_apply_layers_skill_override_applies_to_every_shared_list()
-    {
-        let fixture = Fixture::new();
-        let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/review\n");
-        let (templates, _, systems) = fixture.apply(&[spec], false).unwrap();
-
-        let layer_review = rebase_source("skills/review", &layer_cache_dir(&fixture.config_dir, "fake-layer")).unwrap();
-        assert_eq!(sources(&templates.skills), vec![layer_review.clone()]);
-        assert_eq!(sources(&templates.languages["Rust++"].skills), vec![layer_review.clone()]);
-        assert_eq!(sources(&templates.languages["CppScript"].skills), vec![layer_review]);
-        assert_eq!(sources(&templates.agents["bogus"].skills), vec!["skills/init".to_string()], "agent lists are not rewritten");
-        assert_eq!(systems.overrides, vec![Override {
-            item:     "skill 'review'".to_string(),
-            winner:   "fake-layer".to_string(),
-            shadowed: BASELINE_ID.to_string()
-        }]);
-        bom::require_unique_skill_sources(&templates).unwrap();
-    }
-
-    #[test]
-    fn test_apply_layers_adds_skill_and_language_without_dropping_baseline()
-    {
-        let fixture = Fixture::new();
-        let spec = fixture.layer(
-            "fake-layer",
-            "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/fake-review\n  Mojo++:\n    files:\n      - source: m.md\n        target: \
-             '$instructions'\n"
-        );
-        let (templates, _, systems) = fixture.apply(&[spec], false).unwrap();
-
-        let names: Vec<&str> = templates.languages["Rust++"].skills.iter().map(SkillDefinition::derive_name).collect();
-        assert_eq!(names, vec!["review", "fake-review"]);
-        assert!(templates.languages.contains_key("Mojo++") == true);
-        assert_eq!(systems.contributors["languages.Rust++"], vec![BASELINE_ID.to_string(), "fake-layer".to_string()]);
-        assert!(systems.overrides.is_empty() == true);
-    }
-
-    #[test]
-    fn test_apply_layers_fragments_append_or_replace_by_relative_source()
-    {
-        let fixture = Fixture::new();
-        let spec =
-            fixture.layer(
-                "fake-layer",
-                "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    files:\n      - source: rpp-hint.md\n        target: '$instructions'\n      - source: \
-                 extra.md\n        target: '$instructions'\n      - source: other.toml\n        target: '$workspace/.rpp.toml'\n"
-            );
-        let (templates, _, systems) = fixture.apply(&[spec], false).unwrap();
-
-        let dir = layer_cache_dir(&fixture.config_dir, "fake-layer");
-        let files: Vec<(String, String)> = templates.languages["Rust++"].files.iter().map(|m| (m.source.clone(), m.target.clone())).collect();
-        assert_eq!(files, vec![
-            (rebase_source("rpp-hint.md", &dir).unwrap(), "$instructions".to_string()),
-            (rebase_source("other.toml", &dir).unwrap(), "$workspace/.rpp.toml".to_string()),
-            (rebase_source("extra.md", &dir).unwrap(), "$instructions".to_string()),
-        ]);
-        let items: Vec<&str> = systems.overrides.iter().map(|o| o.item.as_str()).collect();
-        assert_eq!(items, vec!["fragment 'rpp-hint.md' (languages.Rust++)", "file '$workspace/.rpp.toml' (languages.Rust++)"]);
-    }
-
-    #[test]
-    fn test_apply_layers_later_layer_wins_and_attributes_shadowed_layer()
-    {
-        let fixture = Fixture::new();
-        let first = fixture.layer("bogus-layer", "version: 5\nid: bogus-layer\nskills:\n  - source: skills/review\n");
-        let second = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nskills:\n  - source: skills/review\n");
-        let (templates, _, systems) = fixture.apply(&[first, second], false).unwrap();
-
-        assert!(templates.skills[0].source.contains("fake-layer") == true);
-        assert_eq!(systems.overrides.last().unwrap().shadowed, "bogus-layer");
-        assert_eq!(systems.origin_of(Path::new(&templates.skills[0].source)), Some("fake-layer"));
-        assert_eq!(systems.origin_of(Path::new("rpp.toml")), Some(BASELINE_ID));
-    }
-
-    #[test]
-    fn test_apply_layers_url_skill_expands_to_cached_names()
-    {
-        let fixture = Fixture::new();
-        let url = "https://github.com/bogus/skills/tree/main";
-        let spec = fixture.layer("fake-layer", &format!("version: 5\nid: fake-layer\nskills:\n  - source: '{}'\n", url));
-        let dir = layer_cache_dir(&fixture.config_dir, "fake-layer");
-        let mut manifest = SourceManifest::read(&dir).unwrap().unwrap();
-        manifest.url_skills.insert(url.to_string(), vec!["alpha".to_string(), "beta".to_string()]);
-        manifest.write(&dir).unwrap();
-
-        let (templates, ..) = fixture.apply(&[spec], false).unwrap();
-        let names: Vec<&str> = templates.skills.iter().map(SkillDefinition::derive_name).collect();
-        assert_eq!(names, vec!["review", "alpha", "beta"]);
-    }
-
-    #[test]
-    fn test_apply_layers_validation_errors()
-    {
-        let fixture = Fixture::new();
-        let missing_id = fixture.layer("fake-layer", "version: 5\n");
-        assert!(fixture.apply(&[missing_id], false).unwrap_err().to_string().contains("must declare 'id: fake-layer'") == true);
-
-        let wrong_version = fixture.layer("fake-layer", "version: 4\nid: fake-layer\n");
-        assert!(fixture.apply(&[wrong_version], false).unwrap_err().to_string().contains("version 4") == true);
-
-        let url_file = fixture
-            .layer("fake-layer", "version: 5\nid: fake-layer\nmission:\n  - source: 'https://github.com/bogus/x/tree/main/m.md'\n    target: '$instructions'\n");
-        assert!(fixture.apply(&[url_file], false).unwrap_err().to_string().contains("only supported for skills") == true);
-
-        let escaping = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nmission:\n  - source: '../secret.md'\n    target: '$instructions'\n");
-        assert!(fixture.apply(&[escaping], false).is_err() == true);
-    }
-
-    #[test]
-    fn test_apply_layers_unfetched_or_changed_layer_strict_errors_lenient_skips()
-    {
-        let fixture = Fixture::new();
-        let unfetched = LayerSpec { id: "fake-layer".to_string(), uri: "/src/fake-layer".to_string(), ..Default::default() };
-        assert!(fixture.apply(std::slice::from_ref(&unfetched), false).unwrap_err().to_string().contains("not been fetched") == true);
-        assert_eq!(fixture.apply(&[unfetched], true).unwrap().2.systems.len(), 1);
-
-        let mut changed = fixture.layer("fake-layer", "version: 5\nid: fake-layer\n");
-        changed.git_ref = Some("main".to_string());
-        assert!(fixture.apply(&[changed], false).unwrap_err().to_string().contains("changed since it was fetched") == true);
-        drop(fixture.root);
-    }
-
-    #[test]
-    fn test_apply_layers_merges_agent_defaults_by_name()
-    {
-        let fixture = Fixture::new();
-        let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nagents:\n  fake: {}\n");
-        fs::write(
-            layer_cache_dir(&fixture.config_dir, "fake-layer").join(AGENT_DEFAULTS_FILE),
-            "version: 1\nagents:\n  - name: fake\n    markers: [.fake]\n    prompt_dir: $workspace/.fake/prompts\n    skill_dir: $workspace/.fake/skills\n    \
-             reads_cross_client_skills: true\n"
-        )
-        .unwrap();
-
-        let (templates, agents, _) = fixture.apply(&[spec], false).unwrap();
-        assert!(templates.agents.contains_key("fake") == true);
-        assert_eq!(agents.agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["fake"]);
-    }
-}
+#[cfg(test)] mod tests;

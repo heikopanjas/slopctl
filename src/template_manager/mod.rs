@@ -1,17 +1,14 @@
 //! Template management functionality for slopctl
 
-mod agents;
+mod defaults;
 mod doctor;
+mod init;
 mod list;
 mod merge;
-mod models;
-mod partial_update;
 mod remove;
-mod smart;
+mod scope;
 mod update;
 mod verify;
-
-#[cfg(test)] mod integration_tests;
 
 use std::{
     ffi::OsStr,
@@ -19,20 +16,22 @@ use std::{
     path::{Path, PathBuf}
 };
 
+pub(crate) use defaults::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND};
 pub use merge::MergeOptions;
 use owo_colors::OwoColorize;
 
 use crate::{
     Result,
     agent_defaults::AGENT_DEFAULTS_FILE,
-    config::LayerSpec,
-    download_manager::DownloadManager,
+    agent_overlay::{EffectiveCatalogs, load_effective_catalogs, load_effective_catalogs_lenient},
+    config::{EffectiveConfig, LayerSpec},
     file_tracker::{self, FileTracker, SLOPCTL_DIR},
     git,
+    github::{self, RepoTarballCache, RepoTarballKey},
     model_defaults::MODEL_DEFAULTS_FILE,
-    template_engine::load_template_config,
-    template_layer::{self, SourceManifest},
-    utils::copy_dir_all
+    template_layer::{self, SourceManifest, UrlSkillNames},
+    ui::Ui,
+    utils::{copy_dir_all, plural}
 };
 
 /// Manages template files for coding agent instructions
@@ -43,24 +42,50 @@ use crate::{
 /// `$HOME/.cache/slopctl/templates` — same on all platforms).
 pub struct TemplateManager
 {
-    pub(crate) config_dir: PathBuf
+    pub(crate) config_dir: PathBuf,
+    /// Global config directory (`config.yml`, layers, agent overlays); `None` disables global configuration
+    pub(crate) global_dir: Option<PathBuf>,
+    /// GitHub endpoints and retry timing for template and skill downloads
+    pub(crate) github:     crate::github::GitHub,
+    /// Workspace the commands operate on (the working directory at startup)
+    pub(crate) workspace:  PathBuf,
+    /// Destination for every user-facing line
+    pub(crate) ui:         Ui,
+    /// Environment variable lookup; tests pass a fixed map instead of the process environment
+    pub(crate) env:        fn(&str) -> Option<String>,
+    /// Current time as RFC 3339, recorded in the tracker and in catalog manifests
+    pub(crate) now:        fn() -> String
 }
 
 impl TemplateManager
 {
-    /// Creates a new TemplateManager instance
+    /// Creates a TemplateManager from the process environment
     ///
-    /// Initializes path to the global cache directory via
-    /// [`crate::utils::global_cache_dir`].
+    /// This is the one place that reads the working directory, the home directory, the
+    /// environment and the clock; everything else receives them through the manager. A missing home directory
+    /// resolves to an empty path, as `dirs` gives no further fallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `ui` - Destination for user-facing output
     ///
     /// # Errors
     ///
-    /// Returns an error if the cache directory cannot be determined
-    pub fn new() -> Result<Self>
+    /// Returns an error if the current working directory cannot be read (e.g. it was deleted)
+    pub fn new(ui: Ui) -> Result<Self>
     {
-        let config_dir = crate::utils::global_cache_dir()?;
-
-        Ok(Self { config_dir })
+        let home = dirs::home_dir().unwrap_or_default();
+        let workspace = std::env::current_dir()?;
+        let env: fn(&str) -> Option<String> = |key| std::env::var(key).ok();
+        Ok(Self {
+            config_dir: crate::utils::global_cache_dir(&home, env("XDG_CACHE_HOME")),
+            global_dir: Some(crate::config::Config::get_global_dir(&home, env("XDG_CONFIG_HOME"))),
+            github: crate::github::GitHub::default(),
+            workspace,
+            ui,
+            env,
+            now: || chrono::Utc::now().to_rfc3339()
+        })
     }
 
     /// Checks if global templates exist
@@ -68,13 +93,56 @@ impl TemplateManager
     /// Returns true if the global template directory exists and contains templates.yml
     pub fn has_global_templates(&self) -> bool
     {
-        self.config_dir.exists() && self.config_dir.join("templates.yml").exists()
+        self.config_dir.join("templates.yml").exists()
     }
 
-    /// Returns the path to the global template directory
-    pub fn get_config_dir(&self) -> &Path
+    /// Fails with an actionable message when the global template cache is missing
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming `slopctl templates --update` when there is no `templates.yml`
+    pub(crate) fn require_global_templates(&self) -> Result<()>
     {
-        &self.config_dir
+        require_global_templates(&self.config_dir)
+    }
+
+    /// The shipped catalogs of this workspace merged with its layers and overlays (strict)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a catalog, layer or overlay cannot be loaded (see `load_effective_catalogs`)
+    pub(crate) fn catalogs(&self) -> Result<EffectiveCatalogs>
+    {
+        load_effective_catalogs(&self.config_dir, self.global_dir.as_deref(), &self.workspace)
+    }
+
+    /// Like [`Self::catalogs`], but tolerates missing shipped catalogs and skips unusable layers, printing their warnings
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a shipped catalog or an overlay is invalid (see `load_effective_catalogs_lenient`)
+    pub(crate) fn catalogs_lenient(&self) -> Result<EffectiveCatalogs>
+    {
+        load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &self.workspace).inspect(|catalogs| self.ui.warnings(&catalogs.warnings))
+    }
+
+    /// The merged workspace and global configuration; `None` when a config file cannot be read
+    pub(crate) fn effective_config(&self) -> Option<EffectiveConfig>
+    {
+        EffectiveConfig::load(self.global_dir.as_deref(), &self.workspace).ok()
+    }
+
+    /// Migrates the legacy tracker (only with `apply_migration`) and opens the workspace tracker
+    ///
+    /// A failed migration is not fatal: the command continues with the workspace tracker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tracker file exists but cannot be read
+    pub(crate) fn open_tracker(&self, apply_migration: bool) -> Result<FileTracker>
+    {
+        let _ = self.try_migrate_tracker(apply_migration);
+        FileTracker::open(&self.workspace, &self.ui, self.now)
     }
 
     /// Downloads or copies templates from a source (URL or local path)
@@ -102,7 +170,7 @@ impl TemplateManager
     /// Returns an error if the fetch fails or the source holds no valid `templates.yml`
     pub fn download_or_copy_templates_from(&self, source: &CatalogSource) -> Result<()>
     {
-        fetch_catalog(source, &self.config_dir)
+        fetch_catalog(self, source, &self.config_dir)
     }
 
     /// Fetches the template layers configured for a workspace
@@ -112,26 +180,25 @@ impl TemplateManager
     ///
     /// # Arguments
     ///
-    /// * `workspace` - Workspace whose (global + workspace) config lists the layers
     /// * `only_missing` - Skip layers whose cache matches their configuration
     /// * `dry_run` - Only report what would be fetched
     ///
     /// # Errors
     ///
     /// Returns an error if the layer configuration is invalid or a fetch fails
-    pub fn fetch_layers(&self, workspace: &Path, only_missing: bool, dry_run: bool) -> Result<()>
+    pub fn fetch_layers(&self, only_missing: bool, dry_run: bool) -> Result<()>
     {
-        for (spec, scope) in crate::agent_overlay::configured_layers(workspace)?
+        for (spec, scope) in EffectiveConfig::configured_layers(self.global_dir.as_deref(), &self.workspace)?
         {
             let dir = template_layer::layer_cache_dir(&self.config_dir, &spec.id);
             let current = SourceManifest::read(&dir).ok().flatten().is_some_and(|manifest| manifest.matches(&spec) == true);
             if only_missing == true && current == true
             {
-                println!("{} Template layer '{}' is cached", "✓".green(), spec.id.green());
+                self.ui.ok(&format!("Template layer '{}' is cached", spec.id.green()));
             }
             else if dry_run == true
             {
-                println!("{} Dry run: would fetch template layer '{}' ({}) from {}", "→".blue(), spec.id.green(), scope, spec.uri.yellow());
+                self.ui.info(&format!("Dry run: would fetch template layer '{}' ({}) from {}", spec.id.green(), scope, spec.uri.yellow()));
             }
             else
             {
@@ -148,8 +215,8 @@ impl TemplateManager
     /// Returns an error if the fetch fails or the layer's `templates.yml` declares another id
     pub fn fetch_layer(&self, spec: &LayerSpec) -> Result<()>
     {
-        println!("{} Fetching template layer '{}'...", "→".blue(), spec.id.green());
-        fetch_catalog(&CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id))
+        self.ui.info(&format!("Fetching template layer '{}'...", spec.id.green()));
+        fetch_catalog(self, &CatalogSource::layer(spec), &template_layer::layer_cache_dir(&self.config_dir, &spec.id))
     }
 
     /// Returns the path to the workspace-local `.slopctl/` directory
@@ -174,27 +241,28 @@ impl TemplateManager
     /// SPEC-11). `init` records an untracked file only when it is identical to its template.
     ///
     /// Returns the number of migrated entries.
-    pub fn try_migrate_tracker(&self, workspace: &Path, apply: bool) -> Result<usize>
+    pub fn try_migrate_tracker(&self, apply: bool) -> Result<usize>
     {
+        let workspace = &self.workspace;
         let global_path = file_tracker::legacy_tracker_path(&self.config_dir);
         if Self::is_workspace_initialized(workspace) == true || global_path.exists() == false
         {
             return Ok(0);
         }
 
-        let mut tracker = FileTracker::new(workspace)?;
-        let migrated = tracker.migrate_from_global(&global_path, apply)?;
+        // Loading a tracker that does not exist yet cannot fail; it shares the migration's error path.
+        let migrated = FileTracker::new(workspace, self.now).and_then(|mut tracker| tracker.migrate_from_global(&global_path, apply))?;
         if migrated > 0 && apply == true
         {
-            println!("{} Migrated {} tracked file(s) from global tracker", "→".blue(), migrated);
+            self.ui.info(&format!("Migrated {} tracked file{} from global tracker", migrated, plural(migrated, "", "s")));
         }
         else if migrated > 0
         {
-            println!(
-                "{} {} tracked file(s) in the legacy global tracker belong to this workspace; the next command that writes files migrates them",
-                "→".blue(),
-                migrated
-            );
+            self.ui.info(&format!(
+                "{} tracked file{} in the legacy global tracker belong to this workspace; the next command that writes files migrates them",
+                migrated,
+                plural(migrated, "", "s")
+            ));
         }
 
         Ok(migrated)
@@ -223,6 +291,20 @@ impl TemplateManager
     {
         path.ancestors().find(|candidate| candidate.parent().and_then(Path::file_name) == Some(OsStr::new("skills"))).map(Path::to_path_buf)
     }
+}
+
+/// Fails with an actionable message when `config_dir` holds no `templates.yml`
+///
+/// # Errors
+///
+/// Returns an error naming `slopctl templates --update`
+pub(crate) fn require_global_templates(config_dir: &Path) -> Result<()>
+{
+    require!(
+        config_dir.join("templates.yml").exists() == true,
+        Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
+    );
+    Ok(())
 }
 
 /// Where a template catalog is fetched from
@@ -260,79 +342,82 @@ impl<'a> CatalogSource<'a>
 /// so a failed fetch leaves the old cache intact and files dropped upstream do not linger.
 /// Agent and model defaults and the legacy tracker have their own update paths and are carried
 /// over when the new catalog does not ship them. Every fetch writes a [`SourceManifest`].
+/// `manager` supplies the output sink, GitHub access and clock.
 ///
 /// # Errors
 ///
 /// Returns an error if the source is invalid, the fetch fails, the catalog declares the wrong id,
 /// or the cache cannot be replaced
-pub(crate) fn fetch_catalog(source: &CatalogSource, dest: &Path) -> Result<()>
+pub(crate) fn fetch_catalog(manager: &TemplateManager, source: &CatalogSource, dest: &Path) -> Result<()>
 {
-    let parent = dest.parent().ok_or_else(|| anyhow::anyhow!("Cache directory {} has no parent", dest.display()))?;
-    fs::create_dir_all(parent)?;
-    let staging = tempfile::Builder::new().prefix(".slopctl-staging-").tempdir_in(parent)?;
-    fetch_catalog_into(source, staging.path())?;
+    // Staging and the retired copy live next to the cache, so the swap is a rename on one file system.
+    let parent = dest.with_file_name("");
+    let staging = fs::create_dir_all(&parent).and_then(|()| tempfile::Builder::new().prefix(".slopctl-staging-").tempdir_in(&parent))?;
+    let config = fetch_catalog_into(manager, source, staging.path())?;
 
     if let Some(expected) = source.expected_id
     {
-        let declared = load_template_config(staging.path())?.id;
         require!(
-            declared.as_deref() == Some(expected),
+            config.id.as_deref() == Some(expected),
             Err(anyhow::anyhow!(
                 "templates.yml from '{}' declares id '{}', but it is configured as template layer '{}'",
                 source.uri,
-                declared.unwrap_or_default(),
+                config.id.unwrap_or_default(),
                 expected
             ))
         );
     }
 
-    if dest.exists() == false
-    {
-        fs::rename(staging.path(), dest)?;
-        let _ = staging.keep();
-        return Ok(());
-    }
-
-    for preserved in [dest.join(AGENT_DEFAULTS_FILE), dest.join(MODEL_DEFAULTS_FILE), file_tracker::legacy_tracker_path(dest)]
-    {
-        if let Some(name) = preserved.file_name() &&
-            preserved.is_file() == true &&
-            staging.path().join(name).exists() == false
-        {
-            fs::copy(&preserved, staging.path().join(name))?;
-        }
-    }
-
-    // Move the old cache aside first so a failed swap can be rolled back; the retired dir is
-    // deleted when it goes out of scope.
-    let retired = tempfile::Builder::new().prefix(".slopctl-retired-").tempdir_in(parent)?;
-    let previous = retired.path().join("previous");
-    fs::rename(dest, &previous)?;
-    if let Err(e) = fs::rename(staging.path(), dest)
-    {
-        fs::rename(&previous, dest)?;
-        return Err(e.into());
-    }
+    // Copying a file that exists into the fresh staging directory cannot fail on its own, and neither
+    // can creating the cache directory (empty on a first fetch) once its parent exists, or a rename
+    // between sibling directories; all share the error path of creating the retired directory.
+    let _retired = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE, file_tracker::LEGACY_TRACKER_FILE]
+        .into_iter()
+        .filter(|name| dest.join(name).is_file() == true && staging.path().join(name).exists() == false)
+        .try_for_each(|name| fs::copy(dest.join(name), staging.path().join(name)).map(drop))
+        .and_then(|()| fs::create_dir_all(dest))
+        .and_then(|()| tempfile::Builder::new().prefix(".slopctl-retired-").tempdir_in(&parent))
+        .and_then(|retired| swap_dirs(staging.path(), dest, retired.path(), |from, to| fs::rename(from, to)).map(|()| retired))?;
+    // The staging directory is now the cache; the retired one is deleted when it goes out of scope.
     let _ = staging.keep();
     Ok(())
 }
 
-/// Fetches a validated catalog into an empty directory and writes its manifest
+/// Replaces `dest` with `staging`, moving the old content into `retired` first
+///
+/// A failed swap is rolled back, so `dest` keeps its old content. `rename` is `fs::rename` in
+/// production; tests pass a failing one, as a real rename between sibling directories does not fail.
+///
+/// # Errors
+///
+/// Returns the error of the failed rename
+fn swap_dirs(staging: &Path, dest: &Path, retired: &Path, rename: fn(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()>
+{
+    let previous = retired.join("previous");
+    rename(dest, &previous)?;
+    rename(staging, dest).or_else(|error| rename(&previous, dest).and(Err(error)))
+}
+
+/// Fetches a validated catalog into an empty directory, writes its manifest and returns the catalog
 ///
 /// Git URLs are cloned with the user's `git`, other `http(s)` URLs are GitHub tree URLs downloaded
 /// over HTTP, and anything else is a local directory. URL-based skills are cached in every case.
-fn fetch_catalog_into(source: &CatalogSource, dest: &Path) -> Result<()>
+fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &Path) -> Result<crate::bom::TemplateConfig>
 {
-    let (commit, url_skills) = if git::is_git_url(source.uri) == true
+    let (ui, github) = (&manager.ui, &manager.github);
+    let mut tarballs = RepoTarballCache::new();
+    // The clone lives until the catalog is copied out of it.
+    let checkout: tempfile::TempDir;
+    let parsed: github::GitHubUrl;
+    let (commit, root, path) = if git::is_git_url(source.uri) == true
     {
-        println!("{} Cloning {}...", "→".blue(), source.uri.yellow());
-        let checkout = tempfile::TempDir::new()?;
-        let clone = checkout.path().join("repo");
-        git::clone_shallow(source.uri, source.git_ref, &clone)?;
-        let commit = git::head_commit(&clone)?;
-        fs::remove_dir_all(clone.join(".git"))?;
-        let config = copy_validated_catalog(&catalog_root(&clone, source.path)?, dest, source.uri)?;
-        (Some(commit), DownloadManager::new(dest.to_path_buf()).cache_url_skills(&config)?)
+        ui.info(&format!("Cloning {}...", source.uri.yellow()));
+        // Creating the checkout directory cannot fail on its own; it shares the clone's error path.
+        let commit;
+        (checkout, commit) = tempfile::TempDir::new()
+            .map_err(anyhow::Error::from)
+            .and_then(|checkout| git::clone_shallow(source.uri, source.git_ref, checkout.path()).map(|commit| (checkout, commit)))?;
+        (Some(commit), checkout.path().to_path_buf(), source.path)
     }
     else if source.uri.starts_with("http://") == true || source.uri.starts_with("https://") == true
     {
@@ -340,25 +425,71 @@ fn fetch_catalog_into(source: &CatalogSource, dest: &Path) -> Result<()>
             source.git_ref.is_none() == true && source.path.is_none() == true,
             Err(anyhow::anyhow!("'ref' and 'path' only apply to git sources; a GitHub tree URL already names its branch and directory"))
         );
-        println!("{} Downloading templates from URL...", "→".blue());
-        (None, DownloadManager::new(dest.to_path_buf()).download_templates_from_url(source.uri)?)
+        parsed = github::parse_github_url(source.uri)
+            .ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))?;
+        ui.info(&format!("Downloading {}/{} (branch: {})...", parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow()));
+        // URL skills from the same repository reuse the tarball the catalog came from.
+        (None, tarballs.repo_root(github, &RepoTarballKey::from_github_url(&parsed))?.to_path_buf(), Some(parsed.path.as_str()))
     }
     else
     {
         require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to the local path '{}'", source.uri)));
-        let config = copy_validated_catalog(&catalog_root(Path::new(source.uri), source.path)?, dest, source.uri)?;
-        (None, DownloadManager::new(dest.to_path_buf()).cache_url_skills(&config)?)
+        (None, PathBuf::from(source.uri), source.path)
     };
+    let config = copy_validated_catalog(ui, &catalog_root(&root, path)?, dest, source.uri)?;
+    let url_skills = cache_url_skills(manager, dest, &mut tarballs, &config)?;
 
     SourceManifest {
         uri: source.uri.to_string(),
         git_ref: source.git_ref.map(str::to_string),
         path: source.path.map(str::to_string),
         commit,
-        fetched: chrono::Utc::now().to_rfc3339(),
+        fetched: (manager.now)(),
         url_skills
     }
-    .write(dest)
+    .write(dest)?;
+    Ok(config)
+}
+
+/// Caches every URL-based skill of `config` into `dest/skills/<name>/`
+///
+/// One tarball is fetched per external repository; `tarballs` also holds tarballs fetched earlier in
+/// the run. A URL can yield several skills (a repository root containing many skill directories),
+/// so the discovered names are returned per URL; the catalog manifest records them.
+///
+/// # Errors
+///
+/// Returns an error if a skill URL is invalid or cannot be fetched
+fn cache_url_skills(manager: &TemplateManager, dest: &Path, tarballs: &mut RepoTarballCache, config: &crate::bom::TemplateConfig) -> Result<UrlSkillNames>
+{
+    let mut url_skills = UrlSkillNames::new();
+    for source in config.url_skill_sources()
+    {
+        url_skills.insert(source.to_string(), cache_url_skill(manager, dest, tarballs, source)?);
+    }
+    Ok(url_skills)
+}
+
+/// Caches the skills of one URL source into `dest/skills/<name>/` and returns their names
+///
+/// # Errors
+///
+/// Returns an error if the URL is not a GitHub URL, its tarball cannot be fetched, or a skill cannot be copied
+fn cache_url_skill(manager: &TemplateManager, dest: &Path, tarballs: &mut RepoTarballCache, source: &str) -> Result<Vec<String>>
+{
+    let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL for skill cache: {}", source))?;
+    manager.ui.info(&format!("Caching skills from {}...", source.yellow()));
+
+    let repo_root = tarballs.repo_root(&manager.github, &RepoTarballKey::from_github_url(&parsed))?;
+    let mut names = Vec::new();
+    for (skill_name, skill_path) in github::discover_skills_at(repo_root, &parsed, source, &manager.ui)
+    {
+        manager.ui.progress(&format!("Caching skill '{}'... ", skill_name.green()));
+        github::copy_skill_tree(&skill_path, &dest.join("skills").join(&skill_name))?;
+        manager.ui.done(true);
+        names.push(skill_name);
+    }
+    Ok(names)
 }
 
 /// Resolves the catalog directory inside a checkout or local source
@@ -374,7 +505,7 @@ fn catalog_root(root: &Path, path: Option<&str>) -> Result<PathBuf>
 }
 
 /// Validates the `templates.yml` in `source_path` and copies the catalog into `dest`
-fn copy_validated_catalog(source_path: &Path, dest: &Path, uri: &str) -> Result<crate::bom::TemplateConfig>
+fn copy_validated_catalog(ui: &Ui, source_path: &Path, dest: &Path, uri: &str) -> Result<crate::bom::TemplateConfig>
 {
     require!(source_path.exists() == true, Err(anyhow::anyhow!("Source path does not exist: {}", source_path.display())));
     let source_config = source_path.join("templates.yml");
@@ -386,204 +517,13 @@ fn copy_validated_catalog(source_path: &Path, dest: &Path, uri: &str) -> Result<
             source_path.display()
         ))
     );
-    let config = serde_yaml::from_str::<crate::bom::TemplateConfig>(&fs::read_to_string(&source_config)?)
-        .map_err(|e| anyhow::anyhow!("Invalid templates.yml in source '{}': {}", uri, e))?;
+    let config: crate::bom::TemplateConfig =
+        crate::utils::read_yaml(&source_config).map_err(|e| anyhow::anyhow!("Invalid templates.yml in source '{}': {}", uri, e))?;
 
-    println!("{} Copying templates from {}...", "→".blue(), uri.yellow());
+    ui.info(&format!("Copying templates from {}...", uri.yellow()));
     let copied = copy_dir_all(source_path, dest)?;
-    println!("{} Copied {} template file(s)", "✓".green(), copied);
+    ui.ok(&format!("Copied {} template file{}", copied, plural(copied, "", "s")));
     Ok(config)
 }
 
-/// Serializes tests that call `std::env::set_current_dir` (process-global state).
-/// Shared across all `template_manager` submodule tests.
-#[cfg(test)]
-pub(crate) static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// One-time-cached "known good" cwd for test isolation.
-///
-/// Initialised by `cwd_test_guard()` on its first invocation. Used as the
-/// recovery target whenever a previous test panicked while inside a tempdir
-/// that has since been removed (which would otherwise make `current_dir()`
-/// fail with ENOENT and cascade across the suite).
-#[cfg(test)]
-static ORIGINAL_CWD: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// RAII guard that holds `CWD_LOCK` and restores cwd on drop
-#[cfg(test)]
-pub(crate) struct CwdTestGuard
-{
-    _lock: std::sync::MutexGuard<'static, ()>
-}
-
-#[cfg(test)]
-impl Drop for CwdTestGuard
-{
-    fn drop(&mut self)
-    {
-        if let Some(orig) = ORIGINAL_CWD.get()
-        {
-            let _ = std::env::set_current_dir(orig);
-        }
-    }
-}
-
-/// Test helper: locks `CWD_LOCK`, restores cwd to a known-good directory, and
-/// returns a guard that re-restores cwd on drop.
-///
-/// Use at the top of any test that calls `std::env::set_current_dir`. The
-/// helper recovers transparently if a previous test panicked inside a tempdir
-/// that has been cleaned up (cwd points at a deleted inode), by resetting cwd
-/// to the cached startup directory before the new test runs.
-#[cfg(test)]
-pub(crate) fn cwd_test_guard() -> CwdTestGuard
-{
-    let lock = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let orig = ORIGINAL_CWD.get_or_init(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))));
-    let _ = std::env::set_current_dir(orig);
-    CwdTestGuard { _lock: lock }
-}
-
-#[cfg(test)]
-mod tests
-{
-    use super::*;
-
-    #[test]
-    fn test_download_or_copy_templates_local_missing_templates_yml_errors() -> anyhow::Result<()>
-    {
-        let source = tempfile::TempDir::new()?;
-        let config_dir = tempfile::TempDir::new()?;
-        fs::write(source.path().join("stray.md"), "# not a catalog\n")?;
-
-        let manager = TemplateManager { config_dir: config_dir.path().to_path_buf() };
-        let result = manager.download_or_copy_templates(&source.path().to_string_lossy());
-
-        assert!(result.is_err() == true);
-        assert!(result.unwrap_err().to_string().contains("templates.yml") == true);
-        assert!(config_dir.path().join("stray.md").exists() == false, "nothing must be copied when validation fails");
-        Ok(())
-    }
-
-    #[test]
-    fn test_download_or_copy_templates_local_invalid_yaml_errors() -> anyhow::Result<()>
-    {
-        let source = tempfile::TempDir::new()?;
-        let config_dir = tempfile::TempDir::new()?;
-        fs::write(source.path().join("templates.yml"), "languages: [not, a, map\n")?;
-
-        let manager = TemplateManager { config_dir: config_dir.path().to_path_buf() };
-        let result = manager.download_or_copy_templates(&source.path().to_string_lossy());
-
-        assert!(result.is_err() == true);
-        assert!(result.unwrap_err().to_string().contains("Invalid templates.yml") == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_download_or_copy_templates_local_valid_source_copies() -> anyhow::Result<()>
-    {
-        let source = tempfile::TempDir::new()?;
-        let config_dir = tempfile::TempDir::new()?;
-        fs::write(source.path().join("templates.yml"), "version: 5\nlanguages: {}\n")?;
-        fs::write(source.path().join("AGENTS.md"), "# Template\n")?;
-
-        let manager = TemplateManager { config_dir: config_dir.path().to_path_buf() };
-        manager.download_or_copy_templates(&source.path().to_string_lossy())?;
-
-        assert!(config_dir.path().join("templates.yml").exists() == true);
-        assert!(config_dir.path().join("AGENTS.md").exists() == true);
-        Ok(())
-    }
-
-    #[test]
-    fn test_download_or_copy_templates_local_refetch_drops_stale_files() -> anyhow::Result<()>
-    {
-        let source = tempfile::TempDir::new()?;
-        let cache_root = tempfile::TempDir::new()?;
-        let config_dir = cache_root.path().join("templates");
-        fs::write(source.path().join("templates.yml"), "version: 5\nlanguages: {}\n")?;
-        fs::create_dir_all(source.path().join("skills/review"))?;
-        fs::write(source.path().join("skills/review/SKILL.md"), "# Review\n")?;
-        fs::write(source.path().join("skills/review/old.md"), "# Dropped upstream\n")?;
-
-        let manager = TemplateManager { config_dir: config_dir.clone() };
-        manager.download_or_copy_templates(&source.path().to_string_lossy())?;
-        fs::write(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "version: 1\nagents: []\n")?;
-
-        fs::remove_file(source.path().join("skills/review/old.md"))?;
-        manager.download_or_copy_templates(&source.path().to_string_lossy())?;
-
-        assert!(config_dir.join("skills/review/SKILL.md").exists() == true);
-        assert!(config_dir.join("skills/review/old.md").exists() == false, "files dropped upstream must leave the cache");
-        assert!(config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE).exists() == true, "agent defaults have their own update path");
-        assert_eq!(fs::read_dir(cache_root.path())?.count(), 1, "no staging leftovers next to the cache");
-        Ok(())
-    }
-
-    #[test]
-    fn test_download_or_copy_templates_failed_fetch_keeps_existing_cache() -> anyhow::Result<()>
-    {
-        let source = tempfile::TempDir::new()?;
-        let cache_root = tempfile::TempDir::new()?;
-        let config_dir = cache_root.path().join("templates");
-        fs::write(source.path().join("templates.yml"), "version: 5\nlanguages: {}\n")?;
-
-        let manager = TemplateManager { config_dir: config_dir.clone() };
-        manager.download_or_copy_templates(&source.path().to_string_lossy())?;
-        fs::write(source.path().join("templates.yml"), "languages: [broken\n")?;
-
-        assert!(manager.download_or_copy_templates(&source.path().to_string_lossy()).is_err() == true);
-        assert_eq!(fs::read_to_string(config_dir.join("templates.yml"))?, "version: 5\nlanguages: {}\n");
-        Ok(())
-    }
-
-    #[test]
-    fn test_extract_skill_name_from_bogus_path()
-    {
-        let path = PathBuf::from("/home/user/project/.bogus/skills/my-skill/SKILL.md");
-        assert_eq!(TemplateManager::extract_skill_name_from_path(&path), Some("my-skill".to_string()));
-    }
-
-    #[test]
-    fn test_extract_skill_name_from_fake_path()
-    {
-        let path = PathBuf::from("/home/user/project/.fake/skills/code-review/SKILL.md");
-        assert_eq!(TemplateManager::extract_skill_name_from_path(&path), Some("code-review".to_string()));
-    }
-
-    #[test]
-    fn test_extract_skill_name_nested_file()
-    {
-        let path = PathBuf::from("/project/.bogus/skills/my-skill/scripts/setup.sh");
-        assert_eq!(TemplateManager::extract_skill_name_from_path(&path), Some("my-skill".to_string()));
-    }
-
-    #[test]
-    fn test_extract_skill_name_no_skills_segment()
-    {
-        let path = PathBuf::from("/project/.bogus/commands/my-prompt.md");
-        assert_eq!(TemplateManager::extract_skill_name_from_path(&path), None);
-    }
-
-    #[test]
-    fn test_extract_skill_name_skills_as_last_component()
-    {
-        let path = PathBuf::from("/project/.bogus/skills");
-        assert_eq!(TemplateManager::extract_skill_name_from_path(&path), None);
-    }
-
-    #[test]
-    fn test_skill_root_from_nested_path()
-    {
-        let path = PathBuf::from("/project/.bogus/skills/my-skill/references/topic.md");
-        assert_eq!(TemplateManager::skill_root_from_path(&path), Some(PathBuf::from("/project/.bogus/skills/my-skill")));
-    }
-
-    #[test]
-    fn test_skill_root_from_non_skill_path()
-    {
-        let path = PathBuf::from("/project/.bogus/commands/my-prompt.md");
-        assert_eq!(TemplateManager::skill_root_from_path(&path), None);
-    }
-}
+#[cfg(test)] mod tests;

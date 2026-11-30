@@ -20,11 +20,10 @@ use serde::Deserialize;
 
 use crate::{
     Result,
-    agent_defaults::{self, AgentCatalog, AgentDefaultsEntry, PLACEHOLDER_WORKSPACE},
+    agent_defaults::{self, AgentCatalog, AgentDefaultsEntry},
     bom::{self, AgentConfig, TemplateConfig},
     config::{ConfigScope, EffectiveConfig, LayerSpec},
     file_tracker::SLOPCTL_DIR,
-    template_engine::load_template_config,
     template_layer::{self, TemplateSystems}
 };
 
@@ -57,7 +56,9 @@ pub struct EffectiveCatalogs
     /// Overlay agents that were merged in, sorted by name
     pub overlays:  Vec<OverlayAgent>,
     /// Template systems (baseline and layers) that make up `templates`, with provenance
-    pub systems:   TemplateSystems
+    pub systems:   TemplateSystems,
+    /// Problems a lenient load skipped over, one message each; callers show them with `Ui::warnings`
+    pub warnings:  Vec<String>
 }
 
 /// One parsed overlay agent before it is merged into the catalogs
@@ -96,10 +97,17 @@ struct AgentOverlayFile
 ///
 /// Returns an error if a shipped catalog cannot be loaded, a configured layer is unusable, an
 /// overlay is malformed, or an overlay name clashes with a shipped agent.
-pub fn load_effective_catalogs(config_dir: &Path, workspace: &Path) -> Result<EffectiveCatalogs>
+pub fn load_effective_catalogs(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
-    let layers = configured_layers(workspace)?;
-    load_effective_catalogs_from(config_dir, global_overlay_root().as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, false)
+    let layers = EffectiveConfig::configured_layers(global_dir, workspace)?;
+    load_effective_catalogs_from(
+        config_dir,
+        global_overlay_root(global_dir).as_deref(),
+        &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR),
+        &layers,
+        false,
+        Vec::new()
+    )
 }
 
 /// Like [`load_effective_catalogs`], but a missing shipped catalog file counts as empty
@@ -110,50 +118,26 @@ pub fn load_effective_catalogs(config_dir: &Path, workspace: &Path) -> Result<Ef
 /// # Errors
 ///
 /// Returns an error if a shipped catalog exists but is invalid, an overlay is malformed, or an
-/// overlay name clashes with a shipped agent. Unusable template layers are skipped with a warning.
-pub fn load_effective_catalogs_lenient(config_dir: &Path, workspace: &Path) -> Result<EffectiveCatalogs>
+/// overlay name clashes with a shipped agent. Unusable template layers are skipped and reported
+/// in [`EffectiveCatalogs::warnings`].
+pub fn load_effective_catalogs_lenient(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
-    let layers = configured_layers(workspace).unwrap_or_else(|e| {
-        eprintln!("! Ignoring template layers: {}", e);
-        Vec::new()
-    });
-    load_effective_catalogs_from(config_dir, global_overlay_root().as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, true)
+    let (layers, warnings) = match EffectiveConfig::configured_layers(global_dir, workspace)
+    {
+        | Ok(layers) => (layers, Vec::new()),
+        | Err(e) => (Vec::new(), vec![format!("Ignoring template layers: {}", e)])
+    };
+    load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, true, warnings)
 }
 
-/// Configured template layers for a workspace, in precedence order
-///
-/// Unit tests read only the workspace config so they never see the developer's global config.
-///
-/// # Errors
-///
-/// Returns an error if a config file cannot be parsed or the layer configuration is invalid
-pub fn configured_layers(workspace: &Path) -> Result<Vec<(LayerSpec, ConfigScope)>>
+/// Global overlay root inside the global config directory, if there is one
+fn global_overlay_root(global_dir: Option<&Path>) -> Option<PathBuf>
 {
-    #[cfg(test)]
-    {
-        EffectiveConfig { workspace: crate::config::Config::load_workspace(workspace)?, global: crate::config::Config::default() }.layers()
-    }
-    #[cfg(not(test))]
-    {
-        EffectiveConfig::load(workspace)?.layers()
-    }
-}
-
-/// Global overlay root; disabled in unit tests so they never read the developer's real config
-fn global_overlay_root() -> Option<PathBuf>
-{
-    #[cfg(test)]
-    {
-        None
-    }
-    #[cfg(not(test))]
-    {
-        crate::config::Config::get_global_dir().ok().map(|dir| dir.join(AGENT_OVERLAY_DIR))
-    }
+    global_dir.map(|dir| dir.join(AGENT_OVERLAY_DIR))
 }
 
 fn load_effective_catalogs_from(
-    config_dir: &Path, global_root: Option<&Path>, workspace_root: &Path, layers: &[(LayerSpec, ConfigScope)], lenient: bool
+    config_dir: &Path, global_root: Option<&Path>, workspace_root: &Path, layers: &[(LayerSpec, ConfigScope)], lenient: bool, mut warnings: Vec<String>
 ) -> Result<EffectiveCatalogs>
 {
     let mut templates = if lenient == true && config_dir.join("templates.yml").exists() == false
@@ -162,7 +146,7 @@ fn load_effective_catalogs_from(
     }
     else
     {
-        load_template_config(config_dir)?
+        TemplateConfig::load(config_dir)?
     };
     let mut agents = if lenient == true && config_dir.join(agent_defaults::AGENT_DEFAULTS_FILE).exists() == false
     {
@@ -172,7 +156,8 @@ fn load_effective_catalogs_from(
     {
         agent_defaults::load_agent_catalog_from_dir(config_dir)?
     };
-    let systems = template_layer::apply_layers(&mut templates, &mut agents, config_dir, layers, lenient)?;
+    let mut systems = template_layer::apply_layers(&mut templates, &mut agents, config_dir, layers, lenient)?;
+    warnings.append(&mut systems.warnings);
 
     // Workspace entries are inserted last so they shadow global ones with the same name.
     let mut loaded = BTreeMap::new();
@@ -200,7 +185,7 @@ fn load_effective_catalogs_from(
         bom::require_unique_skill_sources(&templates)?;
     }
 
-    Ok(EffectiveCatalogs { templates, agents, overlays, systems })
+    Ok(EffectiveCatalogs { templates, agents, overlays, systems, warnings })
 }
 
 /// Loads every `<root>/<name>/agent.yml`; a missing root yields no overlays
@@ -209,22 +194,21 @@ fn load_overlay_root(root: &Path, scope: ConfigScope) -> Result<BTreeMap<String,
     let mut loaded = BTreeMap::new();
     require!(root.is_dir() == true, Ok(loaded));
 
-    let mut dirs: Vec<PathBuf> = fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
-    dirs.sort();
+    let mut entries = crate::utils::read_dir_entries(root)?;
+    entries.sort_by_key(|entry| entry.path());
 
-    for agent_dir in dirs
+    for entry in entries
     {
+        let agent_dir = entry.path();
         if agent_dir.is_dir() == true
         {
-            let dir_name = agent_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| anyhow::anyhow!("Overlay directory name is not valid UTF-8: {}", agent_dir.display()))?;
+            // A name that is not valid UTF-8 cannot match a catalog name; lossy is enough to report it.
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
             let file = agent_dir.join(AGENT_OVERLAY_FILE);
             require!(file.is_file() == true, Err(anyhow::anyhow!("Overlay agent directory {} has no {}", agent_dir.display(), AGENT_OVERLAY_FILE)));
 
             let content = fs::read_to_string(&file)?;
-            let (defaults, config) = parse_overlay(&content, dir_name, &agent_dir, scope).map_err(|e| anyhow::anyhow!("Invalid overlay {}: {}", file.display(), e))?;
+            let (defaults, config) = parse_overlay(&content, &dir_name, &agent_dir).map_err(|e| anyhow::anyhow!("Invalid overlay {}: {}", file.display(), e))?;
             loaded.insert(defaults.name.clone(), LoadedOverlay { agent: OverlayAgent { name: defaults.name.clone(), scope, dir: agent_dir }, defaults, config });
         }
     }
@@ -233,7 +217,7 @@ fn load_overlay_root(root: &Path, scope: ConfigScope) -> Result<BTreeMap<String,
 }
 
 /// Parses, validates and rebases one `agent.yml`
-fn parse_overlay(content: &str, dir_name: &str, agent_dir: &Path, scope: ConfigScope) -> Result<(AgentDefaultsEntry, AgentConfig)>
+fn parse_overlay(content: &str, dir_name: &str, agent_dir: &Path) -> Result<(AgentDefaultsEntry, AgentConfig)>
 {
     let mut mapping: serde_yaml::Mapping = serde_yaml::from_str(content)?;
     let name_key = serde_yaml::Value::String("name".to_string());
@@ -250,46 +234,35 @@ fn parse_overlay(content: &str, dir_name: &str, agent_dir: &Path, scope: ConfigS
     let AgentOverlayFile { defaults, mut config, unknown } = serde_yaml::from_value(serde_yaml::Value::Mapping(mapping))?;
     require!(unknown.is_empty() == true, Err(anyhow::anyhow!("unknown keys: {}", unknown.keys().map(String::as_str).collect::<Vec<_>>().join(", "))));
 
-    agent_defaults::validate_agent_catalog(&AgentCatalog { version: 1, agents: vec![defaults.clone()] })?;
-
-    validate_target(&defaults.prompt_dir, "prompt_dir", scope)?;
-    validate_target(&defaults.skill_dir, "skill_dir", scope)?;
-    if let Some(dir) = &defaults.userprofile_skill_dir
-    {
-        validate_target(dir, "userprofile_skill_dir", scope)?;
-    }
+    // The catalog check also requires every directory to start with `$workspace`.
+    agent_defaults::validate_agent_catalog(&AgentCatalog { version: agent_defaults::AGENT_CATALOG_VERSION, agents: vec![defaults.clone()] })?;
 
     let base = std::path::absolute(agent_dir)?;
     for mapping in config.instructions.iter_mut().chain(config.prompts.iter_mut())
     {
-        validate_target(&mapping.target, "target", scope)?;
+        validate_target(&mapping.target, "target")?;
         mapping.source = crate::utils::rebase_source(&mapping.source, &base)?;
     }
     for skill in &mut config.skills
     {
         if let Some(target) = &skill.target
         {
-            validate_target(target, "skill target", scope)?;
+            validate_target(target, "skill target")?;
         }
         skill.source = crate::utils::rebase_source(&skill.source, &base)?;
     }
     for directory in &config.directories
     {
-        validate_target(&directory.target, "directory target", scope)?;
+        validate_target(&directory.target, "directory target")?;
     }
 
     Ok((defaults, config))
 }
 
-/// Validates a target placeholder path; workspace overlays may only write below `$workspace`
-fn validate_target(target: &str, field: &str, scope: ConfigScope) -> Result<()>
+/// Validates a target placeholder path: overlays, like catalogs, may only write below `$workspace`
+fn validate_target(target: &str, field: &str) -> Result<()>
 {
-    agent_defaults::validate_placeholder_path(target, field)?;
-    require!(
-        (scope == ConfigScope::Global || target.starts_with(PLACEHOLDER_WORKSPACE) == true) == true,
-        Err(anyhow::anyhow!("{} '{}' must start with {} in a workspace overlay", field, target, PLACEHOLDER_WORKSPACE))
-    );
-    Ok(())
+    agent_defaults::validate_placeholder_path(target, field)
 }
 
 impl EffectiveCatalogs
@@ -366,12 +339,28 @@ impl EffectiveCatalogs
         Ok(())
     }
 
+    /// Fails unless the templates catalog defines `lang`
+    ///
+    /// # Errors
+    ///
+    /// Returns an error listing the available languages when the language is unknown
+    pub fn require_known_language(&self, lang: &str) -> Result<()>
+    {
+        require!(
+            self.templates.languages.contains_key(lang) == true,
+            Err(anyhow::anyhow!(
+                "Language '{}' not found in templates.yml.\nAvailable languages: {}",
+                lang,
+                crate::utils::sorted_keys(&self.templates.languages).join(", ")
+            ))
+        );
+        Ok(())
+    }
+
     /// Sorted names of all agents in the templates catalog, including overlays
     fn available_agents(&self) -> Vec<&str>
     {
-        let mut names: Vec<&str> = self.templates.agents.keys().map(String::as_str).collect();
-        names.sort_unstable();
-        names
+        crate::utils::sorted_keys(&self.templates.agents)
     }
 
     /// Describes every agent that is known to only one of the two catalogs
@@ -398,286 +387,4 @@ impl EffectiveCatalogs
     }
 }
 
-#[cfg(test)]
-mod tests
-{
-    use tempfile::TempDir;
-
-    use super::*;
-
-    const SHIPPED_TEMPLATES: &str = "version: 5\nagents:\n  bogus: {}\nlanguages: {}\n";
-    const SHIPPED_DEFAULTS: &str = "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
-                                    $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
-    const FAKE_OVERLAY: &str = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: \
-                                false\ninstructions:\n  - source: instructions.md\n    target: $workspace/FAKE.md\nskills:\n  - source: skills/helper/\n";
-
-    fn shipped_cache() -> TempDir
-    {
-        let dir = TempDir::new().unwrap();
-        fs::write(dir.path().join("templates.yml"), SHIPPED_TEMPLATES).unwrap();
-        fs::write(dir.path().join("agent-defaults.yml"), SHIPPED_DEFAULTS).unwrap();
-        dir
-    }
-
-    fn write_overlay(root: &Path, name: &str, content: &str)
-    {
-        let dir = root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(AGENT_OVERLAY_FILE), content).unwrap();
-    }
-
-    fn parse(content: &str, scope: ConfigScope) -> Result<(AgentDefaultsEntry, AgentConfig)>
-    {
-        parse_overlay(content, "fake", Path::new("/tmp/overlay/fake"), scope)
-    }
-
-    #[test]
-    fn test_load_effective_catalogs_no_overlays_returns_shipped()
-    {
-        let cache = shipped_cache();
-        let ws = TempDir::new().unwrap();
-        let catalogs = load_effective_catalogs_from(cache.path(), None, &ws.path().join(".slopctl/agents"), &[], false).unwrap();
-        assert_eq!(catalogs.agents.agents.len(), 1);
-        assert_eq!(catalogs.templates.agents.len(), 1);
-        assert!(catalogs.overlays.is_empty() == true);
-    }
-
-    #[test]
-    fn test_load_effective_catalogs_global_overlay_adds_agent()
-    {
-        let cache = shipped_cache();
-        let global = TempDir::new().unwrap();
-        let ws = TempDir::new().unwrap();
-        write_overlay(global.path(), "fake", FAKE_OVERLAY);
-        let catalogs = load_effective_catalogs_from(cache.path(), Some(global.path()), &ws.path().join("agents"), &[], false).unwrap();
-        assert!(catalogs.templates.agents.contains_key("fake") == true);
-        assert!(catalogs.in_defaults("fake") == true);
-        assert_eq!(catalogs.overlay("fake").unwrap().scope, ConfigScope::Global);
-    }
-
-    #[test]
-    fn test_load_effective_catalogs_workspace_overlay_adds_agent()
-    {
-        let cache = shipped_cache();
-        let ws = TempDir::new().unwrap();
-        let root = ws.path().join("agents");
-        write_overlay(&root, "fake", FAKE_OVERLAY);
-        let catalogs = load_effective_catalogs_from(cache.path(), None, &root, &[], false).unwrap();
-        assert_eq!(catalogs.overlay("fake").unwrap().scope, ConfigScope::Workspace);
-        assert!(catalogs.require_known_agent("fake").is_ok() == true);
-    }
-
-    #[test]
-    fn test_load_effective_catalogs_workspace_overlay_shadows_global()
-    {
-        let cache = shipped_cache();
-        let global = TempDir::new().unwrap();
-        let ws = TempDir::new().unwrap();
-        write_overlay(global.path(), "fake", FAKE_OVERLAY);
-        write_overlay(ws.path(), "fake", &FAKE_OVERLAY.replace("FAKE.md", "WS.md"));
-        let catalogs = load_effective_catalogs_from(cache.path(), Some(global.path()), ws.path(), &[], false).unwrap();
-        assert_eq!(catalogs.overlays.len(), 1);
-        assert_eq!(catalogs.overlays[0].scope, ConfigScope::Workspace);
-        assert!(catalogs.templates.agents["fake"].instructions[0].target.ends_with("WS.md") == true);
-    }
-
-    #[test]
-    fn test_load_effective_catalogs_overlay_clashes_with_shipped_errors()
-    {
-        let cache = shipped_cache();
-        let ws = TempDir::new().unwrap();
-        write_overlay(ws.path(), "bogus", FAKE_OVERLAY);
-        let err = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap_err().to_string();
-        assert!(err.contains("add-only") == true);
-    }
-
-    #[test]
-    fn test_load_effective_catalogs_conflicting_skill_sources_strict_only()
-    {
-        let cache = shipped_cache();
-        let ws = TempDir::new().unwrap();
-        fs::write(
-            cache.path().join("templates.yml"),
-            "version: 5\nagents:\n  bogus: {}\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/review\nskills:\n  - source: other/review\n"
-        )
-        .unwrap();
-        let err = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap_err().to_string();
-        assert!(err.contains("skill 'review'") == true);
-        assert!(load_effective_catalogs_from(cache.path(), None, ws.path(), &[], true).is_ok() == true);
-    }
-
-    #[test]
-    fn test_load_effective_catalogs_lenient_missing_files_yield_empty()
-    {
-        let dir = TempDir::new().unwrap();
-        let ws = TempDir::new().unwrap();
-        assert!(load_effective_catalogs_from(dir.path(), None, ws.path(), &[], false).is_err() == true);
-        let catalogs = load_effective_catalogs_from(dir.path(), None, ws.path(), &[], true).unwrap();
-        assert!(catalogs.templates.agents.is_empty() == true);
-        assert!(catalogs.agents.agents.is_empty() == true);
-    }
-
-    #[test]
-    fn test_load_overlay_root_absent_dir_returns_empty()
-    {
-        let ws = TempDir::new().unwrap();
-        assert!(load_overlay_root(&ws.path().join("missing"), ConfigScope::Workspace).unwrap().is_empty() == true);
-    }
-
-    #[test]
-    fn test_load_overlay_root_missing_agent_yml_errors()
-    {
-        let ws = TempDir::new().unwrap();
-        fs::create_dir_all(ws.path().join("fake")).unwrap();
-        assert!(load_overlay_root(ws.path(), ConfigScope::Workspace).is_err() == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_missing_name_uses_directory_name()
-    {
-        let (defaults, _) = parse(FAKE_OVERLAY, ConfigScope::Workspace).unwrap();
-        assert_eq!(defaults.name, "fake");
-    }
-
-    #[test]
-    fn test_parse_overlay_name_mismatch_errors()
-    {
-        assert!(parse(&format!("name: other\n{}", FAKE_OVERLAY), ConfigScope::Workspace).is_err() == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_unknown_key_errors()
-    {
-        let err = parse(&format!("{}skils: []\n", FAKE_OVERLAY), ConfigScope::Workspace).unwrap_err().to_string();
-        assert!(err.contains("skils") == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_missing_markers_errors()
-    {
-        let content = FAKE_OVERLAY.replace("markers: [.fake]\n", "");
-        assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_invalid_skill_dir_placeholder_errors()
-    {
-        let content = FAKE_OVERLAY.replace("$workspace/.fake/skills", "/etc/skills");
-        assert!(parse(&content, ConfigScope::Global).is_err() == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_url_source_errors()
-    {
-        let content = FAKE_OVERLAY.replace("skills/helper/", "https://example.com/skill");
-        assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_parent_dir_source_errors()
-    {
-        let content = FAKE_OVERLAY.replace("instructions.md", "../secret.md");
-        assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_absolute_source_errors()
-    {
-        let content = FAKE_OVERLAY.replace("instructions.md", "/etc/passwd");
-        assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_relative_sources_rebased_absolute()
-    {
-        let (_, config) = parse(FAKE_OVERLAY, ConfigScope::Workspace).unwrap();
-        let source = Path::new(&config.instructions[0].source);
-        assert!(source.is_absolute() == true);
-        assert!(source.ends_with("fake/instructions.md") == true);
-    }
-
-    #[test]
-    fn test_parse_overlay_skill_trailing_separator_derives_name()
-    {
-        let (_, config) = parse(FAKE_OVERLAY, ConfigScope::Workspace).unwrap();
-        assert_eq!(config.skills[0].derive_name(), "helper");
-    }
-
-    #[test]
-    fn test_parse_workspace_overlay_userprofile_target_errors()
-    {
-        let content = FAKE_OVERLAY.replace("$workspace/FAKE.md", "$userprofile/FAKE.md");
-        assert!(parse(&content, ConfigScope::Workspace).is_err() == true);
-        assert!(parse(&content, ConfigScope::Global).is_ok() == true);
-    }
-
-    #[test]
-    fn test_agent_label_marks_overlay_origin()
-    {
-        let cache = shipped_cache();
-        let ws = TempDir::new().unwrap();
-        write_overlay(ws.path(), "fake", FAKE_OVERLAY);
-        let catalogs = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap();
-        assert_eq!(catalogs.agent_label("bogus"), "bogus");
-        assert_eq!(catalogs.agent_label("fake"), "fake (overlay: workspace)");
-    }
-
-    #[test]
-    fn test_require_known_agent_unknown_lists_overlay_names()
-    {
-        let cache = shipped_cache();
-        let ws = TempDir::new().unwrap();
-        write_overlay(ws.path(), "fake", FAKE_OVERLAY);
-        let catalogs = load_effective_catalogs_from(cache.path(), None, ws.path(), &[], false).unwrap();
-        let err = catalogs.require_known_agent("nope").unwrap_err().to_string();
-        assert!(err.contains("bogus, fake") == true);
-    }
-
-    #[test]
-    fn test_require_agent_consistent_templates_only_errors()
-    {
-        let cache = shipped_cache();
-        let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
-        catalogs.templates.agents.insert("fake".to_string(), AgentConfig::default());
-        let err = catalogs.require_agent_consistent("fake").unwrap_err().to_string();
-        assert!(err.contains("agents --update") == true);
-        assert!(catalogs.require_known_agent("fake").is_err() == true);
-    }
-
-    #[test]
-    fn test_require_agent_consistent_defaults_only_errors()
-    {
-        let cache = shipped_cache();
-        let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
-        catalogs.templates.agents.clear();
-        assert!(catalogs.require_agent_consistent("bogus").is_err() == true);
-    }
-
-    #[test]
-    fn test_require_agent_consistent_unknown_ok()
-    {
-        let cache = shipped_cache();
-        let catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
-        assert!(catalogs.require_agent_consistent("nope").is_ok() == true);
-    }
-
-    #[test]
-    fn test_catalog_mismatches_reports_both_directions()
-    {
-        let cache = shipped_cache();
-        let mut catalogs = load_effective_catalogs_from(cache.path(), None, Path::new("/nonexistent"), &[], false).unwrap();
-        catalogs.templates.agents.insert("fake".to_string(), AgentConfig::default());
-        catalogs.agents.agents.push(AgentDefaultsEntry {
-            name:                      "extra".to_string(),
-            markers:                   vec![".extra".to_string()],
-            prompt_dir:                "$workspace/.extra".to_string(),
-            skill_dir:                 "$workspace/.extra".to_string(),
-            userprofile_skill_dir:     None,
-            reads_cross_client_skills: true
-        });
-        let mismatches = catalogs.catalog_mismatches();
-        assert_eq!(mismatches.len(), 2);
-        assert!(mismatches[0].contains("'fake'") == true);
-        assert!(mismatches[1].contains("'extra'") == true);
-    }
-}
+#[cfg(test)] mod tests;

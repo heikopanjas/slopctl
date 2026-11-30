@@ -4,12 +4,13 @@
 
 use std::{fs, path::Path};
 
-use super::cwd_test_guard;
 use crate::{
-    FileTracker, MergeOptions, TemplateManager, UpdateOptions,
+    MergeOptions, TemplateManager, UpdateOptions,
     agent_defaults::AGENT_DEFAULTS_FILE,
+    file_tracker::FileTracker,
     model_defaults::MODEL_DEFAULTS_FILE,
-    template_engine::{CHANGELOG_MARKER, TEMPLATE_MARKER}
+    template_engine::{TEMPLATE_MARKER, markers::CHANGELOG_MARKER},
+    test_support::RecordInstallation
 };
 
 // ── Fixture ──────────────────────────────────────────────────────────────────
@@ -22,7 +23,10 @@ use crate::{
 /// contamination.
 struct IntegrationFixture
 {
-    config_dir: tempfile::TempDir
+    config_dir:     tempfile::TempDir,
+    workspace:      tempfile::TempDir,
+    /// Directory the fixture's commands run in; the fixture's own workspace unless overridden
+    workspace_path: std::path::PathBuf
 }
 
 impl IntegrationFixture
@@ -117,7 +121,7 @@ mission:
         // ── agent-defaults.yml ───────────────────────────────────────────
         fs::write(
             d.join(AGENT_DEFAULTS_FILE),
-            r#"version: 1
+            r#"version: 2
 agents:
   - name: bogus
     markers:
@@ -183,39 +187,54 @@ providers:
             fs::write(skill_dir.join("SKILL.md"), format!("---\nname: {skill}\n---\n# {skill}\n"))?;
         }
 
-        Ok(Self { config_dir })
+        let workspace = tempfile::TempDir::new()?;
+        let workspace_path = workspace.path().to_path_buf();
+        Ok(Self { config_dir, workspace, workspace_path })
+    }
+
+    /// The fixture's own empty workspace directory
+    fn workspace(&self) -> &tempfile::TempDir
+    {
+        &self.workspace
+    }
+
+    /// Runs the fixture's commands in `path` instead of its own workspace
+    fn with_workspace(mut self, path: std::path::PathBuf) -> Self
+    {
+        self.workspace_path = path;
+        self
     }
 
     fn manager(&self) -> TemplateManager
     {
-        TemplateManager { config_dir: self.config_dir.path().to_path_buf() }
+        crate::test_support::manager_in(self.config_dir.path(), &self.workspace_path)
     }
 
     fn init(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
-        let options = UpdateOptions { lang, agent, mission: None, force: false, dry_run: false, partial: None, local_cache_only: false };
-        self.manager().update(&options)
+        let options = UpdateOptions { lang, agent, ..Default::default() };
+        self.manager().init(&options)
     }
 
     fn init_force(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
-        let options = UpdateOptions { lang, agent, mission: None, force: true, dry_run: false, partial: None, local_cache_only: false };
-        self.manager().update(&options)
+        let options = UpdateOptions { lang, agent, force: true, ..Default::default() };
+        self.manager().init(&options)
     }
 
     fn remove_all(&self) -> anyhow::Result<()>
     {
-        self.manager().remove(None, None, true, false)
+        self.manager().remove(None, None, true, false, &mut crate::test_support::ScriptedPrompt::default())
     }
 
     fn remove_agent(&self, agent: &str) -> anyhow::Result<()>
     {
-        self.manager().remove(Some(agent), None, true, false)
+        self.manager().remove(Some(agent), None, true, false, &mut crate::test_support::ScriptedPrompt::default())
     }
 
     fn remove_lang(&self, lang: &str) -> anyhow::Result<()>
     {
-        self.manager().remove(None, Some(lang), true, false)
+        self.manager().remove(None, Some(lang), true, false, &mut crate::test_support::ScriptedPrompt::default())
     }
 
     fn doctor(&self, fix: bool, dry_run: bool) -> anyhow::Result<()>
@@ -232,7 +251,7 @@ providers:
     fn verify(&self) -> anyhow::Result<()>
     {
         let source = self.config_dir.path().to_string_lossy().to_string();
-        self.manager().verify(&source)
+        self.manager().verify_from(&crate::CatalogSource::uri(&source))
     }
 
     fn status(&self) -> anyhow::Result<()>
@@ -246,10 +265,8 @@ providers:
 #[test]
 fn test_init_bogus_with_rpp() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -263,10 +280,10 @@ fn test_init_bogus_with_rpp() -> anyhow::Result<()>
     assert!(bogus_skills.exists() == true, "native skill dir must exist for bogus");
     assert!(has_skill_md_under(&bogus_skills) == true, "skills must be installed in .bogus/skills/");
 
-    // Tracker assertions — use current_dir() for consistency with production code on Windows
-    let cwd = std::env::current_dir()?;
-    let tracker = FileTracker::new(&cwd)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()));
+    // Tracker assertions use the fixture workspace, the same path the commands ran in
+    let cwd = workspace.path().to_path_buf();
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()));
 
     Ok(())
 }
@@ -274,10 +291,8 @@ fn test_init_bogus_with_rpp() -> anyhow::Result<()>
 #[test]
 fn test_init_fake_with_rpp() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -291,8 +306,8 @@ fn test_init_fake_with_rpp() -> anyhow::Result<()>
     assert!(cross_client_skills.exists() == true, "cross-client skill dir must exist");
     assert!(has_skill_md_under(&cross_client_skills) == true, "skills must be installed in .agents/skills/");
 
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()));
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()));
 
     Ok(())
 }
@@ -300,10 +315,8 @@ fn test_init_fake_with_rpp() -> anyhow::Result<()>
 #[test]
 fn test_init_foobar_with_cppscript() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("foobar"), Some("CppScript"))?;
 
@@ -318,8 +331,8 @@ fn test_init_foobar_with_cppscript() -> anyhow::Result<()>
     // CppScript includes cmake shared group — cmake-build-commands skill must be present
     assert!(cross_client_skills.join("cmake-build-commands/SKILL.md").exists() == true, "cmake skill inherited via shared include must exist");
 
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
-    assert_eq!(tracker.get_installed_language(), Some("CppScript".to_string()));
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("CppScript".to_string()));
 
     Ok(())
 }
@@ -329,10 +342,8 @@ fn test_init_foobar_with_cppscript() -> anyhow::Result<()>
 #[test]
 fn test_init_then_remove_agent_preserves_lang() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -350,8 +361,8 @@ fn test_init_then_remove_agent_preserves_lang() -> anyhow::Result<()>
     assert!(workspace.path().join(".rpp.toml").exists() == true, "language config must survive agent removal");
     assert!(workspace.path().join("AGENTS.md").exists() == true, "AGENTS.md must survive agent removal");
 
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()), "tracker must still report language");
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()), "tracker must still report language");
 
     Ok(())
 }
@@ -359,10 +370,8 @@ fn test_init_then_remove_agent_preserves_lang() -> anyhow::Result<()>
 #[test]
 fn test_init_then_remove_lang_preserves_agent() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("CppScript"))?;
 
@@ -378,8 +387,8 @@ fn test_init_then_remove_lang_preserves_agent() -> anyhow::Result<()>
     assert!(workspace.path().join(".bogus/instructions.md").exists() == true, "agent file must survive lang removal");
     assert!(workspace.path().join("AGENTS.md").exists() == true, "AGENTS.md must survive lang removal");
 
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
-    assert!(tracker.get_installed_language().is_none() == true, "tracker must report no language after removal");
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    assert!(tracker.get_installed_languages().into_iter().next().is_none() == true, "tracker must report no language after removal");
 
     Ok(())
 }
@@ -387,10 +396,8 @@ fn test_init_then_remove_lang_preserves_agent() -> anyhow::Result<()>
 #[test]
 fn test_init_then_remove_agent_then_remove_lang_leaves_clean() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -402,8 +409,8 @@ fn test_init_then_remove_agent_then_remove_lang_leaves_clean() -> anyhow::Result
     assert!(workspace.path().join(".rpp.toml").exists() == false, "language file must be gone");
     assert!(workspace.path().join(".fake").exists() == false, "agent marker dir must be gone");
 
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
-    assert!(tracker.get_installed_language().is_none() == true);
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    assert!(tracker.get_installed_languages().into_iter().next().is_none() == true);
 
     let agent_entries = tracker.get_entries_by_category("agent");
     assert!(agent_entries.is_empty() == true, "no agent entries should remain in tracker");
@@ -416,10 +423,8 @@ fn test_init_then_remove_agent_then_remove_lang_leaves_clean() -> anyhow::Result
 #[test]
 fn test_init_cross_client_then_native_places_skills() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     // First: install cross-client agent → skills go to .agents/skills/
     fixture.init(Some("fake"), Some("Rust++"))?;
@@ -437,10 +442,8 @@ fn test_init_cross_client_then_native_places_skills() -> anyhow::Result<()>
 #[test]
 fn test_init_agent_then_different_agent_coexist() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     // First: install native-only agent with a language
     fixture.init(Some("bogus"), Some("Rust++"))?;
@@ -455,7 +458,7 @@ fn test_init_agent_then_different_agent_coexist() -> anyhow::Result<()>
     assert!(workspace.path().join(".fake").exists() == true, "fake marker must exist after second init");
 
     // Both agents have tracked files
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let agent_entries = tracker.get_entries_by_category("agent");
     assert!(agent_entries.len() >= 2, "both agents should have tracked entries");
 
@@ -465,21 +468,35 @@ fn test_init_agent_then_different_agent_coexist() -> anyhow::Result<()>
 // ── Multi-language installation ──────────────────────────────────────────────
 
 #[test]
+fn test_update_skill_resolves_every_installed_language() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.init(Some("fake"), Some("CppScript"))?;
+    let skill = workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md");
+    fs::remove_file(&skill)?;
+
+    // CppScript sorts first; the Rust++ skill is still found without --lang (SPEC-32).
+    fixture.manager().update_partial(&[], &["rpp-coding-conventions".to_string()], None, None, false, false)?;
+    assert!(skill.is_file() == true, "the skill of the second installed language is refreshed");
+    Ok(())
+}
+
+#[test]
 fn test_init_lang_then_different_lang_succeeds_when_targets_do_not_conflict() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
-    assert_eq!(FileTracker::new(&std::env::current_dir()?)?.get_installed_language(), Some("Rust++".to_string()));
+    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_languages().into_iter().next(), Some("Rust++".to_string()));
 
     fixture.init(Some("fake"), Some("CppScript"))?;
 
     assert!(workspace.path().join(".rpp.toml").exists() == true, "first language file must remain");
     assert!(workspace.path().join(".cppscript-format").exists() == true, "second language file must be installed");
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let installed = tracker.get_installed_languages();
     assert_eq!(installed, vec!["CppScript".to_string(), "Rust++".to_string()]);
     let gitignore_meta = tracker.get_metadata(&workspace.path().join(".gitignore")).ok_or_else(|| anyhow::anyhow!("missing shared gitignore metadata"))?;
@@ -492,10 +509,8 @@ fn test_init_lang_then_different_lang_succeeds_when_targets_do_not_conflict() ->
 #[test]
 fn test_init_second_lang_blocks_conflicting_shared_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -524,10 +539,8 @@ fn test_init_second_lang_blocks_conflicting_shared_file() -> anyhow::Result<()>
 #[test]
 fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     assert!(workspace.path().join(".rpp.toml").exists() == true);
@@ -538,7 +551,7 @@ fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
     assert!(workspace.path().join(".rpp.toml").exists() == false);
     assert!(workspace.path().join(".gitignore").exists() == false);
     assert!(workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == false);
-    assert!(FileTracker::new(&std::env::current_dir()?)?.get_installed_language().is_none() == true);
+    assert!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_languages().into_iter().next().is_none() == true);
 
     // Now a different language must be accepted
     fixture.init(Some("fake"), Some("CppScript"))?;
@@ -546,7 +559,7 @@ fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
     assert!(workspace.path().join(".gitignore").exists() == true, "new language's shared file must appear");
     assert!(workspace.path().join(".agents/skills/cmake-build-commands/SKILL.md").exists() == true, "included language skill must appear");
     assert!(workspace.path().join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == false, "removed language skill must stay absent");
-    assert_eq!(FileTracker::new(&std::env::current_dir()?)?.get_installed_language(), Some("CppScript".to_string()));
+    assert_eq!(FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_installed_languages().into_iter().next(), Some("CppScript".to_string()));
 
     Ok(())
 }
@@ -556,10 +569,8 @@ fn test_remove_lang_then_init_different_lang_succeeds() -> anyhow::Result<()>
 #[test]
 fn test_remove_last_cross_client_cleans_agents_skills() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -579,8 +590,8 @@ fn test_remove_last_cross_client_cleans_agents_skills() -> anyhow::Result<()>
     assert!(git_skill.exists() == true, "top-level skill must survive while still language-owned");
 
     // Language skills must survive (owned by Rust++, not by the agent)
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
-    assert_eq!(tracker.get_installed_language(), Some("Rust++".to_string()), "language must still be installed");
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_installed_languages().into_iter().next(), Some("Rust++".to_string()), "language must still be installed");
 
     Ok(())
 }
@@ -588,10 +599,8 @@ fn test_remove_last_cross_client_cleans_agents_skills() -> anyhow::Result<()>
 #[test]
 fn test_remove_one_cross_client_preserves_agents_skills() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     // Install two cross-client agents
     fixture.init(Some("fake"), Some("Rust++"))?;
@@ -617,19 +626,17 @@ fn test_remove_one_cross_client_preserves_agents_skills() -> anyhow::Result<()>
 #[test]
 fn test_doctor_clean_after_init() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
-    let entries_before = FileTracker::new(&std::env::current_dir()?)?.get_entries().len();
+    let entries_before = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_entries().len();
 
     // Doctor on a clean workspace must succeed and not modify the tracker
     fixture.doctor(false, false)?;
 
-    let entries_after = FileTracker::new(&std::env::current_dir()?)?.get_entries().len();
+    let entries_after = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?.get_entries().len();
     assert_eq!(entries_before, entries_after, "doctor must not modify tracker on a clean workspace");
 
     Ok(())
@@ -638,14 +645,12 @@ fn test_doctor_clean_after_init() -> anyhow::Result<()>
 #[test]
 fn test_doctor_detects_missing_file_after_deletion() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
-    let cwd = std::env::current_dir()?;
+    let cwd = workspace.path().to_path_buf();
     let rpp_file = cwd.join(".rpp.toml");
     assert!(rpp_file.exists() == true);
     fs::remove_file(&rpp_file)?;
@@ -654,13 +659,13 @@ fn test_doctor_detects_missing_file_after_deletion() -> anyhow::Result<()>
     fixture.doctor(false, false)?;
 
     // The tracker still has the entry (fix was not requested)
-    let tracker = FileTracker::new(&cwd)?;
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&rpp_file).is_some() == true, "tracker must still have the stale entry before fix");
 
     // Doctor with fix: prunes the stale tracker entry
     fixture.doctor(true, false)?;
 
-    let tracker_after = FileTracker::new(&cwd)?;
+    let tracker_after = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker_after.get_metadata(&rpp_file).is_none() == true, "tracker must prune missing file after doctor --fix");
 
     Ok(())
@@ -669,10 +674,8 @@ fn test_doctor_detects_missing_file_after_deletion() -> anyhow::Result<()>
 #[test]
 fn test_doctor_detects_modified_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("CppScript"))?;
 
@@ -693,10 +696,8 @@ fn test_doctor_detects_modified_file() -> anyhow::Result<()>
 #[test]
 fn test_doctor_fix_strips_unmerged_marker() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -708,7 +709,7 @@ fn test_doctor_fix_strips_unmerged_marker() -> anyhow::Result<()>
     fs::write(&agents_md, format!("{}\n{}", TEMPLATE_MARKER, content))?;
 
     let new_sha = FileTracker::calculate_sha256(&agents_md)?;
-    let mut tracker = FileTracker::new(&std::env::current_dir()?)?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(&agents_md, new_sha, 5, "Rust++".into(), "all".into(), "main".into());
     tracker.save()?;
 
@@ -728,10 +729,7 @@ fn test_doctor_fix_strips_unmerged_marker() -> anyhow::Result<()>
 #[test]
 fn test_doctor_clean_after_remove() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.remove_agent("fake")?;
@@ -747,10 +745,8 @@ fn test_doctor_clean_after_remove() -> anyhow::Result<()>
 #[test]
 fn test_status_after_init() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -763,10 +759,8 @@ fn test_status_after_init() -> anyhow::Result<()>
 #[test]
 fn test_status_after_remove_agent() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.remove_agent("fake")?;
@@ -795,10 +789,7 @@ fn test_status_not_initialized_on_empty_workspace() -> anyhow::Result<()>
 #[test]
 fn test_merge_dry_run_all_unchanged() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -811,10 +802,8 @@ fn test_merge_dry_run_all_unchanged() -> anyhow::Result<()>
 #[test]
 fn test_merge_dry_run_detects_diverged_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -836,10 +825,8 @@ fn test_merge_dry_run_detects_diverged_file() -> anyhow::Result<()>
 #[test]
 fn test_merge_dry_run_after_remove_lang() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.remove_lang("Rust++")?;
@@ -858,10 +845,7 @@ fn test_merge_dry_run_after_remove_lang() -> anyhow::Result<()>
 #[test]
 fn test_verify_passes_with_complete_config() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     // Verify uses the fixture's config_dir as both the template cache and the source
     fixture.verify()?;
@@ -872,10 +856,7 @@ fn test_verify_passes_with_complete_config() -> anyhow::Result<()>
 #[test]
 fn test_verify_detects_missing_source_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     // Delete an entire skill source directory from the config dir
     let skill_dir = fixture.config_dir.path().join("skills/git-workflow");
@@ -894,10 +875,8 @@ fn test_verify_detects_missing_source_file() -> anyhow::Result<()>
 #[test]
 fn test_merge_writes_diverged_file_via_llm_hook() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -910,14 +889,9 @@ fn test_merge_writes_diverged_file_via_llm_hook() -> anyhow::Result<()>
     fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
     let merged_content = "# My Customized Project\n\n## Updated Rules\nDo things the merged way.\n";
-    let _hook = crate::llm::set_chat_test_hook(Box::new(move |_msgs| {
-        Ok(crate::llm::ChatResponse {
-            content:       merged_content.to_string(),
-            input_tokens:  Some(100),
-            output_tokens: Some(50),
-            stop_reason:   Some("end_turn".to_string())
-        })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, merged_content, "stop");
 
     let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None };
     fixture.manager().merge(&options, false, false, false)?;
@@ -925,7 +899,7 @@ fn test_merge_writes_diverged_file_via_llm_hook() -> anyhow::Result<()>
     let final_content = fs::read_to_string(&agents_md)?;
     assert!(final_content.contains("merged way") == true, "AGENTS.md must contain the LLM-merged content");
 
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let meta = tracker.get_metadata(&agents_md);
     assert!(meta.is_some() == true, "merged file must be tracked");
 
@@ -935,10 +909,8 @@ fn test_merge_writes_diverged_file_via_llm_hook() -> anyhow::Result<()>
 #[test]
 fn test_merge_preview_writes_sidecar() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -949,14 +921,9 @@ fn test_merge_preview_writes_sidecar() -> anyhow::Result<()>
     let slopctl_dir = workspace.path().join(".slopctl");
     fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse {
-            content:       "# Preview merged\n".to_string(),
-            input_tokens:  Some(50),
-            output_tokens: Some(20),
-            stop_reason:   Some("stop".to_string())
-        })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, "# Preview merged\n", "stop");
 
     let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None };
     fixture.manager().merge(&options, false, true, false)?;
@@ -976,10 +943,8 @@ fn test_merge_preview_writes_sidecar() -> anyhow::Result<()>
 #[test]
 fn test_merge_truncated_response_keeps_partial() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
@@ -990,14 +955,9 @@ fn test_merge_truncated_response_keeps_partial() -> anyhow::Result<()>
     let slopctl_dir = workspace.path().join(".slopctl");
     fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
 
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse {
-            content:       "# Partial content that got cut off".to_string(),
-            input_tokens:  Some(100),
-            output_tokens: Some(32768),
-            stop_reason:   Some("max_tokens".to_string())
-        })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, "# Partial content that got cut off", "length");
 
     let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None };
     fixture.manager().merge(&options, false, false, false)?;
@@ -1020,10 +980,8 @@ fn test_merge_truncated_response_keeps_partial() -> anyhow::Result<()>
 #[test]
 fn test_init_installs_updates_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1032,8 +990,8 @@ fn test_init_installs_updates_file() -> anyhow::Result<()>
     let content = fs::read_to_string(&updates)?;
     assert!(content.contains(CHANGELOG_MARKER) == true, "installed UPDATES.md must carry the changelog marker");
 
-    let cwd = std::env::current_dir()?;
-    let tracker = FileTracker::new(&cwd)?;
+    let cwd = workspace.path().to_path_buf();
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&cwd.join("UPDATES.md")).expect("UPDATES.md must be tracked");
     assert!(metadata.is_unreferenced() == true, "integration file must have no language or agent owners");
     assert_eq!(metadata.category, "integration", "UPDATES.md must carry its templates.yml section category");
@@ -1044,10 +1002,8 @@ fn test_init_installs_updates_file() -> anyhow::Result<()>
 #[test]
 fn test_reinit_after_updates_append_preserves_entries() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1066,10 +1022,8 @@ fn test_reinit_after_updates_append_preserves_entries() -> anyhow::Result<()>
 #[test]
 fn test_reinit_force_preserves_updates_log() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1089,17 +1043,15 @@ fn test_reinit_force_preserves_updates_log() -> anyhow::Result<()>
 #[test]
 fn test_reinit_after_merge_resync_preserves_updates_log() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
     let updates = workspace.path().join("UPDATES.md");
     let appended = format!("{}\n### 2026-02-02 (v1.2.3, user change)\n\n- user-authored entry\n", fs::read_to_string(&updates)?);
     fs::write(&updates, &appended)?;
-    simulate_merge_resync(&updates)?;
+    simulate_merge_resync(workspace.path(), &updates)?;
 
     // Regression: after a merge re-records the tracker SHA, the file reads as
     // Unmodified while still diverging from the template source. A second init
@@ -1114,16 +1066,14 @@ fn test_reinit_after_merge_resync_preserves_updates_log() -> anyhow::Result<()>
 #[test]
 fn test_update_full_keeps_merged_file_until_template_changes() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
     let target = workspace.path().join(".rpp.toml");
     let merged = "max_width = 167\n# kept by merge\n";
-    simulate_merge(&target, merged, &fixture.config_dir.path().join("rpp-format.toml"))?;
+    simulate_merge(workspace.path(), &target, merged, &fixture.config_dir.path().join("rpp-format.toml"))?;
 
     // Regression (SPEC-10): merge re-recorded the tracker SHA, so the file read as
     // Unmodified and a plain update replaced the merged content with the template.
@@ -1137,7 +1087,7 @@ fn test_update_full_keeps_merged_file_until_template_changes() -> anyhow::Result
 
     fixture.manager().update_full(None, None, true, false)?;
     assert_eq!(fs::read_to_string(&target)?, "max_width = 120\n", "update --force replaces the merged file");
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.check_modification(&target)?, crate::file_tracker::FileStatus::Unmodified, "a forced refresh is a plain copy again");
 
     Ok(())
@@ -1146,10 +1096,8 @@ fn test_update_full_keeps_merged_file_until_template_changes() -> anyhow::Result
 #[test]
 fn test_update_full_keeps_previously_registered_user_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -1158,7 +1106,7 @@ fn test_update_full_keeps_previously_registered_user_file() -> anyhow::Result<()
     let target = workspace.path().join(".rpp.toml");
     let user_content = "max_width = 100\n# my own settings\n";
     fs::write(&target, user_content)?;
-    let mut tracker = FileTracker::new(workspace.path())?;
+    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.remove_entry(&target);
     tracker.record_installation(&target, FileTracker::calculate_sha256(&target)?, 0, "none".into(), "all".into(), "command".into());
     tracker.save()?;
@@ -1173,22 +1121,20 @@ fn test_update_full_keeps_previously_registered_user_file() -> anyhow::Result<()
 #[test]
 fn test_init_records_untracked_file_identical_to_template() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
     let target = workspace.path().join(".rpp.toml");
-    forget_tracker_entry(&target)?;
+    forget_tracker_entry(workspace.path(), &target)?;
 
     // An untracked copy of the template is recorded as installed, so a second init succeeds.
     fixture.init(Some("fake"), Some("Rust++"))?;
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&target).is_some_and(|metadata| metadata.has_lang("Rust++")) == true, "identical file must be recorded with its owner");
 
     // An untracked file that differs stays the user's: init refuses instead of taking it over.
-    forget_tracker_entry(&target)?;
+    forget_tracker_entry(workspace.path(), &target)?;
     fs::write(&target, "max_width = 100\n")?;
     let result = fixture.init(Some("foobar"), Some("Rust++"));
     assert!(result.is_err() == true, "a differing untracked file must block init");
@@ -1208,10 +1154,8 @@ fn snapshot_tree(root: &Path) -> anyhow::Result<std::collections::BTreeMap<std::
 #[test]
 fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     // A workspace installed by an old slopctl: files on disk, entries only in the legacy global tracker.
     fixture.init(Some("bogus"), Some("Rust++"))?;
@@ -1235,25 +1179,17 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
     let before = snapshot_tree(workspace.path())?;
     let legacy_before = fs::read(&legacy)?;
     let manager = fixture.manager();
-    let dry_init = UpdateOptions {
-        lang:             None,
-        agent:            Some("fake"),
-        mission:          None,
-        force:            false,
-        dry_run:          true,
-        partial:          None,
-        local_cache_only: false
-    };
+    let dry_init = UpdateOptions { agent: Some("fake"), dry_run: true, ..Default::default() };
 
     // Regression (SPEC-48): the legacy migration saved tracker.yml and pruned the global file
     // before every dry-run branch, and 'merge -n' always saved the tracker.
-    manager.update(&dry_init)?;
+    manager.init(&dry_init)?;
     manager.update_full(None, None, false, true)?;
     // Untracked targets block a partial refresh without --force; the failing run must not write either.
     assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, None, false, true).is_err() == true);
     manager.merge(&MergeOptions { lang: Some("Rust++"), agent: None, mission: None }, true, false, false)?;
-    manager.remove(None, Some("Rust++"), false, true)?;
-    manager.remove_purge(false, true)?;
+    manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
+    manager.remove_purge(false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.status(false)?;
     manager.doctor(false, false, false, false)?;
     manager.doctor(true, true, false, false)?;
@@ -1263,7 +1199,7 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
 
     // The first command that writes files performs the migration.
     manager.update_full(None, None, false, false)?;
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&workspace.path().join(".rpp.toml")).is_some_and(|metadata| metadata.has_lang("Rust++")) == true);
     assert!(legacy.exists() == false, "a migrated legacy tracker with no other workspaces is removed");
 
@@ -1273,21 +1209,19 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
 #[test]
 fn test_reinit_keeps_merged_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
     let target = workspace.path().join(".rpp.toml");
     let merged = "max_width = 167\n# kept by merge\n";
-    simulate_merge(&target, merged, &fixture.config_dir.path().join("rpp-format.toml"))?;
+    simulate_merge(workspace.path(), &target, merged, &fixture.config_dir.path().join("rpp-format.toml"))?;
 
     // Regression (SPEC-10): init planned a plain Copy for the Unmodified-looking merged file.
     fixture.init(Some("fake"), Some("Rust++"))?;
     assert_eq!(fs::read_to_string(&target)?, merged, "init must keep a merge of the current template");
-    let tracker = FileTracker::new(workspace.path())?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert_eq!(tracker.check_modification(&target)?, crate::file_tracker::FileStatus::Merged, "the tracker refresh must keep the merged state");
 
     fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 120\n")?;
@@ -1300,17 +1234,15 @@ fn test_reinit_keeps_merged_file() -> anyhow::Result<()>
 #[test]
 fn test_update_full_after_merge_resync_preserves_updates_log() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
     let updates = workspace.path().join("UPDATES.md");
     let appended = format!("{}\n### 2026-02-02 (v1.2.3, user change)\n\n- user-authored entry\n", fs::read_to_string(&updates)?);
     fs::write(&updates, &appended)?;
-    simulate_merge_resync(&updates)?;
+    simulate_merge_resync(workspace.path(), &updates)?;
 
     // Same regression via 'slopctl update' (no lang/agent selectors), with and
     // without --force: neither may touch a changelog-marker file's log.
@@ -1326,10 +1258,8 @@ fn test_update_full_after_merge_resync_preserves_updates_log() -> anyhow::Result
 #[test]
 fn test_update_file_updates_md_is_rejected() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1356,17 +1286,15 @@ fn test_update_file_updates_md_is_rejected() -> anyhow::Result<()>
 #[test]
 fn test_remove_all_preserves_unmodified_per_tracker_updates_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
     let updates = workspace.path().join("UPDATES.md");
     let appended = format!("{}\n### 2026-02-02 (v1.2.3, user change)\n\n- user-authored entry\n", fs::read_to_string(&updates)?);
     fs::write(&updates, &appended)?;
-    simulate_merge_resync(&updates)?;
+    simulate_merge_resync(workspace.path(), &updates)?;
 
     // Regression: split_changelog_preserved used to key on FileStatus::Modified,
     // which never fires once the tracker SHA matches the on-disk content.
@@ -1381,10 +1309,8 @@ fn test_remove_all_preserves_unmodified_per_tracker_updates_file() -> anyhow::Re
 #[test]
 fn test_remove_lang_preserves_updates_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -1403,10 +1329,8 @@ fn test_remove_lang_preserves_updates_file() -> anyhow::Result<()>
 #[test]
 fn test_remove_all_preserves_updates_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -1425,8 +1349,6 @@ fn test_remove_all_preserves_updates_file() -> anyhow::Result<()>
 #[test]
 fn test_remove_all_preserves_updates_file_in_agent_named_path() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
-    let fixture = IntegrationFixture::new()?;
     let parent = tempfile::TempDir::new()?;
 
     // Tracker categories are authoritative (recorded from the templates.yml section),
@@ -1434,7 +1356,7 @@ fn test_remove_all_preserves_updates_file_in_agent_named_path() -> anyhow::Resul
     // the changelog guard remains as defense in depth for user-owned log entries.
     let workspace = parent.path().join("bogus-nest");
     fs::create_dir_all(&workspace)?;
-    std::env::set_current_dir(&workspace)?;
+    let fixture = IntegrationFixture::new()?.with_workspace(workspace.clone());
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1453,20 +1375,18 @@ fn test_remove_all_preserves_updates_file_in_agent_named_path() -> anyhow::Resul
 #[test]
 fn test_init_in_agent_named_path_records_section_categories() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
-    let fixture = IntegrationFixture::new()?;
     let parent = tempfile::TempDir::new()?;
 
     // The workspace path contains the agent name; categories must still come from
     // the templates.yml section each file resolves from, not from path substrings.
     let workspace = parent.path().join("bogus-nest");
     fs::create_dir_all(&workspace)?;
-    std::env::set_current_dir(&workspace)?;
+    let fixture = IntegrationFixture::new()?.with_workspace(workspace.clone());
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
-    let cwd = std::env::current_dir()?;
-    let tracker = FileTracker::new(&cwd)?;
+    let cwd = workspace.clone();
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     let category_of = |rel: &str| tracker.get_metadata(&cwd.join(rel)).unwrap_or_else(|| panic!("{} must be tracked", rel)).category.clone();
 
     assert_eq!(category_of(".bogus/instructions.md"), "agent");
@@ -1482,10 +1402,7 @@ fn test_init_in_agent_named_path_records_section_categories() -> anyhow::Result<
 #[test]
 fn test_reinit_same_agent_and_lang_errors_with_guidance() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -1501,10 +1418,7 @@ fn test_reinit_same_agent_and_lang_errors_with_guidance() -> anyhow::Result<()>
 #[test]
 fn test_reinit_same_agent_only_errors() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1517,10 +1431,8 @@ fn test_reinit_same_agent_only_errors() -> anyhow::Result<()>
 #[test]
 fn test_init_new_agent_on_initialized_workspace_succeeds() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -1534,10 +1446,7 @@ fn test_init_new_agent_on_initialized_workspace_succeeds() -> anyhow::Result<()>
 #[test]
 fn test_reinit_force_bypasses_noop_guard() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
     fixture.init_force(Some("bogus"), Some("Rust++"))?;
@@ -1550,10 +1459,8 @@ fn test_reinit_force_bypasses_noop_guard() -> anyhow::Result<()>
 #[test]
 fn test_add_second_agent_with_modified_language_file_succeeds() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -1572,10 +1479,8 @@ fn test_add_second_agent_with_modified_language_file_succeeds() -> anyhow::Resul
 #[test]
 fn test_reinit_force_overwrites_modified_language_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), Some("Rust++"))?;
 
@@ -1592,10 +1497,8 @@ fn test_reinit_force_overwrites_modified_language_file() -> anyhow::Result<()>
 #[test]
 fn test_merge_dry_run_after_updates_append_succeeds() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1616,10 +1519,8 @@ fn test_merge_dry_run_after_updates_append_succeeds() -> anyhow::Result<()>
 #[test]
 fn test_remove_native_agent_then_reinit_succeeds() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     // Mixed workspace: cross-client fake first, then native-only bogus.
     fixture.init(Some("fake"), None)?;
@@ -1627,8 +1528,8 @@ fn test_remove_native_agent_then_reinit_succeeds() -> anyhow::Result<()>
 
     fixture.remove_agent("bogus")?;
 
-    let cwd = std::env::current_dir()?;
-    let tracker = FileTracker::new(&cwd)?;
+    let cwd = workspace.path().to_path_buf();
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker.get_installed_agents().iter().any(|agent| agent == "bogus") == false, "removed agent must not linger as an owner anywhere in the tracker");
 
     // Re-adding the agent must not be rejected by the no-op init guard.
@@ -1640,23 +1541,21 @@ fn test_remove_native_agent_then_reinit_succeeds() -> anyhow::Result<()>
 #[test]
 fn test_remove_native_agent_releases_owner_on_cross_client_copies() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), None)?;
     fixture.init(Some("bogus"), None)?;
 
     fixture.remove_agent("bogus")?;
 
-    let cwd = std::env::current_dir()?;
-    let tracker = FileTracker::new(&cwd)?;
+    let cwd = workspace.path().to_path_buf();
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     let shared = cwd.join(".agents/skills/git-workflow/SKILL.md");
     assert!(shared.exists() == true, "shared cross-client skill must survive native-agent removal");
     let meta = tracker.get_metadata(&shared).expect("shared skill must stay tracked");
-    assert!(meta.has_agent("bogus") == false, "cross-client copy must not keep the removed agent as owner");
-    assert!(meta.has_agent("fake") == true, "remaining agent ownership must be preserved");
+    assert!(meta.has_owner(crate::file_tracker::Owner::Agent, "bogus") == false, "cross-client copy must not keep the removed agent as owner");
+    assert!(meta.has_owner(crate::file_tracker::Owner::Agent, "fake") == true, "remaining agent ownership must be preserved");
 
     Ok(())
 }
@@ -1664,15 +1563,13 @@ fn test_remove_native_agent_releases_owner_on_cross_client_copies() -> anyhow::R
 #[test]
 fn test_remove_agent_ignores_agent_named_ancestor_dir() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
-    let fixture = IntegrationFixture::new()?;
     let parent = tempfile::TempDir::new()?;
 
     // The workspace lives under a directory component equal to the agent name;
     // location-based force-deletion must not treat shared files as agent-owned.
     let workspace = parent.path().join("bogus").join("ws");
     fs::create_dir_all(&workspace)?;
-    std::env::set_current_dir(&workspace)?;
+    let fixture = IntegrationFixture::new()?.with_workspace(workspace.clone());
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.init(Some("bogus"), None)?;
@@ -1688,10 +1585,8 @@ fn test_remove_agent_ignores_agent_named_ancestor_dir() -> anyhow::Result<()>
 #[test]
 fn test_update_full_skips_never_installed_agent_files() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     // The agent app created its own marker dir; slopctl never installed the agent.
     fs::create_dir_all(workspace.path().join(".fake"))?;
@@ -1708,10 +1603,8 @@ fn test_update_full_skips_never_installed_agent_files() -> anyhow::Result<()>
 #[test]
 fn test_merge_recreates_prompt_files_for_all_detected_agents() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
     fixture.init(Some("fake"), None)?;
@@ -1723,9 +1616,9 @@ fn test_merge_recreates_prompt_files_for_all_detected_agents() -> anyhow::Result
 
     // Deleted files classify as New (no LLM needed); the hook guards against any
     // unexpected divergence reaching a real provider.
-    let _hook = crate::llm::set_chat_test_hook(Box::new(|_msgs| {
-        Ok(crate::llm::ChatResponse { content: String::new(), input_tokens: None, output_tokens: None, stop_reason: Some("end_turn".to_string()) })
-    }));
+    let mut server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    let _reply = crate::test_support::mock_ollama_reply(&mut server, "", "stop");
 
     let options = crate::MergeOptions { lang: None, agent: None, mission: None };
     fixture.manager().merge(&options, false, false, false)?;
@@ -1741,10 +1634,8 @@ fn test_merge_recreates_prompt_files_for_all_detected_agents() -> anyhow::Result
 #[test]
 fn test_update_full_recreates_untracked_missing_file_for_installed_agent() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1754,7 +1645,7 @@ fn test_update_full_recreates_untracked_missing_file_for_installed_agent() -> an
     // a marker-only agent; the fix must probe agent ownership instead.
     let instructions_file = workspace.path().join(".bogus/instructions.md");
     fs::remove_file(&instructions_file)?;
-    forget_tracker_entry(&instructions_file)?;
+    forget_tracker_entry(workspace.path(), &instructions_file)?;
 
     fixture.manager().update_full(None, None, false, false)?;
 
@@ -1766,16 +1657,14 @@ fn test_update_full_recreates_untracked_missing_file_for_installed_agent() -> an
 #[test]
 fn test_update_full_recreates_untracked_missing_file_for_explicit_agent() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
     let instructions_file = workspace.path().join(".bogus/instructions.md");
     fs::remove_file(&instructions_file)?;
-    forget_tracker_entry(&instructions_file)?;
+    forget_tracker_entry(workspace.path(), &instructions_file)?;
 
     fixture.manager().update_full(None, Some("bogus"), false, false)?;
 
@@ -1787,10 +1676,8 @@ fn test_update_full_recreates_untracked_missing_file_for_explicit_agent() -> any
 #[test]
 fn test_update_full_skips_marker_only_agent_when_other_agent_installed() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1799,7 +1686,7 @@ fn test_update_full_skips_marker_only_agent_when_other_agent_installed() -> anyh
 
     let instructions_file = workspace.path().join(".bogus/instructions.md");
     fs::remove_file(&instructions_file)?;
-    forget_tracker_entry(&instructions_file)?;
+    forget_tracker_entry(workspace.path(), &instructions_file)?;
 
     fixture.manager().update_full(None, None, false, false)?;
 
@@ -1812,10 +1699,8 @@ fn test_update_full_skips_marker_only_agent_when_other_agent_installed() -> anyh
 #[test]
 fn test_update_full_creates_newly_catalogued_agent_file_for_installed_agent() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
@@ -1843,10 +1728,8 @@ fn test_update_full_creates_newly_catalogued_agent_file_for_installed_agent() ->
 #[test]
 fn test_update_full_skips_agent_files_after_remove_agent() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
     fixture.remove_agent("bogus")?;
@@ -1864,16 +1747,14 @@ fn test_update_full_skips_agent_files_after_remove_agent() -> anyhow::Result<()>
 #[test]
 fn test_update_full_dry_run_does_not_create_agent_file() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("bogus"), None)?;
 
     let instructions_file = workspace.path().join(".bogus/instructions.md");
     fs::remove_file(&instructions_file)?;
-    forget_tracker_entry(&instructions_file)?;
+    forget_tracker_entry(workspace.path(), &instructions_file)?;
 
     fixture.manager().update_full(None, None, false, true)?;
 
@@ -1885,10 +1766,7 @@ fn test_update_full_dry_run_does_not_create_agent_file() -> anyhow::Result<()>
 #[test]
 fn test_update_full_explicit_uninstalled_agent_errors_with_init_hint() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
 
     fixture.init(None, Some("Rust++"))?;
 
@@ -1910,25 +1788,30 @@ fn test_update_full_explicit_uninstalled_agent_errors_with_init_hint() -> anyhow
 /// diverges from the template source. This is the exact precondition that
 /// exposed the changelog data-loss bug (init/update fell through to an
 /// unconditional overwrite because `FileStatus::Modified` never fired).
-fn simulate_merge_resync(target: &Path) -> anyhow::Result<()>
+fn simulate_merge_resync(workspace: &Path, target: &Path) -> anyhow::Result<()>
 {
     let sha = FileTracker::calculate_sha256(target)?;
-    let mut tracker = FileTracker::new(&std::env::current_dir()?)?;
-    tracker.record_installation_with_owners(target, sha, 5, &[], &[], "integration".to_string());
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    tracker.record(target, sha, None, 5, &crate::file_tracker::Provenance {
+        lang:     Vec::new(),
+        agent:    Vec::new(),
+        category: "integration".to_string(),
+        origin:   None
+    });
     tracker.save()?;
     Ok(())
 }
 
 /// Writes `merged` to `target` and records it the way `merge` does: the merged
 /// content as installed, `template` as the template it was based on.
-fn simulate_merge(target: &Path, merged: &str, template: &Path) -> anyhow::Result<()>
+fn simulate_merge(workspace: &Path, target: &Path, merged: &str, template: &Path) -> anyhow::Result<()>
 {
     fs::write(target, merged)?;
-    let mut tracker = FileTracker::new(&std::env::current_dir()?)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     let installed_sha = FileTracker::calculate_sha256(target)?;
     let template_sha = FileTracker::calculate_sha256(template)?;
     let category = tracker.get_metadata(target).map(|metadata| metadata.category.clone()).unwrap_or_default();
-    tracker.record_installation_with_template(target, installed_sha, template_sha, 5, &[], &[], category);
+    tracker.record(target, installed_sha, Some(template_sha), 5, &crate::file_tracker::Provenance { lang: Vec::new(), agent: Vec::new(), category, origin: None });
     tracker.save()?;
     Ok(())
 }
@@ -1939,9 +1822,9 @@ fn simulate_merge(target: &Path, merged: &str, template: &Path) -> anyhow::Resul
 /// tracker-installed through its other files, but this particular target is neither
 /// on disk nor in `tracker.yml`, so a per-file `get_metadata` probe cannot authorize
 /// recreating it. This is the exact precondition that hid a missing `CLAUDE.md`.
-fn forget_tracker_entry(target: &Path) -> anyhow::Result<()>
+fn forget_tracker_entry(workspace: &Path, target: &Path) -> anyhow::Result<()>
 {
-    let mut tracker = FileTracker::new(&std::env::current_dir()?)?;
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.remove_entry(target);
     tracker.save()?;
     Ok(())
@@ -1999,10 +1882,8 @@ fn write_overlay_agent(workspace: &Path, instructions: &str) -> anyhow::Result<(
 #[test]
 fn test_init_overlay_agent_installs_and_tracks_owner() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     write_overlay_agent(workspace.path(), "overlay v1\n")?;
 
     fixture.init(Some("overlayfake"), None)?;
@@ -2010,7 +1891,7 @@ fn test_init_overlay_agent_installs_and_tracks_owner() -> anyhow::Result<()>
     assert_eq!(fs::read_to_string(workspace.path().join(".overlayfake/instructions.md"))?, "overlay v1\n");
     assert!(workspace.path().join(".overlayfake/skills/helper/SKILL.md").exists() == true, "overlay skill must land in the overlay skill dir");
 
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     assert!(tracker.get_installed_agents().contains(&"overlayfake".to_string()) == true, "overlay agent must own tracker entries");
     Ok(())
 }
@@ -2018,10 +1899,8 @@ fn test_init_overlay_agent_installs_and_tracks_owner() -> anyhow::Result<()>
 #[test]
 fn test_update_full_overlay_agent_refreshes_changed_source() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     write_overlay_agent(workspace.path(), "overlay v1\n")?;
     fixture.init(Some("overlayfake"), None)?;
 
@@ -2035,10 +1914,8 @@ fn test_update_full_overlay_agent_refreshes_changed_source() -> anyhow::Result<(
 #[test]
 fn test_update_partial_overlay_agent_file_refreshes() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     write_overlay_agent(workspace.path(), "overlay v1\n")?;
     fixture.init(Some("overlayfake"), None)?;
 
@@ -2052,10 +1929,8 @@ fn test_update_partial_overlay_agent_file_refreshes() -> anyhow::Result<()>
 #[test]
 fn test_merge_overlay_agent_included_in_content_map() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     write_overlay_agent(workspace.path(), "overlay v1\n")?;
     fixture.init(Some("overlayfake"), None)?;
 
@@ -2069,10 +1944,8 @@ fn test_merge_overlay_agent_included_in_content_map() -> anyhow::Result<()>
 #[test]
 fn test_remove_overlay_agent_deletes_files_and_markers() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     write_overlay_agent(workspace.path(), "overlay v1\n")?;
     fixture.init(Some("overlayfake"), None)?;
 
@@ -2087,10 +1960,8 @@ fn test_remove_overlay_agent_deletes_files_and_markers() -> anyhow::Result<()>
 #[test]
 fn test_status_detects_overlay_agent() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     write_overlay_agent(workspace.path(), "overlay v1\n")?;
     fixture.init(Some("overlayfake"), None)?;
 
@@ -2103,10 +1974,8 @@ fn test_status_detects_overlay_agent() -> anyhow::Result<()>
 #[test]
 fn test_init_overlay_clashing_with_shipped_agent_errors() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     write_overlay_agent(workspace.path(), "x\n")?;
     fs::rename(workspace.path().join(".slopctl/agents/overlayfake"), workspace.path().join(".slopctl/agents/bogus"))?;
 
@@ -2118,10 +1987,7 @@ fn test_init_overlay_clashing_with_shipped_agent_errors() -> anyhow::Result<()>
 #[test]
 fn test_init_agent_missing_from_defaults_errors() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
     let templates = fixture.config_dir.path().join("templates.yml");
     let content = fs::read_to_string(&templates)?.replace("  foobar: {}\n", "  foobar: {}\n  orphan: {}\n");
     fs::write(&templates, content)?;
@@ -2134,10 +2000,7 @@ fn test_init_agent_missing_from_defaults_errors() -> anyhow::Result<()>
 #[test]
 fn test_verify_reports_agent_missing_from_defaults() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
     let templates = fixture.config_dir.path().join("templates.yml");
     let content = fs::read_to_string(&templates)?.replace("  foobar: {}\n", "  foobar: {}\n  orphan: {}\n");
     fs::write(&templates, content)?;
@@ -2151,21 +2014,20 @@ fn test_verify_reports_agent_missing_from_defaults() -> anyhow::Result<()>
 #[test]
 fn test_init_skill_listed_in_language_and_top_level_installs_once() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
     let templates = fixture.config_dir.path().join("templates.yml");
     let yaml = fs::read_to_string(&templates)?
         .replace("      - source: 'skills/rpp-coding-conventions'\n", "      - source: 'skills/rpp-coding-conventions'\n      - source: 'skills/git-workflow'\n");
     fs::write(&templates, yaml)?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
 
     assert!(workspace.path().join(".agents/skills/git-workflow/SKILL.md").exists() == true);
-    let tracker = FileTracker::new(&std::env::current_dir()?)?;
-    let meta =
-        tracker.get_metadata(&std::env::current_dir()?.join(".agents/skills/git-workflow/SKILL.md")).ok_or_else(|| anyhow::anyhow!("git-workflow must be tracked"))?;
+    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
+    let meta = tracker
+        .get_metadata(&workspace.path().to_path_buf().join(".agents/skills/git-workflow/SKILL.md"))
+        .ok_or_else(|| anyhow::anyhow!("git-workflow must be tracked"))?;
     assert!(meta.has_lang("Rust++") == true);
 
     Ok(())
@@ -2174,10 +2036,8 @@ fn test_init_skill_listed_in_language_and_top_level_installs_once() -> anyhow::R
 #[test]
 fn test_update_full_narrowed_agent_keeps_other_agent_skill_copy() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.init(Some("bogus"), None)?;
@@ -2195,7 +2055,6 @@ fn test_update_full_narrowed_agent_keeps_other_agent_skill_copy() -> anyhow::Res
 #[test]
 fn test_update_narrowed_agent_keeps_other_agents_same_named_skill() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
     let d = fixture.config_dir.path();
     let templates = d.join("templates.yml");
@@ -2208,8 +2067,7 @@ fn test_update_narrowed_agent_keeps_other_agents_same_named_skill() -> anyhow::R
     fs::write(skill_source.join("SKILL.md"), "---\nname: init-session\n---\n# init-session\n")?;
     fs::write(skill_source.join("notes.md"), "# notes\n")?;
 
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
     fixture.init(Some("fake"), None)?;
     fixture.init(Some("bogus"), None)?;
     let fake_copy = workspace.path().join(".fake/skills/init-session");
@@ -2238,10 +2096,8 @@ fn test_update_narrowed_agent_keeps_other_agents_same_named_skill() -> anyhow::R
 #[test]
 fn test_remove_lang_keeps_untracked_file_in_skill_dir() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     let skill_dir = workspace.path().join(".agents/skills/rpp-coding-conventions");
@@ -2259,17 +2115,15 @@ fn test_remove_lang_keeps_untracked_file_in_skill_dir() -> anyhow::Result<()>
 #[test]
 fn test_doctor_orphans_empty_after_multi_agent_init() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.init(Some("bogus"), None)?;
     fixture.init(None, Some("CppScript"))?;
 
-    let cwd = std::env::current_dir()?;
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd);
+    let cwd = workspace.path().to_path_buf();
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?);
     assert!(orphans.is_empty() == true, "a freshly initialized workspace has no orphans, got: {orphans:?}");
 
     Ok(())
@@ -2278,18 +2132,16 @@ fn test_doctor_orphans_empty_after_multi_agent_init() -> anyhow::Result<()>
 #[test]
 fn test_doctor_reports_skill_dropped_from_catalog() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = IntegrationFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
+    let workspace = fixture.workspace();
 
     fixture.init(Some("fake"), Some("Rust++"))?;
     let templates = fixture.config_dir.path().join("templates.yml");
     fs::write(&templates, fs::read_to_string(&templates)?.replace("    skills:\n      - source: 'skills/rpp-coding-conventions'\n", ""))?;
 
-    let cwd = std::env::current_dir()?;
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd);
-    assert_eq!(orphans, vec![(crate::template_engine::normalize_path(&cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md")), None)]);
+    let cwd = workspace.path().to_path_buf();
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?);
+    assert_eq!(orphans, vec![(crate::utils::normalize_path(&cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md")), None)]);
     fixture.doctor(false, false)?;
 
     Ok(())
@@ -2300,7 +2152,7 @@ fn test_doctor_reports_skill_dropped_from_catalog() -> anyhow::Result<()>
 /// Baseline fixture relocated to `<root>/templates` so its layer caches (`<root>/layers/<id>`) stay per test
 struct LayeredFixture
 {
-    _base:  IntegrationFixture,
+    base:   IntegrationFixture,
     root:   tempfile::TempDir,
     source: tempfile::TempDir
 }
@@ -2313,7 +2165,7 @@ impl LayeredFixture
     {
         let base = IntegrationFixture::new()?;
         let root = tempfile::TempDir::new()?;
-        crate::copy_dir_all(base.config_dir.path(), &root.path().join("templates"))?;
+        crate::utils::copy_dir_all(base.config_dir.path(), &root.path().join("templates"))?;
 
         let source = tempfile::TempDir::new()?;
         let s = source.path();
@@ -2328,12 +2180,18 @@ impl LayeredFixture
             fs::create_dir_all(s.join("skills").join(skill))?;
             fs::write(s.join("skills").join(skill).join("SKILL.md"), format!("---\nname: {skill}\n---\n{body}\n"))?;
         }
-        Ok(Self { _base: base, root, source })
+        Ok(Self { base, root, source })
+    }
+
+    /// The workspace of the underlying integration fixture
+    fn workspace(&self) -> &tempfile::TempDir
+    {
+        self.base.workspace()
     }
 
     fn manager(&self) -> TemplateManager
     {
-        TemplateManager { config_dir: self.root.path().join("templates") }
+        crate::test_support::manager_in(self.root.path().join("templates"), self.base.workspace().path())
     }
 
     fn spec(&self) -> crate::config::LayerSpec
@@ -2347,7 +2205,7 @@ impl LayeredFixture
         let mut config = crate::Config::load_workspace(workspace)?;
         config.templates.layers = vec![self.spec()];
         config.save_workspace(workspace)?;
-        self.manager().fetch_layers(workspace, true, false)
+        crate::TemplateManager { workspace: workspace.to_path_buf(), ..self.manager() }.fetch_layers(true, false)
     }
 
     fn disable_layer(&self, workspace: &Path) -> anyhow::Result<()>
@@ -2359,25 +2217,23 @@ impl LayeredFixture
 
     fn init(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
     {
-        let options = UpdateOptions { lang, agent, mission: None, force: false, dry_run: false, partial: None, local_cache_only: false };
-        self.manager().update(&options)
+        let options = UpdateOptions { lang, agent, ..Default::default() };
+        self.manager().init(&options)
     }
 }
 
 fn origin_of(workspace: &Path, relative: &str) -> anyhow::Result<Option<String>>
 {
-    let tracker = FileTracker::new(workspace)?;
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     Ok(tracker.get_metadata(&workspace.join(relative)).ok_or_else(|| anyhow::anyhow!("{relative} must be tracked"))?.origin.clone())
 }
 
 #[test]
 fn test_init_with_layer_installs_layer_content_and_records_origins() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = LayeredFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
-    let cwd = std::env::current_dir()?;
+    let workspace = fixture.workspace();
+    let cwd = workspace.path().to_path_buf();
 
     fixture.enable_layer(&cwd)?;
     fixture.init(Some("fake"), Some("Rust++"))?;
@@ -2399,11 +2255,9 @@ fn test_init_with_layer_installs_layer_content_and_records_origins() -> anyhow::
 #[test]
 fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = LayeredFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
-    let cwd = std::env::current_dir()?;
+    let workspace = fixture.workspace();
+    let cwd = workspace.path().to_path_buf();
 
     fixture.enable_layer(&cwd)?;
     fixture.init(Some("fake"), Some("Rust++"))?;
@@ -2416,13 +2270,13 @@ fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::R
     assert_eq!(origin_of(&cwd, ".agents/skills/rpp-coding-conventions/SKILL.md")?, Some("baseline".to_string()));
     assert!(cwd.join(".agents/skills/fake-review/SKILL.md").exists() == true, "update never deletes orphans");
 
-    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd);
-    assert_eq!(orphans, vec![(crate::template_engine::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
+    let orphans = fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?);
+    assert_eq!(orphans, vec![(crate::utils::normalize_path(&cwd.join(".agents/skills/fake-review/SKILL.md")), Some("fake-layer".to_string()))]);
 
-    fixture.manager().remove_source("fake-layer", true, false)?;
+    fixture.manager().remove_source("fake-layer", true, false, &mut crate::test_support::ScriptedPrompt::default())?;
     assert!(cwd.join(".agents/skills/fake-review").exists() == false, "remove --source deletes the layer's files");
     assert!(cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md").exists() == true, "baseline files stay");
-    assert!(fixture.manager().collect_orphans(&FileTracker::new(&cwd)?, &cwd).is_empty() == true);
+    assert!(fixture.manager().collect_orphans(&FileTracker::new(&cwd, crate::test_support::fixed_now)?).is_empty() == true);
 
     Ok(())
 }
@@ -2430,11 +2284,9 @@ fn test_dropping_layer_switches_override_back_and_reports_orphans() -> anyhow::R
 #[test]
 fn test_layer_changed_after_fetch_blocks_update_until_refetch() -> anyhow::Result<()>
 {
-    let _g = cwd_test_guard();
     let fixture = LayeredFixture::new()?;
-    let workspace = tempfile::TempDir::new()?;
-    std::env::set_current_dir(workspace.path())?;
-    let cwd = std::env::current_dir()?;
+    let workspace = fixture.workspace();
+    let cwd = workspace.path().to_path_buf();
 
     fixture.enable_layer(&cwd)?;
     fixture.init(Some("fake"), Some("Rust++"))?;
@@ -2446,7 +2298,7 @@ fn test_layer_changed_after_fetch_blocks_update_until_refetch() -> anyhow::Resul
     let err = fixture.manager().update_full(None, None, false, false).expect_err("a changed layer config must be refetched first");
     assert!(err.to_string().contains("templates --update") == true, "got: {err}");
 
-    fixture.manager().fetch_layers(&cwd, true, false)?;
+    crate::TemplateManager { workspace: cwd.clone(), ..fixture.manager() }.fetch_layers(true, false)?;
     fixture.manager().update_full(None, None, false, false)?;
 
     Ok(())
@@ -2463,5 +2315,1076 @@ fn test_fetch_layer_with_wrong_id_keeps_cache_untouched() -> anyhow::Result<()>
     assert!(err.contains("declares id 'fake-layer'") == true, "got: {err}");
     assert!(crate::template_layer::layer_cache_dir(&fixture.root.path().join("templates"), "bogus-layer").exists() == false);
 
+    Ok(())
+}
+
+// ── Merge edge cases ─────────────────────────────────────────────────────────
+
+/// Initializes `fake` with `Rust++`, makes AGENTS.md and the `fake` prompt diverge, and points merge at an Ollama mock
+fn diverged_merge_fixture() -> anyhow::Result<(IntegrationFixture, mockito::ServerGuard)>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::write(workspace.join("AGENTS.md"), "# My project\n")?;
+    fs::write(workspace.join(".fake/commands/init-session.md"), "# My session start\n")?;
+    fs::write(workspace.join(".slopctl/config.yml"), "merge:\n  provider: ollama\n")?;
+    let server = mockito::Server::new();
+    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
+    Ok((fixture, server))
+}
+
+fn merge_options() -> MergeOptions<'static>
+{
+    MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None }
+}
+
+#[test]
+fn test_merge_verbose_shows_messages_streams_and_token_usage() -> anyhow::Result<()>
+{
+    let (fixture, mut server) = diverged_merge_fixture()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.manager().merge(&merge_options(), true, false, true)?;
+    let cut_off = crate::test_support::mock_ollama_reply(&mut server, "# Cut off", "length");
+    fixture.manager().merge(&merge_options(), false, false, true)?;
+    assert!(workspace.join("AGENTS.md.partial").is_file() == true);
+    assert!(workspace.join(".fake/commands/init-session.md.partial").is_file() == true);
+
+    cut_off.remove();
+    fs::remove_file(workspace.join("AGENTS.md.partial"))?;
+    fs::remove_file(workspace.join(".fake/commands/init-session.md.partial"))?;
+    let _merged = crate::test_support::mock_ollama_reply(&mut server, "# Merged\n", "stop");
+    fixture.manager().merge(&merge_options(), false, false, true)?;
+    assert_eq!(fs::read_to_string(workspace.join(".fake/commands/init-session.md"))?, "# Merged\n");
+
+    fixture.manager().merge(&merge_options(), false, false, true)?;
+    Ok(())
+}
+
+#[test]
+fn test_merge_skips_leftovers_of_earlier_runs_and_reports_llm_failures() -> anyhow::Result<()>
+{
+    let (fixture, mut server) = diverged_merge_fixture()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let _failure = server.mock("POST", "/api/chat").with_status(500).create();
+    fs::write(workspace.join("AGENTS.md.merged"), "# Earlier preview\n")?;
+    fs::write(workspace.join(".fake/commands/init-session.md.partial"), "# Earlier partial\n")?;
+
+    fixture.manager().merge(&merge_options(), false, true, false)?;
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md.merged"))?, "# Earlier preview\n");
+    assert_eq!(fs::read_to_string(workspace.join(".fake/commands/init-session.md.partial"))?, "# Earlier partial\n");
+
+    fixture.manager().merge(&merge_options(), false, false, false)?;
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, "# My project\n", "a failed merge leaves the file alone");
+    Ok(())
+}
+
+#[test]
+fn test_merge_reports_unusable_catalogs_trackers_and_files() -> anyhow::Result<()>
+{
+    let (fixture, _server) = diverged_merge_fixture()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let merge = |options: &MergeOptions| fixture.manager().merge(options, false, false, false).err().map(|e| e.to_string()).unwrap_or_default();
+
+    assert!(merge(&MergeOptions { agent: Some("ghost"), ..merge_options() }).is_empty() == false, "an unknown agent");
+    assert!(merge(&MergeOptions { lang: Some("Cobol"), ..merge_options() }).is_empty() == false, "an unknown language");
+
+    fs::write(workspace.join("AGENTS.md"), [0xff, 0xfe])?;
+    let unreadable = merge(&merge_options());
+    assert!(unreadable.contains("AGENTS.md for merging") == true, "{}", unreadable);
+    fs::write(workspace.join("AGENTS.md"), "# My project\n")?;
+
+    fs::remove_file(fixture.config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE))?;
+    assert!(merge(&merge_options()).contains("templates --update") == true, "no model catalog for the LLM");
+
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    fs::remove_file(&tracker)?;
+    fs::create_dir_all(&tracker)?;
+    assert!(merge(&merge_options()).is_empty() == false, "an unreadable tracker");
+    fs::remove_dir(&tracker)?;
+
+    fs::write(fixture.config_dir.path().join("templates.yml"), "version: [broken")?;
+    assert!(merge(&merge_options()).is_empty() == false, "a broken catalog");
+    Ok(())
+}
+
+#[test]
+fn test_merge_reports_new_files_it_cannot_create() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::remove_dir_all(workspace.join(".fake/commands"))?;
+    fs::write(workspace.join(".fake/commands"), "a file where the prompt directory belongs")?;
+
+    assert!(fixture.manager().merge(&merge_options(), false, false, false).is_err() == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_merge_reports_a_tracker_it_cannot_save() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::remove_file(workspace.join(".fake/commands/init-session.md"))?;
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    fs::set_permissions(&tracker, fs::Permissions::from_mode(0o444))?;
+
+    let result = fixture.manager().merge(&merge_options(), false, false, false);
+    fs::set_permissions(&tracker, fs::Permissions::from_mode(0o644))?;
+    assert!(result.is_err() == true, "a read-only tracker cannot record the recreated prompt");
+    Ok(())
+}
+
+// ── Remove edge cases ────────────────────────────────────────────────────────
+
+fn no_answers() -> crate::test_support::ScriptedPrompt
+{
+    crate::test_support::ScriptedPrompt::default()
+}
+
+/// Puts a directory where a tracked file belongs, so the file cannot be checked
+fn replace_with_directory(path: &Path) -> anyhow::Result<()>
+{
+    fs::remove_file(path)?;
+    fs::create_dir_all(path)?;
+    Ok(())
+}
+
+#[test]
+fn test_remove_commands_report_unusable_catalogs_trackers_and_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+
+    replace_with_directory(&workspace.join(".rpp.toml"))?;
+    assert!(manager.remove(None, Some("Rust++"), true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_source("baseline", true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    fs::remove_file(&tracker)?;
+    fs::create_dir_all(&tracker)?;
+    assert!(manager.remove(None, Some("Rust++"), true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_source("baseline", true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+
+    fs::write(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
+    assert!(manager.remove(Some("fake"), None, true, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_commands_need_an_answer_unless_forced() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let manager = fixture.manager();
+
+    assert!(manager.remove(None, Some("Rust++"), false, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_source("baseline", false, false, &mut no_answers()).is_err() == true);
+    assert!(manager.remove_purge(false, false, &mut no_answers()).is_err() == true);
+    assert!(fixture.workspace().path().join(".rpp.toml").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_lang_lists_and_keeps_log_files_and_forgets_deleted_ones() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let rpp = workspace.join(".rpp.toml");
+    fs::write(&rpp, format!("max_width = 120\n{}\n# my notes\n", CHANGELOG_MARKER))?;
+    fs::remove_file(workspace.join(".gitignore"))?;
+
+    fixture.manager().remove(None, Some("Rust++"), true, true, &mut no_answers())?;
+    fixture.manager().remove(None, Some("Rust++"), true, false, &mut no_answers())?;
+    assert!(rpp.is_file() == true, "a file with a user log is kept");
+    Ok(())
+}
+
+#[test]
+fn test_remove_handles_workspaces_with_only_directories_or_kept_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+
+    fs::create_dir_all(workspace.join(".bogus"))?;
+    fixture.manager().remove(Some("bogus"), None, true, false, &mut no_answers())?;
+    assert!(workspace.join(".bogus").exists() == false, "an empty marker directory goes with the agent");
+
+    let user_skill = workspace.join(".bogus/skills/mine/SKILL.md");
+    fs::create_dir_all(user_skill.with_file_name(""))?;
+    fs::write(&user_skill, "# Mine\n")?;
+    fixture.manager().remove(Some("bogus"), None, true, false, &mut no_answers())?;
+    assert!(user_skill.is_file() == true, "an untracked skill is the user's");
+
+    fs::write(workspace.join(".rpp.toml"), format!("{}\n", CHANGELOG_MARKER))?;
+    fixture.manager().remove(None, Some("Rust++"), true, false, &mut no_answers())?;
+    assert!(workspace.join(".rpp.toml").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_agent_never_deletes_agents_md_named_by_an_agent() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let catalog = fs::read_to_string(fixture.config_dir.path().join("templates.yml"))?
+        .replace("  foobar: {}\n", "  foobar:\n    instructions:\n      - source: AGENTS.md\n        target: '$workspace/AGENTS.md'\n");
+    fs::write(fixture.config_dir.path().join("templates.yml"), catalog)?;
+    fixture.init(Some("foobar"), None)?;
+
+    fixture.manager().remove(Some("foobar"), None, true, false, &mut no_answers())?;
+    assert!(fixture.workspace().path().join("AGENTS.md").is_file() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_source_previews_reports_and_forgets_deleted_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+
+    manager.remove_source("unknown-layer", true, false, &mut no_answers())?;
+    fs::remove_file(workspace.join(".gitignore"))?;
+    manager.remove_source("baseline", true, true, &mut no_answers())?;
+    assert!(workspace.join(".rpp.toml").is_file() == true, "a dry run deletes nothing");
+
+    manager.remove_source("baseline", true, false, &mut no_answers())?;
+    assert!(workspace.join(".rpp.toml").exists() == false);
+    assert!(workspace.join("UPDATES.md").is_file() == true, "a file with a user log is kept");
+    assert!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.get_metadata(&workspace.join(".gitignore")).is_none() == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_purge_previews_and_reports_what_it_keeps() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let manager = fixture.manager();
+    manager.remove_purge(true, false, &mut no_answers())?;
+
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let agents_md = fixture.workspace().path().join("AGENTS.md");
+    fs::write(&agents_md, "# My own project notes\n")?;
+    manager.remove_purge(false, true, &mut no_answers())?;
+    manager.remove_purge(false, false, &mut crate::test_support::ScriptedPrompt::answering(&[true]))?;
+    assert!(agents_md.is_file() == true, "a customized AGENTS.md stays without --force");
+    assert!(fixture.workspace().path().join("UPDATES.md").is_file() == true, "a file with a user log stays without --force");
+
+    fs::write(&agents_md, [0xff, 0xfe])?;
+    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true, "AGENTS.md cannot be checked");
+    fs::write(&agents_md, "# My own project notes\n")?;
+    manager.remove_purge(true, false, &mut no_answers())?;
+    assert!(agents_md.exists() == false, "--force purges a customized AGENTS.md");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_remove_commands_report_files_and_trackers_they_cannot_write() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+    let set_mode = |path: &Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+
+    // A read-only workspace keeps its files; the failure is reported and the entry stays tracked.
+    set_mode(&workspace, 0o555)?;
+    let result = manager.remove(None, Some("Rust++"), true, false, &mut no_answers());
+    set_mode(&workspace, 0o755)?;
+    result?;
+    assert!(workspace.join(".rpp.toml").is_file() == true);
+
+    let tracker = workspace.join(".slopctl/tracker.yml");
+    set_mode(&tracker, 0o444)?;
+    let results = [
+        manager.remove(None, Some("Rust++"), true, false, &mut no_answers()),
+        manager.remove_source("baseline", true, false, &mut no_answers()),
+        manager.remove_purge(true, false, &mut no_answers())
+    ];
+    set_mode(&tracker, 0o644)?;
+    assert!(results.iter().all(|result| result.is_err() == true), "a read-only tracker cannot be saved");
+    Ok(())
+}
+
+#[test]
+fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let manager = fixture.manager();
+    manager.remove_purge(false, true, &mut no_answers())?;
+
+    // Only a modified file is left from the baseline, and only one deleted file is still tracked.
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    let others: Vec<std::path::PathBuf> = tracker
+        .get_entries()
+        .into_iter()
+        .map(|(rel_path, _)| rel_path)
+        .filter(|rel_path| rel_path != Path::new(".rpp.toml") && rel_path != Path::new(".gitignore"))
+        .collect();
+    for rel_path in others
+    {
+        tracker.remove_entry(&workspace.join(rel_path));
+    }
+    tracker.save()?;
+    fs::write(workspace.join(".rpp.toml"), "max_width = 99\n")?;
+    fs::remove_file(workspace.join(".gitignore"))?;
+    manager.remove_source("baseline", false, true, &mut no_answers())?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.remove_entry(&workspace.join(".gitignore"));
+    tracker.save()?;
+    manager.remove_source("baseline", false, true, &mut no_answers())?;
+
+    // Purge candidates that are each kept for a different reason
+    let empty = IntegrationFixture::new()?;
+    let workspace = empty.workspace().path().to_path_buf();
+    fs::write(workspace.join("AGENTS.md"), format!("{}\n# Untouched template\n", TEMPLATE_MARKER))?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    fs::write(workspace.join("AGENTS.md"), "# My own notes\n")?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    fs::remove_file(workspace.join("AGENTS.md"))?;
+    fs::write(workspace.join("UPDATES.md"), format!("# Log\n{}\n", CHANGELOG_MARKER))?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.record_installation(
+        &workspace.join("UPDATES.md"),
+        "sha".into(),
+        5,
+        crate::file_tracker::LANG_NONE.into(),
+        crate::file_tracker::AGENT_ALL.into(),
+        "integration".into()
+    );
+    tracker.save()?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    fs::remove_file(workspace.join("UPDATES.md"))?;
+    fs::create_dir_all(workspace.join(".agents/skills/mine"))?;
+    fs::write(workspace.join(".agents/skills/mine/SKILL.md"), "# Mine\n")?;
+    empty.manager().remove_purge(false, true, &mut no_answers())?;
+    assert!(workspace.join(".agents/skills/mine/SKILL.md").is_file() == true);
+    Ok(())
+}
+
+// ── Verify edge cases ────────────────────────────────────────────────────────
+
+#[test]
+fn test_verify_reports_problems_in_the_baseline_catalog() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let catalog = fixture.config_dir.path().join("templates.yml");
+    let original = fs::read_to_string(&catalog)?;
+    let problems = original.replace("main:\n  source: AGENTS.md", "main:\n  source: ''").replace(
+        "  foobar: {}\n",
+        "  foobar:\n    skills:\n      - source: skills/git-workflow\n      - source: alt/semantic-versioning\n      - source: 'https://github.com/bogus/skills'\n    \
+         prompts:\n      - source: 'https://github.com/bogus/x/blob/main/p.md'\n        target: '$workspace/.bogus/instructions.md'\n"
+    );
+    let problems = problems.replace("    skills:\n      - source: 'skills/rpp-coding-conventions'\n", "    skills:\n      - source: 'other/git-workflow'\n");
+    fs::write(&catalog, problems)?;
+    let manager = fixture.manager();
+
+    let error = manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(error.contains("Verification found") == true, "{}", error);
+    assert!(
+        manager.verify_from(&crate::CatalogSource::uri("https://github.com/owner")).is_err() == true,
+        "an unparsable GitHub source is only a warning, the catalog issues remain"
+    );
+    let url_with_path = crate::CatalogSource { path: Some("catalog"), ..crate::CatalogSource::uri("https://github.com/owner") };
+    assert!(manager.verify_from(&url_with_path).is_err() == true, "a URL source names its directory itself");
+    assert!(manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().join("missing").to_string_lossy())).is_err() == true);
+
+    fs::write(&catalog, "version: [broken")?;
+    assert!(manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_verify_lists_overlay_agents() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let overlay = fixture.workspace().path().join(".slopctl/agents/zed");
+    fs::create_dir_all(&overlay)?;
+    fs::write(
+        overlay.join(crate::agent_overlay::AGENT_OVERLAY_FILE),
+        "markers: [.zed]\nprompt_dir: $workspace/.zed/prompts\nskill_dir: $workspace/.zed/skills\nreads_cross_client_skills: false\n"
+    )?;
+
+    fixture.verify()?;
+    Ok(())
+}
+
+#[test]
+fn test_verify_checks_template_layers_and_lists_overrides() -> anyhow::Result<()>
+{
+    let fixture = LayeredFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let source = fixture.root.path().join("templates").to_string_lossy().into_owned();
+    let verify = || fixture.manager().verify_from(&crate::CatalogSource::uri(&source));
+    fixture.enable_layer(&workspace)?;
+    verify()?;
+
+    // A layer that overrides nothing
+    let layer_dir = crate::template_layer::layer_cache_dir(&fixture.root.path().join("templates"), "fake-layer");
+    let layer_catalog = layer_dir.join("templates.yml");
+    let fetched = fs::read_to_string(&layer_catalog)?;
+    fs::write(&layer_catalog, fetched.replace("\n      - source: skills/rpp-coding-conventions", ""))?;
+    assert!(verify().is_err() == true, "the cache now differs from its source");
+
+    let broken = fetched.replace("id: fake-layer", "id: bogus-layer").replace("version: 5", "version: 4") + "skills:\n  - source: 'https://github.com/bogus/skills'\n";
+    fs::write(&layer_catalog, broken)?;
+    assert!(verify().is_err() == true, "wrong id, version and an uncached URL skill");
+    fs::write(&layer_catalog, "version: [broken")?;
+    assert!(verify().is_err() == true);
+
+    let manifest = layer_dir.join(crate::template_layer::SOURCE_MANIFEST_FILE);
+    fs::write(&manifest, "uri: [broken")?;
+    assert!(verify().is_err() == true);
+    fs::remove_dir_all(&layer_dir)?;
+    assert!(verify().is_err() == true, "an unfetched layer");
+
+    let mut config = crate::Config::load_workspace(&workspace)?;
+    config.templates.layers[0].path = Some(".".to_string());
+    config.save_workspace(&workspace)?;
+    fixture.manager().fetch_layers(false, false)?;
+    verify()?;
+    config.templates.layers[0].path = None;
+    config.save_workspace(&workspace)?;
+    assert!(verify().is_err() == true, "the layer configuration changed since the fetch");
+
+    let baseline = fixture.root.path().join("templates/templates.yml");
+    let baseline_content = fs::read_to_string(&baseline)?;
+    fixture.manager().fetch_layers(false, false)?;
+    fs::write(&baseline, "version: [broken")?;
+    assert!(verify().is_err() == true, "layers are still checked without a baseline version");
+    fs::write(&baseline, baseline_content)?;
+
+    fs::write(crate::Config::get_workspace_path(&workspace), "templates: [broken")?;
+    assert!(verify().is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_verify_compares_a_git_baseline_by_commit() -> anyhow::Result<()>
+{
+    let origin = tempfile::TempDir::new()?;
+    let url =
+        crate::test_support::make_repo(
+            origin.path(),
+            &[
+                ("templates.yml", "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n"),
+                ("AGENTS.md", "# Project\n"),
+                (
+                    AGENT_DEFAULTS_FILE,
+                    "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
+                     $workspace/.bogus/skills\n    reads_cross_client_skills: false\n"
+                )
+            ]
+        );
+    let cache = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    let manager = crate::test_support::manager_in(cache.path().join("templates"), workspace.path());
+    let source = crate::CatalogSource::uri(&url);
+    manager.download_or_copy_templates_from(&source)?;
+
+    manager.verify_from(&source)?;
+    Ok(())
+}
+
+// ── Status and template listing ──────────────────────────────────────────────
+
+#[test]
+fn test_status_reports_an_empty_workspace_without_templates() -> anyhow::Result<()>
+{
+    let cache = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    let manager = crate::test_support::manager_in(cache.path().join("templates"), workspace.path());
+
+    manager.status(true)?;
+    manager.list_global()?;
+    Ok(())
+}
+
+#[test]
+fn test_status_reports_an_initialized_workspace_in_every_state() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let manager = fixture.manager();
+    manager.status(true)?;
+
+    let agents_md = fixture.workspace().path().join("AGENTS.md");
+    fs::write(&agents_md, format!("{}\n# From the template\n", TEMPLATE_MARKER))?;
+    manager.status(false)?;
+
+    // A missing catalog only hides the template details; a broken one is an error
+    let catalog = fixture.config_dir.path().join("templates.yml");
+    let original = fs::read_to_string(&catalog)?;
+    fs::write(&catalog, "version: [broken")?;
+    assert!(manager.status(false).is_err() == true);
+    fs::remove_file(&catalog)?;
+    manager.status(true)?;
+    fs::write(&catalog, "version: 5\nagents: {}\nlanguages: {}\n")?;
+    manager.status(false)?;
+    fs::write(&catalog, original)?;
+
+    let tracker = fixture.workspace().path().join(".slopctl/tracker.yml");
+    fs::remove_file(&tracker)?;
+    fs::create_dir_all(&tracker)?;
+    assert!(manager.status(false).is_err() == true);
+    assert!(manager.list_global().is_err() == true);
+    fs::remove_dir(&tracker)?;
+
+    fs::write(fixture.config_dir.path().join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
+    assert!(manager.status(false).is_err() == true);
+    assert!(manager.list_global().is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_list_global_shows_agents_languages_skills_and_installed_extras() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let catalog = fixture.config_dir.path().join("templates.yml");
+    let original = fs::read_to_string(&catalog)?;
+    let with_agent_skill =
+        original.replace("  foobar: {}\n", "  foobar:\n    skills:\n      - source: skills/git-workflow\n      - source: 'https://github.com/bogus/skills'\n");
+    fs::write(&catalog, with_agent_skill)?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let manager = fixture.manager();
+
+    // A tracked skill the catalog no longer lists
+    let workspace = fixture.workspace().path();
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    tracker.record_installation(
+        &workspace.join(".agents/skills/retired/SKILL.md"),
+        "sha".into(),
+        5,
+        crate::file_tracker::LANG_NONE.into(),
+        crate::file_tracker::AGENT_ALL.into(),
+        "skill".into()
+    );
+    tracker.save()?;
+    manager.list_global()?;
+
+    fs::write(&catalog, "version: 5\nagents: {}\nlanguages:\n  Plain: {}\nskills:\n  - source: 'https://github.com/bogus/skills/tree/main/remote'\n")?;
+    manager.list_global()?;
+    fs::write(&catalog, "version: 5\nagents: {}\nlanguages: {}\n")?;
+    manager.list_global()?;
+    fs::write(&catalog, "version: [broken")?;
+    assert!(manager.list_global().is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_list_global_shows_template_systems_origins_and_overrides() -> anyhow::Result<()>
+{
+    let fixture = LayeredFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.enable_layer(&workspace)?;
+    let mut manifest = crate::template_layer::SourceManifest::read(&fixture.root.path().join("templates"))?.unwrap_or_default();
+    manifest.uri = "https://example.invalid/baseline.git".into();
+    manifest.commit = Some("0123456789abcdef0123".into());
+    manifest.write(&fixture.root.path().join("templates"))?;
+
+    fixture.manager().list_global()?;
+    Ok(())
+}
+
+// ── Template engine edge cases ───────────────────────────────────────────────
+
+impl IntegrationFixture
+{
+    /// Rewrites the cached templates.yml with `edit`
+    fn edit_catalog(&self, edit: impl Fn(String) -> String) -> anyhow::Result<()>
+    {
+        let path = self.config_dir.path().join("templates.yml");
+        let catalog = fs::read_to_string(&path)?;
+        fs::write(&path, edit(catalog))?;
+        Ok(())
+    }
+
+    /// Writes a skill with only a SKILL.md into the template cache
+    fn cache_skill(&self, name: &str) -> anyhow::Result<()>
+    {
+        let dir = self.config_dir.path().join("skills").join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\n---\n# {name}\n"))?;
+        Ok(())
+    }
+
+    fn init_with(&self, options: UpdateOptions) -> anyhow::Result<()>
+    {
+        self.manager().init(&options)
+    }
+}
+
+fn init_options<'a>(agent: Option<&'a str>, lang: Option<&'a str>) -> UpdateOptions<'a>
+{
+    UpdateOptions { lang, agent, ..Default::default() }
+}
+
+#[test]
+fn test_init_places_skills_with_explicit_targets() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.cache_skill("custom-skill-engine")?;
+    fs::write(fixture.config_dir.path().join("single-skill-engine.md"), "# Single file skill\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "skills:\n  - source: 'skills/git-workflow'\n",
+            "skills:\n  - source: 'skills/git-workflow'\n  - source: 'skills/custom-skill-engine'\n    target: '$workspace/.custom/skills'\n  - source: \
+             single-skill-engine.md\n  - source: skills/ghost-engine\n"
+        )
+    })?;
+    let workspace = fixture.workspace().path();
+
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    assert!(workspace.join(".custom/skills/custom-skill-engine/SKILL.md").is_file() == true);
+    assert!(workspace.join(".agents/skills/single-skill-engine.md/single-skill-engine.md").is_file() == true, "a file skill is named after the file");
+
+    let other = IntegrationFixture::new()?;
+    fs::copy(fixture.config_dir.path().join("templates.yml"), other.config_dir.path().join("templates.yml"))?;
+    other.cache_skill("custom-skill-engine")?;
+    fs::write(other.config_dir.path().join("single-skill-engine.md"), "# Single file skill\n")?;
+    other.init(None, Some("Rust++"))?;
+    Ok(())
+}
+
+#[test]
+fn test_userprofile_targets_and_skill_dirs_are_rejected() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n    target: '$userprofile'\n")
+    })?;
+    let skill_target = fixture.init(Some("fake"), Some("Rust++"));
+    assert!(skill_target.is_err_and(|e| e.to_string().contains("templates.yml target '$userprofile' uses $userprofile, which is no longer supported")) == true);
+    assert!(fixture.workspace().path().join("AGENTS.md").exists() == false, "nothing is installed");
+
+    let other = IntegrationFixture::new()?;
+    let defaults = fs::read_to_string(other.config_dir.path().join(AGENT_DEFAULTS_FILE))?
+        .replace("skill_dir: '$workspace/.bogus/skills'", "skill_dir: '$userprofile/.bogus/skills'");
+    fs::write(other.config_dir.path().join(AGENT_DEFAULTS_FILE), defaults)?;
+    let removal = other.manager().remove(Some("bogus"), None, true, false, &mut no_answers());
+    assert!(
+        removal.is_err_and(|e| e.to_string().contains("no longer supported: slopctl installs only into the workspace")) == true,
+        "even remove refuses the catalog"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_init_downloads_url_file_sources_and_url_skills() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog
+            .replace(
+                "      - source: rpp-hint.md\n",
+                "      - source: 'https://github.com/user/repo/blob/main/remote.md'\n        target: '$workspace/REMOTE.md'\n      - source: rpp-hint.md\n"
+            )
+            .replace(
+                "skills:\n  - source: 'skills/git-workflow'\n",
+                "skills:\n  - source: 'skills/git-workflow'\n  - source: 'https://github.com/user/repo/tree/main/skills/remote-skill'\n  - source: 'https://github.com/user/empty'\n"
+            )
+    })?;
+    let mut server = mockito::Server::new();
+    let _file = server.mock("GET", "/user/repo/main/remote.md").with_body("# Remote\n").create();
+    let _skills = server
+        .mock("GET", "/repos/user/repo/tarball/main")
+        .with_body(crate::test_support::github_tarball_at("skills/remote-skill/SKILL.md", b"# Remote skill\n"))
+        .create();
+    let _empty = server.mock("GET", "/repos/user/empty/tarball/main").with_body(crate::test_support::github_tarball_at("README.md", b"# Empty\n")).create();
+    let mut manager = fixture.manager();
+    manager.github = crate::test_support::mock_github(&server);
+    let workspace = fixture.workspace().path().to_path_buf();
+
+    manager.init(&init_options(Some("fake"), Some("Rust++")))?;
+    assert_eq!(fs::read_to_string(workspace.join("REMOTE.md"))?, "# Remote\n");
+    assert!(workspace.join(".agents/skills/remote-skill/SKILL.md").is_file() == true);
+
+    // Refreshing from the cache: a cached URL skill can be selected, a URL file cannot
+    fixture.cache_skill("remote-skill")?;
+    fixture.cache_skill("empty")?;
+    manager.update_partial(&[], &["remote-skill".to_string()], Some("Rust++"), Some("fake"), true, false)?;
+    assert!(manager.update_partial(&["REMOTE.md".to_string()], &[], Some("Rust++"), Some("fake"), true, false).is_err() == true);
+    fs::remove_file(fixture.config_dir.path().join("rpp-format.toml"))?;
+    let missing = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), Some("fake"), true, false);
+    assert!(missing.is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
+
+    // Offline, the URL file is only a warning but the URL skill fails the install
+    assert!(fixture.manager().init(&UpdateOptions { force: true, ..init_options(Some("fake"), Some("Rust++")) }).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_reports_missing_or_unusable_main_templates() -> anyhow::Result<()>
+{
+    let empty = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    let no_cache = crate::test_support::manager_in(empty.path().join("templates"), workspace.path());
+    assert!(no_cache.init(&init_options(Some("fake"), None)).is_err() == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| catalog.replace("main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", ""))?;
+    assert!(fixture.init(Some("fake"), None).is_err_and(|e| e.to_string().contains("Missing 'main'")) == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| catalog.replace("  source: AGENTS.md\n", "  source: 'https://github.com/user/repo/blob/main/AGENTS.md'\n"))?;
+    assert!(fixture.init(Some("fake"), None).is_err() == true, "the main template cannot be downloaded offline");
+
+    let fixture = IntegrationFixture::new()?;
+    fs::remove_file(fixture.config_dir.path().join("AGENTS.md"))?;
+    assert!(fixture.init(Some("fake"), None).is_err_and(|e| e.to_string().contains("Main template not found")) == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("AGENTS.md"), [0xff, 0xfe])?;
+    assert!(fixture.init(Some("fake"), None).is_err() == true, "a main template that is not text");
+    assert!(fixture.merge_dry_run(Some("fake"), None).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_handles_preambles_missions_directories_and_plain_main_templates() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("preamble.md"), "## Preamble\n")?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), [0xff, 0xfe])?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("principles:\n", "preamble:\n  - source: preamble.md\n    target: '$instructions'\n\nprinciples:\n").replace(
+            "  fake:\n    prompts:\n", "  fake:\n    directories:\n      - target: '$workspace/.fake/cache'\n      - target: '$workspace/.fake/cache'\n    prompts:\n"
+        )
+    })?;
+    fixture.init_with(UpdateOptions { mission: Some("Ship small, safe changes."), ..init_options(Some("fake"), Some("Rust++")) })?;
+    let agents_md = fs::read_to_string(fixture.workspace().path().join("AGENTS.md"))?;
+    assert!(agents_md.contains("## Preamble") == true && agents_md.contains("Ship small, safe changes.") == true, "{}", agents_md);
+    assert!(fixture.workspace().path().join(".fake/cache").is_dir() == true);
+
+    // A catalog without fragments installs the main template as is
+    let plain = IntegrationFixture::new()?;
+    fs::write(
+        plain.config_dir.path().join("templates.yml"),
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n  fake: {}\n  foobar: {}\nlanguages: {}\n"
+    )?;
+    plain.init(Some("bogus"), None)?;
+    assert!(fs::read_to_string(plain.workspace().path().join("AGENTS.md"))?.contains(TEMPLATE_MARKER) == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_reports_broken_includes_and_agent_skills_missing_from_the_cache() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| catalog.replace("  CppScript:\n    includes: [cmake]\n", "  CppScript:\n    includes: [ghost]\n"))?;
+    assert!(fixture.init(None, Some("CppScript")).is_err_and(|e| e.to_string().contains("Include 'ghost'")) == true);
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.edit_catalog(|catalog| catalog.replace("  fake:\n    prompts:\n", "  fake:\n    skills:\n      - source: skills/fake-only-engine\n    prompts:\n"))?;
+    assert!(fixture.manager().update_full(None, None, false, false).is_err() == true, "an agent skill missing from the cache");
+    Ok(())
+}
+
+#[test]
+fn test_merge_leaves_out_files_that_are_not_text() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("skills/git-workflow/logo.png"), [0x89, 0x50, 0xff, 0xfe])?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.merge_dry_run(Some("fake"), Some("Rust++"))?;
+    Ok(())
+}
+
+#[test]
+fn test_init_preflight_reports_targets_in_the_way() -> anyhow::Result<()>
+{
+    let preflight_error = |setup: &dyn Fn(&IntegrationFixture) -> anyhow::Result<()>| -> anyhow::Result<String> {
+        let fixture = IntegrationFixture::new()?;
+        setup(&fixture)?;
+        Ok(fixture.init(Some("fake"), Some("Rust++")).err().map(|e| e.to_string()).unwrap_or_default())
+    };
+
+    let agents_md_dir = preflight_error(&|fixture| Ok(fs::create_dir_all(fixture.workspace().path().join("AGENTS.md"))?))?;
+    assert!(agents_md_dir.contains("is a directory") == true, "{}", agents_md_dir);
+    let marker_file = preflight_error(&|fixture| Ok(fs::write(fixture.workspace().path().join(".fake"), "a file")?))?;
+    assert!(marker_file.contains("exists as a file") == true, "{}", marker_file);
+    let parent_file = preflight_error(&|fixture| {
+        fs::create_dir_all(fixture.workspace().path().join(".fake"))?;
+        Ok(fs::write(fixture.workspace().path().join(".fake/commands"), "a file")?)
+    })?;
+    assert!(parent_file.contains("is not a directory") == true, "{}", parent_file);
+    let target_dir = preflight_error(&|fixture| Ok(fs::create_dir_all(fixture.workspace().path().join(".rpp.toml"))?))?;
+    assert!(target_dir.contains("exists as a directory") == true, "{}", target_dir);
+    let duplicate = preflight_error(&|fixture| {
+        fixture.edit_catalog(|catalog| {
+            catalog.replace(
+                "      - source: git-workflow-summary.md\n",
+                "      - source: git-workflow-summary.md\n        target: '$workspace/.rpp.toml'\n      - source: git-workflow-summary.md\n"
+            )
+        })
+    })?;
+    assert!(duplicate.contains("duplicate target") == true, "{}", duplicate);
+    let source_dir = preflight_error(&|fixture| {
+        let source = fixture.config_dir.path().join("rpp-format.toml");
+        fs::remove_file(&source)?;
+        Ok(fs::create_dir_all(&source)?)
+    })?;
+    assert!(source_dir.is_empty() == false, "a source that is a directory cannot be hashed");
+    Ok(())
+}
+
+#[test]
+fn test_init_shares_or_refuses_files_owned_by_another_language() -> anyhow::Result<()>
+{
+    let shared_gitignore = |fixture: &IntegrationFixture| -> anyhow::Result<()> {
+        fs::write(fixture.config_dir.path().join("cppscript-gitignore"), "build/\n")?;
+        fixture.edit_catalog(|catalog| {
+            catalog.replace(
+                "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: shared-gitignore\n",
+                "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: cppscript-gitignore\n"
+            )
+        })
+    };
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    shared_gitignore(&fixture)?;
+    fs::write(fixture.workspace().path().join(".gitignore"), "mine/\n")?;
+    let modified = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(modified.contains("has local modifications") == true, "{}", modified);
+
+    // A merged file whose template moved on is kept, or replaced with --force
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let rpp = fixture.workspace().path().join(".rpp.toml");
+    fs::write(&rpp, "merged = true\n")?;
+    let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
+    let metadata = tracker.get_metadata(&rpp).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
+    tracker.record(&rpp, FileTracker::calculate_sha256(&rpp)?, Some("old-template".into()), 5, &crate::file_tracker::Provenance {
+        lang:     metadata.lang.clone(),
+        agent:    metadata.agent.clone(),
+        category: metadata.category.clone(),
+        origin:   metadata.origin.clone()
+    });
+    tracker.save()?;
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    assert_eq!(fs::read_to_string(&rpp)?, "merged = true\n");
+    fixture.init_force(Some("fake"), Some("Rust++"))?;
+    assert!(fs::read_to_string(&rpp)? != "merged = true\n");
+    Ok(())
+}
+
+#[test]
+fn test_init_dry_run_previews_every_planned_action() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::write(workspace.join("AGENTS.md"), format!("{}\n# From the template\n", TEMPLATE_MARKER))?;
+    fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 140\n")?;
+    fs::create_dir_all(workspace.join(".bogus"))?;
+    let dry_run = |force: bool| fixture.init_with(UpdateOptions { dry_run: true, force, ..init_options(Some("bogus"), Some("Rust++")) });
+    dry_run(false)?;
+
+    fs::write(workspace.join("AGENTS.md"), "# My own notes\n")?;
+    dry_run(false)?;
+    dry_run(true)?;
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, "# My own notes\n");
+    Ok(())
+}
+
+#[test]
+fn test_init_reports_unusable_trackers_and_main_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path();
+    fs::write(workspace.join("AGENTS.md"), [0xff, 0xfe])?;
+    assert!(fixture.init(Some("fake"), Some("Rust++")).is_err() == true, "AGENTS.md is not text");
+    fs::remove_file(workspace.join("AGENTS.md"))?;
+    crate::test_support::break_tracker(workspace);
+    assert!(fixture.init(Some("fake"), Some("Rust++")).is_err() == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_init_reports_targets_it_cannot_write() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let set_mode = |path: &Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+
+    // A file that cannot be written fails the install
+    let prompt = workspace.join(".fake/commands/init-session.md");
+    fs::remove_file(&prompt)?;
+    set_mode(&workspace.join(".fake/commands"), 0o555)?;
+    let copy = fixture.init_force(Some("fake"), Some("Rust++"));
+    set_mode(&workspace.join(".fake/commands"), 0o755)?;
+    assert!(copy.is_err() == true);
+
+    // So does an AGENTS.md that cannot be written, and an unreadable tracked target
+    fs::write(workspace.join("AGENTS.md"), format!("{}\n# From the template\n", TEMPLATE_MARKER))?;
+    set_mode(&workspace.join("AGENTS.md"), 0o444)?;
+    let main = fixture.init_force(Some("fake"), Some("Rust++"));
+    set_mode(&workspace.join("AGENTS.md"), 0o644)?;
+    assert!(main.is_err() == true);
+    set_mode(&workspace.join(".rpp.toml"), 0o000)?;
+    let unreadable = fixture.init_force(Some("fake"), Some("Rust++"));
+    set_mode(&workspace.join(".rpp.toml"), 0o644)?;
+    assert!(unreadable.is_err() == true);
+
+    // A dangling link in a cached skill is no file to install
+    std::os::unix::fs::symlink(workspace.join("missing"), fixture.config_dir.path().join("skills/git-workflow/dangling"))?;
+    fixture.init_force(Some("fake"), Some("Rust++"))?;
+    assert!(workspace.join(".agents/skills/git-workflow/dangling").exists() == false);
+    Ok(())
+}
+
+#[test]
+fn test_engine_reports_a_missing_cache_and_tracker_behind_loaded_catalogs() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let manager = fixture.manager();
+    let catalogs = crate::agent_overlay::load_effective_catalogs(&manager.config_dir, None, &manager.workspace)?;
+    let engine = crate::template_engine::TemplateEngine::new(&manager);
+
+    crate::test_support::break_tracker(&manager.workspace);
+    assert!(manager.install(&engine, &init_options(Some("fake"), Some("Rust++")), &catalogs).is_err() == true);
+    fs::remove_file(manager.config_dir.join("templates.yml"))?;
+    let missing = manager.install(&engine, &init_options(Some("fake"), Some("Rust++")), &catalogs);
+    assert!(missing.is_err_and(|e| e.to_string().contains("Global templates not found")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_handles_deleted_shared_and_modified_files_on_another_install() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    fs::remove_file(workspace.join(".rpp.toml"))?;
+    fs::write(workspace.join(".gitignore"), "mine/\n")?;
+    fixture.init_with(UpdateOptions { dry_run: true, ..init_options(Some("bogus"), Some("Rust++")) })?;
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    assert!(workspace.join(".rpp.toml").is_file() == true, "a tracked file that was deleted is installed again");
+    assert_eq!(fs::read_to_string(workspace.join(".gitignore"))?, "mine/\n");
+
+    // An unmodified file owned by one language cannot take another language's different template
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fs::write(fixture.config_dir.path().join("cppscript-gitignore"), "build/\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: shared-gitignore\n",
+            "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: cppscript-gitignore\n"
+        )
+    })?;
+    let shared = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(shared.contains("already owned by another language or agent") == true, "{}", shared);
+
+    // Neither can a merged one whose template moved on
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let gitignore = fixture.workspace().path().join(".gitignore");
+    let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
+    let metadata = tracker.get_metadata(&gitignore).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
+    tracker.record(&gitignore, metadata.original_sha.clone(), Some("old-template".into()), 5, &crate::file_tracker::Provenance {
+        lang:     metadata.lang.clone(),
+        agent:    metadata.agent.clone(),
+        category: metadata.category.clone(),
+        origin:   metadata.origin.clone()
+    });
+    tracker.save()?;
+    let merged = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(merged.contains("cannot be shared with a new language or agent") == true, "{}", merged);
+    Ok(())
+}
+
+#[test]
+fn test_init_installs_a_plain_main_template_with_a_mission_and_rejects_one_that_is_not_text() -> anyhow::Result<()>
+{
+    let plain = IntegrationFixture::new()?;
+    fs::write(
+        plain.config_dir.path().join("templates.yml"),
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n  fake: {}\n  foobar: {}\nlanguages: {}\n"
+    )?;
+    plain.init_with(UpdateOptions { mission: Some("Keep it simple."), ..init_options(Some("bogus"), None) })?;
+    assert!(fs::read_to_string(plain.workspace().path().join("AGENTS.md"))?.contains("Keep it simple.") == true);
+
+    fs::write(plain.config_dir.path().join("AGENTS.md"), [0xff, 0xfe])?;
+    assert!(plain.init_force(Some("bogus"), None).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_skills_from_urls_need_github_and_the_cache() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "      - source: rpp-hint.md\n", "      - source: 'https://example.com/remote.md'\n        target: '$workspace/REMOTE.md'\n      - source: rpp-hint.md\n"
+        )
+    })?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    assert!(fixture.workspace().path().join("REMOTE.md").exists() == false, "a non-GitHub file URL is only a warning");
+
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n  - source: 'https://example.com/skill'\n")
+    })?;
+    assert!(fixture.init_force(Some("fake"), Some("Rust++")).is_err_and(|e| e.to_string().contains("Invalid GitHub URL for skill")) == true);
+    assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_hydration_reports_language_skills_it_cannot_download() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "    skills:\n      - source: 'skills/rpp-coding-conventions'\n", "    skills:\n      - source: 'https://github.com/user/repo/tree/main/rpp-remote'\n"
+        )
+    })?;
+    let mut server = mockito::Server::new();
+    let _skills = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("rpp-remote/SKILL.md", b"# Remote\n")).create();
+    let mut manager = fixture.manager();
+    manager.github = crate::test_support::mock_github(&server);
+    manager.init(&init_options(Some("fake"), Some("Rust++")))?;
+
+    // Adding the native-only agent offline hydrates the language skill from its URL
+    assert!(fixture.manager().init(&init_options(Some("bogus"), None)).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_refreshes_single_file_skills_from_the_cache() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fs::write(fixture.config_dir.path().join("single-skill-update.md"), "# Single\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n  - source: single-skill-update.md\n")
+    })?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fs::write(fixture.config_dir.path().join("single-skill-update.md"), "# Single v2\n")?;
+
+    fixture.manager().update_full(None, None, false, false)?;
+    let installed = fixture.workspace().path().join(".agents/skills/single-skill-update.md/single-skill-update.md");
+    assert_eq!(fs::read_to_string(installed)?, "# Single v2\n");
     Ok(())
 }

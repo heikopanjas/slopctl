@@ -1,6 +1,6 @@
 # slopctl specification
 
-**Spec version:** 1 (describes slopctl v23.3.9)
+**Spec version:** 1 (describes slopctl v23.4.8)
 **Last reviewed:** 2026-11-18
 
 This document defines what slopctl does, command by command and concept by concept. It describes the current behavior of the code and marks every place where that behavior is wrong, inconsistent, or undefined. Each such place has an issue box with a proposed solution. Section 11 collects all issues in one register.
@@ -57,7 +57,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | **Effective catalog** | The result of merging baseline, layers and overlays (`agent_overlay::load_effective_catalogs`). Every command that needs the catalog MUST load it this way. |
 | **Agent** | A coding assistant listed in the effective agent catalog (`agent-defaults.yml` plus overlays). |
 | **Marker** | A workspace-relative directory listed in an agent's `markers` (for example `.claude`). Its presence means the agent's tool has been used here. It does not mean slopctl installed anything. |
-| **Installed** | A language or agent is installed when it owns at least one tracker entry (`FileTracker::get_installed_languages`, `get_installed_agents`). See [SPEC-19](#spec-19). |
+| **Installed** | A language or agent is installed when it owns at least one tracker entry (`FileTracker::installed_owners`, wrapped as `get_installed_languages` and `get_installed_agents`). See [SPEC-19](#spec-19). |
 | **Detected agent** | An agent whose marker exists in the workspace. |
 | **Skill** | A directory containing `SKILL.md` and optional supporting files, per agentskills.io. Its name is the directory name, which MUST equal the `name` frontmatter. |
 | **Skill directory** | A directory that holds skills: the cross-client `.agents/skills/`, or an agent's own `skill_dir`. |
@@ -154,8 +154,9 @@ Target placeholders:
 | Placeholder | Resolves to |
 |---|---|
 | `$workspace` | The workspace root. As the whole skill `target`, it means "use placement" (same as omitting it). |
-| `$userprofile` | The home directory. As the whole skill `target`, it means the agent's `userprofile_skill_dir`, else `~/.agents/skills`. |
 | `$instructions` | Marks a fragment. The section the entry comes from (`mission`, `languages`, ...) selects the AGENTS.md marker it fills. |
+
+Every other target starts with `$workspace`. Since v24.0.0 a `$userprofile` target in `templates.yml`, a layer or an overlay is a load error ([SPEC-25](#spec-25)).
 
 Include resolution tracks the current include path as a stack, so a diamond is not a cycle. Identical entries reached twice are deduplicated; two different sources for one target are an error.
 
@@ -169,15 +170,15 @@ One source per skill name: top-level, language and shared skills install into th
 
 ### 4.2 `agent-defaults.yml`
 
-Parsed into `AgentCatalog { version: 1, agents: [...] }`. Agent order is the detection order.
+Parsed into `AgentCatalog { version: 2, agents: [...] }`. Agent order is the detection order. Version 2 (v24.0.0) made `prompt_dir` optional and dropped `userprofile_skill_dir`; any other version is rejected with a hint to run `slopctl agents --update`.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `name` | yes | Unique agent id. |
 | `markers` | yes, at least one | Workspace-relative directories that indicate the agent. No `$`, no `..`, no file extension. |
-| `prompt_dir` | yes | Where the agent reads prompts or commands. Used by `agents --list` and removal location checks. Installs use the catalog's own targets, not this field. |
+| `prompt_dir` | no | Where the agent reads prompts or commands. Used by `agents --list` and removal location checks. Installs use the catalog's own targets, not this field. |
 | `skill_dir` | yes | The agent's own skill directory. |
-| `userprofile_skill_dir` | no | Target for `$userprofile` skills. Default `~/.agents/skills`. |
+| `userprofile_skill_dir` | rejected | Removed in version 2. A catalog or overlay that still sets it fails to load. |
 | `reads_cross_client_skills` | yes | Whether the agent also reads `.agents/skills/`. |
 
 The cross-client directory is fixed: `$workspace/.agents/skills` (`agent_defaults::CROSS_CLIENT_SKILL_DIR`).
@@ -221,7 +222,7 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 ### 4.6 Fetching and the cache
 
 - `fetch_catalog(&CatalogSource, dest)` is the only way a catalog enters a cache directory. It stages into a sibling directory and swaps it in after success, so files dropped upstream disappear and a failed fetch keeps the old cache.
-- Source kinds: git URLs (`git::is_git_url`) are cloned with the user's `git`; other `http(s)` URLs are treated as GitHub tree URLs; anything else is a local folder.
+- Source kinds: git URLs (`git::is_git_url`) are cloned with the user's `git`; other `http(s)` URLs are treated as GitHub tree URLs and fetched as one repository tarball; anything else is a local folder. All three copy the catalog directory the same way, without `.git` and `.DS_Store`.
 - URL skills are downloaded at fetch time and cached under `skills/<discovered name>`.
 - Each fetch writes `.slopctl-source.yml` (uri, ref, path, commit, fetch time, URL skills).
 - `agent-defaults.yml`, `model-defaults.yml` and the legacy tracker survive a fetch.
@@ -267,9 +268,9 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 | `category` | Catalog section the file came from. |
 | `origin` | Template system id. None for AGENTS.md, overlay files and migrated entries. |
 
-Paths outside the workspace (from `$userprofile` targets) are stored as absolute keys (`FileTracker::to_relative_key`).
+Paths outside the workspace are stored as absolute keys (`FileTracker::to_relative_key`). Only an older slopctl wrote such entries, through `$userprofile` targets; v24.0.0 installs nothing outside the workspace.
 
-An unreadable tracker loads as empty with a warning. The next save moves it to `tracker.yml.bak` instead of overwriting it.
+An unreadable tracker loads as empty with a warning that names the backup. The next save moves it to `tracker.yml.bak` instead of overwriting it. The save prints nothing; until v23.4.10 it also printed "Backed up unreadable tracker".
 
 Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `preamble`, `principles`, `mission` (section entries with real targets, `tracker_category_for_section`), and, in trackers written before v23.3.6, `command` from the removed registration (such entries are dropped on load). Categories MUST come from the catalog section, never from path substrings.
 
@@ -306,7 +307,7 @@ Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `
 
 - `init` records owners from its flags. Language files get `[lang]`, agent files get `[agent]`. Integration and section files get no owners. Skills: see section 7.
 - A file shared by two owners is only valid when the content is identical. If the incoming template SHA differs from the tracked one and the write would add a new owner, `init` fails preflight and points to `merge`.
-- `remove --lang` / `--agent` release that owner on every tracker entry (`clear_lang_owner`, `clear_agent_owner`), not only on deleted files.
+- `remove --lang` / `--agent` release that owner on every tracker entry (`FileTracker::clear_owner`), not only on deleted files.
 
 > <a id="spec-12"></a>**SPEC-12** · P1 · ownership
 >
@@ -421,6 +422,8 @@ Every assembled AGENTS.md lacks the marker, so it counts as customized from the 
 >
 >
 > **Proposal.** One function decides protection, line-based, on the target. `merge` splits with the same function. Skill files go through the same check.
+>
+> **Partly resolved in v23.5.0.** `merge` splits with `template_engine::split_at_changelog`, which cuts at the first line whose trimmed text is the marker, the rule `file_contains_changelog_marker` uses. A mention of the marker in running text no longer cuts the document. The `update --file` source check and the unchecked `update --skill` path are still open.
 
 ---
 
@@ -442,15 +445,12 @@ This section answers the question this spec was started for: which skill copies 
 
 1. Start from the **detected** agents (marker directories) plus the agent named by `--agent`.
 2. Add `.agents/skills/` if any of them is a cross-client reader, or if the set is empty.
-3. Add each native-only agent's `skill_dir` if it starts with `$workspace`.
-4. If nothing was added, use `.agents/skills/`.
+3. Add each native-only agent's `skill_dir`. Every catalog path starts with `$workspace`, so this adds a workspace directory and the list is never empty.
 
 | Skill list | Target | Copies go to | Owners on each copy |
 |---|---|---|---|
 | agent `A` | placement | A's `skill_dir` | `agent: [A]` |
-| agent `A` | `$userprofile` | A's `userprofile_skill_dir`, else `~/.agents/skills` | `agent: [A]` |
 | language `L` | placement | every directory from the rule above | `lang: [L]` on every copy, including copies in native-only dirs |
-| language `L` | `$userprofile` | the `--agent` agent's userprofile dir, else `~/.agents/skills` | `lang: [L]` |
 | top level | placement | every directory from the rule above | `lang: [--lang]`, `agent: [--agent]` of the running command, on every copy |
 | any | full path | that path | as for the list |
 
@@ -539,7 +539,9 @@ Hydration: `init --agent <native-only>` **without** `--lang` copies the skills o
 >
 > **Proposal.** Workspaces do not own files outside the workspace. `$userprofile` targets are installed and refreshed, recorded with `scope: user` for reporting, and never deleted by `remove`, which lists them instead. For language and top-level skills, `$userprofile` resolves to `~/.agents/skills` plus each installed native-only agent's `userprofile_skill_dir`, independent of the command's flags.
 >
-> **Deletion resolved in v23.3.8.** `FileTracker::is_outside_workspace` recognizes such files by their absolute tracker key, so no extra `scope` field is needed. `split_user_owned` keeps them in every `remove` mode, also with `--force`, and lists them as "outside the workspace and possibly used by other projects; delete it yourself if unused". `update`'s stale-skill pruning skips them too. They are still installed and refreshed. **Still open (P1):** the flag-dependent routing of `$userprofile` language and top-level skills described above, which belongs to the placement model ([section 10.2](#102-skill-placement-as-reconciliation)). Before fixing it, check the roadmap item on whether `$userprofile` installs are still needed (`ROADMAP.md`); removing the feature would close this part too.
+> **Deletion resolved in v23.3.8.** `FileTracker::is_outside_workspace` recognizes such files by their absolute tracker key, so no extra `scope` field is needed. `split_user_owned` keeps them in every `remove` mode, also with `--force`, and lists them as "outside the workspace and possibly used by other projects; delete it yourself if unused". `update`'s stale-skill pruning skips them too. They are still installed and refreshed. **Still open (P1):** the flag-dependent routing of `$userprofile` language and top-level skills described above, which belongs to the placement model ([section 10.2](#102-skill-placement-as-reconciliation)). Before fixing it, check the roadmap item on whether `$userprofile` installs are still needed (`docs/ROADMAP.md`); removing the feature would close this part too.
+>
+> **Closed in v24.0.0 by removal.** slopctl installs only into the workspace. A `$userprofile` target or a `userprofile_skill_dir` is a load error, so the flag-dependent routing no longer exists. Files an older slopctl installed into the home directory keep the v23.3.8 protection and are never deleted.
 
 > <a id="spec-26"></a>**SPEC-26** · P1 · update --skill
 >
@@ -588,7 +590,7 @@ Any issue makes the exit code non-zero.
 
 > <a id="spec-08"></a>**SPEC-08** · P2 · verify
 >
-> **Problem.** An unreachable source is a warning in `templates --verify` (`verify.rs:452`) and an error in `agents --verify` and `models --verify` (`agents.rs:165-174`). Freshness for non-git sources compares only `templates.yml`, so changed skill files go unnoticed. `--from` is not remembered, so a `--verify` after `--update --from X` reports the cache as stale against the configured source.
+> **Problem.** An unreachable source is a warning in `templates --verify` (`verify.rs:452`) and an error in `agents --verify` and `models --verify` (`catalog_file.rs:99`). Freshness for non-git sources compares only `templates.yml`, so changed skill files go unnoticed. `--from` is not remembered, so a `--verify` after `--update --from X` reports the cache as stale against the configured source.
 >
 > **Proposal.** Unreachable is a warning everywhere, with a non-zero exit only under a `--strict` flag. Non-git freshness compares a hash over every referenced file. The manifest records the uri actually fetched, and `--verify` without `--from` compares against that.
 
@@ -616,6 +618,8 @@ Same flags and rules as `templates`.
 > **Problem.** `models --list` fails when `model-defaults.yml` is missing (`models.rs:71`), so its embedded-fallback branch never runs. LLM error messages tell the user to run `slopctl templates --update`, which does not refresh an existing model catalog ([SPEC-07](#spec-07)). `LlmClient::list_models` exists but no command calls it.
 >
 > **Proposal.** Fall back to the embedded catalog in `--list`. Point error messages to `slopctl models --update`. Either expose `list_models` (for example `models --list --remote`) or delete it.
+>
+> **`list_models` removed in v23.3.15.** `LlmClient::list_models` and its provider variants had no caller and were deleted together with the client's models endpoint. The `models_endpoint` catalog field stays, because `model-defaults.yml` is shared with slopctl-starter and `models --list` shows it. The `--list` fallback and the error hints are still open.
 
 ### 8.3 `init`
 
@@ -682,7 +686,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 |---|---|
 | `--file` | Workspace path to refresh. Repeatable. Selects partial mode. |
 | `-s`, `--skill` | Skill name to refresh. Repeatable. Selects partial mode. |
-| `-l`, `--lang` | Bare: replaces the installed languages. Partial: replaces the single installed language. Must exist in the catalog; need not be installed. |
+| `-l`, `--lang` | Replaces the installed languages, in bare and partial mode. Must exist in the catalog; need not be installed. |
 | `-a`, `--agent` | Bare: must be installed, else error. Partial: must exist in the catalog. |
 | `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection or the agent creation gate. |
 | `-n`, `--dry-run` | Show the plan, write nothing. |
@@ -702,8 +706,10 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
    - Modified or not tracked: refresh only with `--force`.
 6. Write, prune stale copies (modified and merged ones only with `--force`), save the tracker.
 
+Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_install` over the same target facts. A directory at a target fails both with "target '...' exists as a directory" (until v23.5.1 `update` failed on hashing it instead).
+
 **Partial update** (`update_partial`, `partial_update.rs:45`):
-1. Same setup. Language is `--lang` or the first installed language. Agents are the effective agent scope.
+1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every detected agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
 2. `--file` matches language files, integration files, agent instructions and prompts. `--skill` matches agent, language and top-level skills. A missing cached source is a hard error.
 3. Errors: AGENTS.md selected; selected source contains the changelog marker; a file inside a skill directory (use `--skill`); no match (lists what exists).
 4. Any modified, merged or untracked target without `--force` fails the whole run.
@@ -720,6 +726,8 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 > **Problem.** Partial update uses `get_installed_language()`, which returns the alphabetically first installed language (`file_tracker.rs:411`). In a Rust and Swift workspace `update --skill swift-coding-conventions` fails with "No template match" unless `--lang swift` is given. Bare update iterates all languages.
 >
 > **Proposal.** Partial update resolves against every installed language, exactly like bare update, and filters by selector afterwards.
+>
+> **Resolved in v23.5.0.** `update_partial` calls `resolve_workspace_sets` with its selectors, the same resolution bare update uses, so every installed language takes part. `test_update_skill_resolves_every_installed_language` refreshes a Rust++ skill in a Rust++ and CppScript workspace without `--lang`.
 
 > <a id="spec-33"></a>**SPEC-33** · P2 · update
 >
@@ -984,7 +992,7 @@ The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:23
 
 > <a id="spec-49"></a>**SPEC-49** · P2 · paths
 >
-> **Problem.** `normalize_path` calls `canonicalize` (`template_engine.rs:1929`), and `update` and `merge` key candidates with it. When `CLAUDE.md` is a symlink to `AGENTS.md` (a common setup), CLAUDE.md's template is keyed as AGENTS.md. Bare `update` can then write CLAUDE.md's template over AGENTS.md, `merge` replaces AGENTS.md's expected content with CLAUDE.md's, and `update --file CLAUDE.md` errors with "is the merged AGENTS.md".
+> **Problem.** `normalize_path` calls `canonicalize` (`utils.rs`; `template_engine.rs:1929` until v23.4.12), and `update` and `merge` key candidates with it. When `CLAUDE.md` is a symlink to `AGENTS.md` (a common setup), CLAUDE.md's template is keyed as AGENTS.md. Bare `update` can then write CLAUDE.md's template over AGENTS.md, `merge` replaces AGENTS.md's expected content with CLAUDE.md's, and `update --file CLAUDE.md` errors with "is the merged AGENTS.md".
 >
 > **Proposal.** Normalize lexically (`std::path::absolute` plus component cleanup). Detect symlinks at a target and skip them with a message, since the user chose to link the file.
 
@@ -1007,6 +1015,16 @@ The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:23
 >
 >
 > **Proposal.** Fix the comments and README in one docs pass. From now on, this spec is updated in the same change as the behavior.
+
+### 9.7 Output
+
+- Results go to stdout; errors, usage hints and warnings go to stderr. Each line starts with a symbol: `→` info, `✓` done, `!` warning, `✗` error, `○` skipped, `●` created, overwritten or deleted.
+- Every dry run ends with `✓ Dry run complete. No files were modified.`
+- Declining a confirmation prints `✗ Operation cancelled` in every `remove` mode. Until v23.4.10 `remove --purge` printed it as `→ Operation cancelled`.
+- A command that skips an unusable template layer, an unreadable layer configuration or an unreadable tracker prints a `!` warning on stderr when it loads them.
+- Output errors are ignored: `slopctl status | head` stops quietly instead of panicking on the closed pipe.
+- Colors are always on; there is no `NO_COLOR` switch yet.
+- Counts use the singular or plural form: `1 skill`, `2 skills`, `Copied 4 template files`. Until v23.4.12 every count printed a literal `(s)`, e.g. `1 skill(s)`.
 
 ---
 
@@ -1074,7 +1092,7 @@ Implemented in v23.3.4 as `original_sha` (installed) plus an optional `template_
 
 ### 10.4 Files outside the workspace
 
-`$userprofile` targets are installed and refreshed and never deleted by a workspace command ([SPEC-25](#spec-25), done in v23.3.8). The tracker's absolute key identifies them; no extra field is needed.
+slopctl installs nothing outside the workspace since v24.0.0 ([SPEC-25](#spec-25)). Files an older slopctl installed through `$userprofile` targets are never deleted by a workspace command (done in v23.3.8). The tracker's absolute key identifies them; no extra field is needed.
 
 ### 10.5 Safety guarantees
 
@@ -1096,7 +1114,7 @@ All issues are open unless marked resolved.
 | [SPEC-10](#spec-10) | P0 | tracker | `update`/`init` overwrite merged files | **resolved in v23.3.4** |
 | [SPEC-11](#spec-11) | P0 | registration | user files registered as pristine, then overwritten or deleted; runs from read-only commands | **resolved in v23.3.6** |
 | [SPEC-22](#spec-22) | P0 | update | `update --agent X` deletes other agents' same-named skills | **resolved in v23.3.7** |
-| [SPEC-25](#spec-25) | P0 | `$userprofile` | workspace `remove` deletes global skills | **deletion resolved in v23.3.8**; flag-dependent routing still open (P1) |
+| [SPEC-25](#spec-25) | P0 | `$userprofile` | workspace `remove` deletes global skills | **resolved**: deletion in v23.3.8, routing closed in v24.0.0 by removing `$userprofile` |
 | [SPEC-39](#spec-39) | P0 | remove | deletes untracked and modified user files | **resolved in v23.3.5** |
 | [SPEC-01](#spec-01) | P1 | config | malformed config silently ignored | hard error |
 | [SPEC-05](#spec-05) | P1 | URL skills | `init` downloads live, `update` reads cache by wrong name | rewrite baseline URL skills at fetch |
@@ -1104,7 +1122,7 @@ All issues are open unless marked resolved.
 | [SPEC-14](#spec-14) | P1 | atomicity | tracker saved once; unrecord before delete | write then record |
 | [SPEC-15](#spec-15) | P1 | AGENTS.md | three definitions of customized; CRLF marker | two-hash status |
 | [SPEC-16](#spec-16) | P1 | AGENTS.md | assembled from flags only; languages and mission lost | assemble from installed state |
-| [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | one line-based check |
+| [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | **merge split resolved in v23.5.0**; one line-based check for the rest |
 | [SPEC-18](#spec-18) | P1 | terminology | "adopt" has three meanings | **resolved in v23.3.6** |
 | [SPEC-19](#spec-19) | P1 | installed | markers vs tracker; detected agents become installed via skills | tracker only (10.1) |
 | [SPEC-20](#spec-20) | P1 | skills | top-level skill owners taken from flags | workspace owner |
@@ -1113,7 +1131,7 @@ All issues are open unless marked resolved.
 | [SPEC-24](#spec-24) | P1 | skills | hydration covers one case, fails on dropped language | placement (10.2) |
 | [SPEC-26](#spec-26) | P1 | update | `--skill` matches through unrelated URL skills | fetch-time names |
 | [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | require installed |
-| [SPEC-32](#spec-32) | P1 | update | partial update sees one language | all installed languages |
+| [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
 | [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | duplicate-target check |
 | [SPEC-36](#spec-36) | P1 | merge | no language fallback | all installed languages |
 | [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | release in every mode |
@@ -1146,7 +1164,7 @@ All issues are open unless marked resolved.
 
 ### Suggested order
 
-1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (deletion done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
+1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
 2. **One definition of installed** (10.1): [SPEC-19](#spec-19), [SPEC-46](#spec-46), [SPEC-31](#spec-31), [SPEC-38](#spec-38).
 3. **Skill placement** (10.2): [SPEC-18](#spec-18) (done), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27). This is a MAJOR version because skill ownership in the tracker changes meaning.
 4. **URL skills and identity**: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).

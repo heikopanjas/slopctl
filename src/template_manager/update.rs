@@ -1,84 +1,544 @@
-//! Template update command
+//! Partial update command: refresh individual template files or skills
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    path::{Path, PathBuf}
+};
 
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
-use crate::{Result, file_tracker::FileTracker, template_engine};
+use super::{TemplateManager, scope::target_set};
+use crate::{
+    Result,
+    decision::{self, RefreshBucket, TargetState},
+    file_tracker::{FileStatus, FileTracker},
+    template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles},
+    ui::{Mark, Ui},
+    utils::{display_path, normalize_path, plural}
+};
 
 impl TemplateManager
 {
-    /// Updates local templates from global storage
+    /// Refreshes individual template files or skills from the global catalog
     ///
-    /// This method detects the template version and dispatches to the
-    /// appropriate template engine for processing.
+    /// Unlike `init`, which installs a language's complete file set, this refreshes
+    /// only the selected targets from the local global template cache (no remote fetches).
+    /// It uses scoped `TemplateEngine::resolve_all_files()` so only matching files/skills
+    /// are resolved, while routing (native vs cross-client skill dirs, includes, shared
+    /// groups) matches what `init` produced. Selected targets are overwritten directly; a locally
+    /// customized or untracked target is skipped unless `force` is set. When a skill
+    /// is refreshed, slopctl-managed files removed upstream are pruned from disk and
+    /// the tracker; user-added untracked files inside the skill directory are preserved.
     ///
     /// # Arguments
     ///
-    /// * `options` - Aggregated CLI parameters for the update operation
+    /// * `files` - Workspace file paths to refresh
+    /// * `skills` - Skill names to refresh
+    /// * `lang` - Language scope override (defaults to the installed language)
+    /// * `agent` - Agent scope override (defaults to detected agents)
+    /// * `force` - Overwrite customized or untracked files
+    /// * `dry_run` - Preview changes without applying them
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    /// - Global templates don't exist
-    /// - Template version is unsupported
-    /// - Template generation fails
-    pub fn update(&self, options: &template_engine::UpdateOptions) -> Result<()>
+    /// Returns an error if global templates are missing, a scope override is unknown,
+    /// a selector matches nothing, a customized file is targeted without `force`, or
+    /// file I/O fails
+    pub fn update_partial(&self, files: &[String], skills: &[String], lang: Option<&str>, agent: Option<&str>, force: bool, dry_run: bool) -> Result<()>
     {
-        require!(
-            self.has_global_templates() == true,
-            Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
-        );
+        self.require_global_templates()?;
 
-        let workspace = std::env::current_dir()?;
-        let _ = self.try_migrate_tracker(&workspace, options.dry_run == false);
+        let workspace = &self.workspace;
+        let catalogs = self.catalogs()?;
 
-        // No-op re-init guard: when everything requested is already installed (per the
-        // tracker, not agent-created marker dirs), init has nothing new to do; the
-        // explicit refresh path is 'slopctl update'. --force bypasses for reinstalls.
-        if options.force == false && (options.lang.is_some() || options.agent.is_some())
+        let mut tracker = self.open_tracker(dry_run == false)?;
+        let config = &catalogs.templates;
+
+        // Resolve only the selected targets, from the local cache, over the same language and agent
+        // scope as a full update. The owned `ResolvedFiles` values are retained so their temp
+        // directories (GitHub-downloaded sources) survive until the copy phase.
+        let file_selectors: HashSet<String> = files.iter().cloned().collect();
+        let skill_selectors: HashSet<String> = skills.iter().cloned().collect();
+        let partial = PartialSelectors { files: &file_selectors, skills: &skill_selectors };
+        let resolved_sets = self.resolve_workspace_sets(&catalogs, &tracker, lang, agent, Some(&partial))?;
+
+        let main_target = resolved_sets.first().map(|set| normalize_path(&set.context.target));
+        let candidates = candidates_of(&resolved_sets);
+
+        let mut selected: BTreeMap<PathBuf, &ResolvedFile> = BTreeMap::new();
+        let mut unmatched: Vec<String> = Vec::new();
+
+        for requested in files
         {
-            let tracker = FileTracker::new(&workspace)?;
-            let lang_new = options.lang.is_some_and(|lang| tracker.get_installed_languages().iter().any(|installed| installed == lang) == false);
-            let agent_new = options.agent.is_some_and(|agent| tracker.get_installed_agents().iter().any(|installed| installed == agent) == false);
-            if lang_new == false && agent_new == false
+            let raw = Path::new(requested);
+            let resolved = if raw.is_absolute() == true
             {
-                let requested: Vec<String> =
-                    options.agent.map(|agent| format!("agent '{}'", agent)).into_iter().chain(options.lang.map(|lang| format!("language '{}'", lang))).collect();
+                normalize_path(raw)
+            }
+            else
+            {
+                normalize_path(&workspace.join(raw))
+            };
+
+            if main_target.as_ref() == Some(&resolved)
+            {
                 return Err(anyhow::anyhow!(
-                    "Workspace is already initialized with {}.\nUse 'slopctl update' to refresh templates, 'slopctl merge' to combine customized files, or --force \
-                     to reinstall.",
-                    requested.join(" and ")
+                    "'{}' is the merged AGENTS.md and cannot be refreshed as a single file. Use 'slopctl merge' or 'slopctl init' instead.", requested
                 ));
+            }
+
+            if let Some(entry) = candidates.get(&resolved)
+            {
+                // Checked against the template source (not the on-disk target) so this
+                // blocks the selector unconditionally, the same way AGENTS.md is blocked
+                // above regardless of local state; 'merge' is the only refresh path.
+                if template_engine::file_contains_changelog_marker(&entry.source) == true
+                {
+                    return Err(anyhow::anyhow!(
+                        "'{}' holds a user-owned changelog log and cannot be refreshed as a single file. Use 'slopctl merge' instead.", requested
+                    ));
+                }
+                selected.insert(resolved, entry);
+            }
+            else if let Some(skill_name) = TemplateManager::extract_skill_name_from_path(&resolved)
+            {
+                // Skills are refreshed as whole units so upstream-removed files get pruned.
+                return Err(anyhow::anyhow!(
+                    "'{}' is part of skill '{}' and cannot be refreshed as a single file. Use 'slopctl update --skill {}' instead.", requested, skill_name, skill_name
+                ));
+            }
+            else
+            {
+                unmatched.push(format!("file '{}'", requested));
             }
         }
 
-        let config = template_engine::load_template_config(&self.config_dir)?;
-        let version = config.version;
-
-        match version
+        for requested in skills
         {
-            | 1 => Err(anyhow::anyhow!(
-                "V1 templates are no longer supported. Migrate to V5: slopctl config --set templates.uri https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"
-            )),
-            | 2..=5 =>
+            let mut matched = false;
+            for (target, entry) in &candidates
             {
-                if options.lang.is_some() && options.agent.is_some()
+                if TemplateManager::extract_skill_name_from_path(target).as_deref() == Some(requested.as_str())
                 {
-                    println!("{} Installing language setup + agent-specific files", "→".blue());
+                    selected.insert(target.clone(), entry);
+                    matched = true;
                 }
-                else if options.lang.is_some()
-                {
-                    println!("{} Installing language setup", "→".blue());
-                }
-                else if options.agent.is_some()
-                {
-                    println!("{} Installing agent-specific files", "→".blue());
-                }
-
-                let engine = crate::template_engine::TemplateEngine::new(&self.config_dir);
-                engine.update(options)
             }
-            | _ => Err(anyhow::anyhow!("Unsupported template version: {}. Please update slopctl to the latest version.", version))
+            if matched == false
+            {
+                unmatched.push(format!("skill '{}'", requested));
+            }
+        }
+
+        if unmatched.is_empty() == false
+        {
+            return Err(anyhow::anyhow!(
+                "No template match for: {}.\n\nAvailable files:\n{}\n\nAvailable skills:\n{}",
+                unmatched.join(", "),
+                available_list(available_files(&candidates, workspace)),
+                available_list(available_skills(&candidates))
+            ));
+        }
+
+        let desired = target_set(&self.resolve_workspace_sets(&catalogs, &tracker, None, None, None)?);
+        let stale = collect_stale_skill_files(&tracker, workspace, skills, &selected, &desired, agent.is_some() == true || lang.is_some() == true);
+
+        // Guard customized or untracked targets unless forced.
+        let mut blocked: Vec<String> = Vec::new();
+        for target in selected.keys().chain(stale.iter())
+        {
+            if target.exists() == true && force == false
+            {
+                match tracker.check_modification(target)?
+                {
+                    | FileStatus::Modified | FileStatus::Merged | FileStatus::NotTracked => blocked.push(display_path(target, workspace)),
+                    | FileStatus::Unmodified | FileStatus::Deleted =>
+                    {}
+                }
+            }
+        }
+
+        if blocked.is_empty() == false
+        {
+            let details = blocked.iter().map(|path| format!("- {}", path)).collect::<Vec<_>>().join("\n");
+            return Err(anyhow::anyhow!("The following targets are customized or untracked:\n{}\n\nUse --force to overwrite them.", details));
+        }
+
+        let to_refresh: Vec<(&PathBuf, &ResolvedFile)> = selected.iter().map(|(target, entry)| (target, *entry)).collect();
+        let stale: Vec<&PathBuf> = stale.iter().collect();
+        if dry_run == true
+        {
+            report_dry_run(&self.ui, &to_refresh, &stale, workspace);
+            return Ok(());
+        }
+
+        self.ui.info("Refreshing selected templates");
+        apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale)?;
+        self.ui.ok("Refresh complete.");
+        Ok(())
+    }
+
+    /// Refreshes the whole workspace from the global catalog
+    ///
+    /// Invoked by `slopctl update` without `--file`/`--skill` selectors. Resolves the
+    /// full template set for every installed language and detected agent (overridable
+    /// via `lang`/`agent`), then brings the workspace up to the cached template state:
+    /// missing and deleted files are restored, unmodified files are overwritten, and
+    /// locally modified or untracked files are skipped with a report unless `force`
+    /// is set. Tracked skill files removed upstream are pruned; user-added files are
+    /// preserved. AGENTS.md is never refreshed here; `slopctl merge` is its update path.
+    ///
+    /// # Arguments
+    ///
+    /// * `lang` - Language scope override (defaults to all installed languages)
+    /// * `agent` - Agent scope override (defaults to detected agents)
+    /// * `force` - Also overwrite customized or untracked files
+    /// * `dry_run` - Preview changes without applying them
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if global templates are missing, a scope override is unknown,
+    /// or file I/O fails
+    pub fn update_full(&self, lang: Option<&str>, agent: Option<&str>, force: bool, dry_run: bool) -> Result<()>
+    {
+        self.require_global_templates()?;
+
+        let workspace = &self.workspace;
+        let catalogs = self.catalogs()?;
+
+        let mut tracker = self.open_tracker(dry_run == false)?;
+        let config = &catalogs.templates;
+
+        // An explicitly requested agent must already be tracker-installed: --agent narrows
+        // scope, it never authorizes creating that agent's files (see the candidate-loop
+        // gate below). Marker-detected scope (agent omitted) is unaffected.
+        if let Some(name) = agent &&
+            tracker.get_installed_agents().iter().any(|installed| installed == name) == false
+        {
+            return Err(anyhow::anyhow!("Agent '{}' is not installed in this workspace.\nUse 'slopctl init --agent {}' to install it.", name, name));
+        }
+
+        // The narrowed scope resolves first, so an unknown --lang is reported before anything else.
+        let narrowed = lang.is_some() == true || agent.is_some() == true;
+        let narrowed_sets = if narrowed == true
+        {
+            Some(self.resolve_workspace_sets(&catalogs, &tracker, lang, agent, None)?)
+        }
+        else
+        {
+            None
+        };
+        let workspace_sets = self.resolve_workspace_sets(&catalogs, &tracker, None, None, None)?;
+        let candidates = candidates_of(narrowed_sets.as_ref().unwrap_or(&workspace_sets));
+
+        // Prune tracked files of still-resolved skills that were removed upstream.
+        // Skills that left the catalog entirely are untouched; 'remove' owns that case.
+        // Staleness is judged against the whole workspace, never a narrowed scope.
+        let desired = target_set(&workspace_sets);
+        let resolved_skill_names: Vec<String> =
+            candidates.keys().filter_map(|target| TemplateManager::extract_skill_name_from_path(target)).collect::<BTreeSet<String>>().into_iter().collect();
+        let stale = collect_stale_skill_files(&tracker, workspace, &resolved_skill_names, &candidates, &desired, narrowed);
+
+        // Per-agent installed-ness, probed once: an agent counts as installed when it owns
+        // at least one tracker entry. Never derived from marker dirs (agents create their
+        // own) and never from a per-file lookup, which misses a newly catalogued or
+        // previously deleted file belonging to an agent the user genuinely installed.
+        let installed_agents: BTreeSet<String> = tracker.get_installed_agents().into_iter().collect();
+
+        // Classify: refresh unmodified/missing/deleted targets, skip modified or
+        // untracked ones (kept with a report; --force overwrites), drop up-to-date copies.
+        let mut to_refresh: Vec<(&PathBuf, &ResolvedFile)> = Vec::new();
+        let mut skips = SkipReport::default();
+        let mut up_to_date = 0usize;
+        let mut origin_switches: Vec<String> = Vec::new();
+        for (target, entry) in &candidates
+        {
+            let state =
+                FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(&tracker, target, &source_sha, &entry.provenance))?;
+            let may_create = may_create_missing(entry, target, &tracker, &installed_agents);
+            let bucket = decision::classify_refresh(&state, force, may_create).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
+            if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
+            {
+                origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
+            }
+            match bucket
+            {
+                | RefreshBucket::Refresh => to_refresh.push((target, entry)),
+                | RefreshBucket::UpToDate => up_to_date += 1,
+                | RefreshBucket::SkipModified => skips.modified.push(display_path(target, workspace)),
+                | RefreshBucket::SkipMerged => skips.merged.push(display_path(target, workspace)),
+                | RefreshBucket::SkipChangelog => skips.changelog.push(display_path(target, workspace)),
+                | RefreshBucket::SkipAgent =>
+                {
+                    for owner in &entry.provenance.agent
+                    {
+                        *skips.agent.entry(owner.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+
+        // Modified stale files are kept unless forced; user edits are not slopctl's to delete.
+        let mut stale_to_remove: Vec<&PathBuf> = Vec::new();
+        for target in &stale
+        {
+            if force == false && tracker.check_modification(target)?.has_local_changes() == true
+            {
+                skips.modified.push(display_path(target, workspace));
+            }
+            else
+            {
+                stale_to_remove.push(target);
+            }
+        }
+
+        for switch in &origin_switches
+        {
+            self.ui.info(switch);
+        }
+
+        if to_refresh.is_empty() == true && stale_to_remove.is_empty() == true
+        {
+            let checked = up_to_date + skips.total();
+            self.ui.ok(&format!("Workspace is up to date ({} file{} checked)", checked, plural(checked, "", "s")));
+            skips.print(&self.ui);
+            self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
+            return Ok(());
+        }
+
+        if dry_run == true
+        {
+            skips.print(&self.ui);
+            report_dry_run(&self.ui, &to_refresh, &stale_to_remove, workspace);
+            return Ok(());
+        }
+
+        self.ui.info("Refreshing workspace templates");
+        apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale_to_remove)?;
+
+        skips.print(&self.ui);
+        self.ui.ok(&format!("Refreshed {} file{}; {} already up to date", to_refresh.len(), plural(to_refresh.len(), "", "s"), up_to_date));
+        self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
+        Ok(())
+    }
+}
+
+/// The resolved entries keyed by normalized target; a later set's entry wins for a shared target
+fn candidates_of(sets: &[ResolvedFiles]) -> BTreeMap<PathBuf, &ResolvedFile>
+{
+    sets.iter().flat_map(|set| set.files.iter().map(|entry| (normalize_path(&entry.target), entry))).collect()
+}
+
+/// Files a full update left alone, by reason
+#[derive(Default)]
+struct SkipReport
+{
+    /// Locally modified or untracked files (`--force` overwrites)
+    modified:  Vec<String>,
+    /// Merged files whose template changed (`merge` updates, `--force` overwrites)
+    merged:    Vec<String>,
+    /// Changelog-marker files (`merge` only; `--force` does not override)
+    changelog: Vec<String>,
+    /// Agent files not created per agent that slopctl never installed (`init --agent` adds them)
+    agent:     BTreeMap<String, usize>
+}
+
+impl SkipReport
+{
+    /// Number of skipped files
+    fn total(&self) -> usize
+    {
+        self.modified.len() + self.merged.len() + self.changelog.len() + self.agent.values().sum::<usize>()
+    }
+
+    /// Prints one line per skipped file, and one per agent for the agent files
+    fn print(&self, ui: &Ui)
+    {
+        for path in &self.modified
+        {
+            ui.item(Mark::Skip, &format!("{} (skipped - local modifications preserved; use 'slopctl merge' or --force)", path.yellow()));
+        }
+        for path in &self.merged
+        {
+            ui.item(Mark::Skip, &format!("{} (skipped - merged file, template changed; use 'slopctl merge' or --force)", path.yellow()));
+        }
+        for path in &self.changelog
+        {
+            ui.item(Mark::Skip, &format!("{} (skipped - changelog log preserved; use 'slopctl merge')", path.yellow()));
+        }
+        for (agent, count) in &self.agent
+        {
+            ui.item(
+                Mark::Skip,
+                &format!(
+                    "agent '{}' not installed by slopctl; {} file{} not created (use 'slopctl init --agent {}')",
+                    agent.yellow(),
+                    count,
+                    plural(*count, "", "s"),
+                    agent
+                )
+            );
         }
     }
 }
+
+/// Prints what a refresh would write and delete, without touching the workspace
+fn report_dry_run(ui: &Ui, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf], workspace: &Path)
+{
+    ui.info("Files that would be refreshed:");
+    for (target, _) in to_refresh
+    {
+        let display = display_path(target, workspace);
+        if target.exists() == true
+        {
+            ui.item(Mark::Overwrite, &format!("{} (would be overwritten)", display.yellow()));
+        }
+        else
+        {
+            ui.item(Mark::Create, &format!("{} (would be created)", display.green()));
+        }
+    }
+    for target in stale
+    {
+        ui.item(Mark::Delete, &format!("{} (would be removed as stale)", display_path(target, workspace).red()));
+    }
+    ui.dry_run_complete();
+}
+
+/// Copies refreshed targets, deletes stale ones, and records both in the tracker
+///
+/// # Errors
+///
+/// Returns an error if a target cannot be written or hashed, a stale file cannot be deleted, or
+/// the tracker cannot be saved
+fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]) -> Result<()>
+{
+    for (target, entry) in to_refresh
+    {
+        let sha = crate::utils::copy_file_with_mkdir(&entry.source, target).and_then(|()| FileTracker::calculate_sha256(target))?;
+        tracker.record(target, sha, None, version, &entry.provenance);
+        ui.item(Mark::Ok, &display_path(target, workspace).yellow().to_string());
+    }
+    for target in stale
+    {
+        // A stale file the user already deleted only leaves the tracker.
+        if target.exists() == true
+        {
+            crate::utils::remove_file_and_cleanup_parents(target)?;
+        }
+        tracker.remove_entry(target);
+        ui.item(Mark::Ok, &format!("{} (removed stale)", display_path(target, workspace).red()));
+    }
+    tracker.save()
+}
+
+/// Returns true when a missing target may be created by a full update
+///
+/// Non-agent files are always created. Agent-category files are gated so that marker
+/// detection alone (the agent app created its own marker dir) cannot conjure prompt or
+/// instruction files for an agent the user never installed. An agent qualifies when it
+/// owns at least one tracker entry; a target that is still tracked itself is restored
+/// regardless, covering a tracked-but-deleted file of any category. Neither side can carry
+/// the `AGENT_ALL` sentinel: `Provenance::new` maps it to an empty owner vector and
+/// `normalize_ownership` strips it from tracker entries, so the set test is sentinel-safe.
+fn may_create_missing(entry: &ResolvedFile, target: &Path, tracker: &FileTracker, installed_agents: &BTreeSet<String>) -> bool
+{
+    entry.provenance.category != "agent" ||
+        tracker.get_metadata(target).is_some() == true ||
+        entry.provenance.agent.iter().any(|owner| installed_agents.contains(owner)) == true
+}
+
+/// Collects tracked skill files of the requested skills that no longer have a template source
+///
+/// A file is stale only when neither the selected set nor the complete workspace resolution
+/// (`desired`) produces it. Comparing against the selected set alone treated other agents'
+/// copies of a same-named skill as stale whenever `--agent` narrowed the scope (SPEC-22).
+/// When `narrowed`, pruning is further limited to the skill directories the selected set
+/// writes to, so a narrowed run never deletes outside its own scope. Files outside the
+/// workspace (left by slopctl versions that still installed into the home directory) are never pruned;
+/// other projects may use them (SPEC-25).
+fn collect_stale_skill_files(
+    tracker: &FileTracker, workspace: &Path, requested_skills: &[String], selected: &BTreeMap<PathBuf, &ResolvedFile>, desired: &BTreeSet<PathBuf>, narrowed: bool
+) -> Vec<PathBuf>
+{
+    if requested_skills.is_empty() == true
+    {
+        return Vec::new();
+    }
+
+    let requested: HashSet<&str> = requested_skills.iter().map(|s| s.as_str()).collect();
+    let is_requested = |target: &Path| TemplateManager::extract_skill_name_from_path(target).is_some_and(|name| requested.contains(name.as_str()));
+    let selected_roots: BTreeSet<PathBuf> =
+        selected.keys().filter(|target| is_requested(target) == true).filter_map(|target| TemplateManager::skill_root_from_path(target)).collect();
+
+    let mut stale: Vec<PathBuf> = tracker
+        .get_entries_by_category("skill")
+        .into_iter()
+        .filter_map(|(relative_path, _meta)| {
+            let absolute = normalize_path(&workspace.join(relative_path));
+            let in_scope = narrowed == false || TemplateManager::skill_root_from_path(&absolute).is_some_and(|root| selected_roots.contains(&root));
+            if is_requested(&absolute) == true &&
+                selected.contains_key(&absolute) == false &&
+                desired.contains(&absolute) == false &&
+                in_scope == true &&
+                tracker.is_outside_workspace(&absolute) == false
+            {
+                Some(absolute)
+            }
+            else
+            {
+                None
+            }
+        })
+        .collect();
+    stale.sort();
+    stale.dedup();
+    stale
+}
+
+/// Describes a tracked file whose providing template system changed since it was installed
+///
+/// Happens when a layer is added, removed or reordered. Legacy entries without a recorded origin
+/// are not reported; the refresh records their origin.
+fn describe_origin_switch(tracker: &FileTracker, target: &Path, entry: &ResolvedFile, workspace: &Path) -> Option<String>
+{
+    let previous = tracker.get_metadata(target).and_then(|metadata| metadata.origin.as_deref());
+    previous
+        .zip(entry.provenance.origin.as_deref())
+        .filter(|(previous, current)| previous != current)
+        .map(|(previous, current)| format!("{}: now from template system '{}' (was '{}')", display_path(target, workspace), current, previous))
+}
+
+/// Collects sorted, workspace-relative display paths for non-skill candidates
+fn available_files(candidates: &BTreeMap<PathBuf, &ResolvedFile>, workspace: &Path) -> Vec<String>
+{
+    let mut names: Vec<String> =
+        candidates.keys().filter(|target| TemplateManager::extract_skill_name_from_path(target).is_none()).map(|target| display_path(target, workspace)).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Collects sorted, unique skill names from the candidate set
+fn available_skills(candidates: &BTreeMap<PathBuf, &ResolvedFile>) -> Vec<String>
+{
+    let mut names: Vec<String> = candidates.keys().filter_map(|target| TemplateManager::extract_skill_name_from_path(target)).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Formats a list for error output, using a placeholder when empty
+fn available_list(items: Vec<String>) -> String
+{
+    if items.is_empty() == true
+    {
+        "  (none)".to_string()
+    }
+    else
+    {
+        items.iter().map(|item| format!("  {}", item)).collect::<Vec<_>>().join("\n")
+    }
+}
+
+#[cfg(test)] mod tests;

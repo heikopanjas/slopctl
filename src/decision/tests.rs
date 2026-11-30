@@ -1,0 +1,161 @@
+use std::collections::HashMap;
+
+use super::*;
+use crate::file_tracker::FileStatus::{Deleted, Merged, Modified, NotTracked, Unmodified};
+
+const ANY: Option<bool> = None;
+const YES: Option<bool> = Some(true);
+const NO: Option<bool> = Some(false);
+
+/// One table row: status, then `current`, `identical`, `adds_new_owners` and `force` (`None` means both), then the expected result
+type Row<T> = (FileStatus, Option<bool>, Option<bool>, Option<bool>, Option<bool>, T);
+
+/// One expanded combination: status, `current`, `identical`, `adds_new_owners`, `force`
+type Combination = (FileStatus, bool, bool, bool, bool);
+
+/// Every tracker status a file at an existing target can have
+const STATUSES: [FileStatus; 5] = [NotTracked, Unmodified, Modified, Merged, Deleted];
+
+/// The values a table cell stands for: `None` means both
+fn values(cell: Option<bool>) -> Vec<bool>
+{
+    cell.map_or_else(|| vec![false, true], |value| vec![value])
+}
+
+/// Expands rows of `(status, current, identical, adds_new_owners, force, expected)` into every combination
+/// and checks that the rows cover each combination of status and flags exactly once
+fn expand<T: Copy>(rows: &[Row<T>]) -> HashMap<Combination, T>
+{
+    let mut table = HashMap::new();
+    for &(status, current, identical, adds_new_owners, force, expected) in rows
+    {
+        for current in values(current)
+        {
+            for identical in values(identical)
+            {
+                for adds in values(adds_new_owners)
+                {
+                    for force in values(force)
+                    {
+                        assert!(
+                            table.insert((status, current, identical, adds, force), expected).is_none() == true,
+                            "rows overlap at {:?}",
+                            (status, current, identical, adds, force)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(table.len(), STATUSES.len() * 16, "the rows must cover every status and flag combination");
+    table
+}
+
+fn file(status: FileStatus, current: bool, identical: bool, adds_new_owners: bool) -> TargetState
+{
+    TargetState::File(FileFacts { status, current, identical, adds_new_owners })
+}
+
+#[test]
+fn test_plan_install_covers_every_status_and_flag()
+{
+    use PlannedFileActionKind::{Copy, RefreshTracker, SkipModified};
+    let rows: &[Row<std::result::Result<PlannedFileActionKind, InstallConflict>>] = &[
+        // (status, current, identical, adds_new_owners, force) -> decision
+        (NotTracked, ANY, YES, ANY, ANY, Ok(RefreshTracker)),
+        (NotTracked, ANY, NO, ANY, ANY, Err(InstallConflict::Untracked)),
+        (Unmodified, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
+        (Unmodified, NO, ANY, YES, ANY, Err(InstallConflict::OwnedElsewhere)),
+        (Unmodified, NO, ANY, NO, ANY, Ok(Copy)),
+        (Merged, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
+        (Merged, NO, ANY, YES, ANY, Err(InstallConflict::LocalChanges)),
+        (Merged, NO, ANY, NO, YES, Ok(Copy)),
+        (Merged, NO, ANY, NO, NO, Ok(SkipModified)),
+        (Modified, ANY, ANY, YES, ANY, Err(InstallConflict::LocalChanges)),
+        (Modified, ANY, ANY, NO, YES, Ok(Copy)),
+        (Modified, ANY, ANY, NO, NO, Ok(SkipModified)),
+        (Deleted, ANY, ANY, ANY, ANY, Ok(Copy))
+    ];
+    for ((status, current, identical, adds, force), expected) in expand(rows)
+    {
+        assert_eq!(plan_install(&file(status, current, identical, adds), force), expected, "{:?}", (status, current, identical, adds, force));
+    }
+}
+
+#[test]
+fn test_plan_install_handles_missing_directory_and_changelog_targets()
+{
+    for force in [false, true]
+    {
+        assert_eq!(plan_install(&TargetState::Missing, force), Ok(PlannedFileActionKind::Copy));
+        assert_eq!(plan_install(&TargetState::Directory, force), Err(InstallConflict::Directory));
+        assert_eq!(plan_install(&TargetState::ChangelogProtected, force), Ok(PlannedFileActionKind::SkipChangelog), "--force never overrides changelog protection");
+    }
+}
+
+#[test]
+fn test_classify_refresh_covers_every_status_and_flag()
+{
+    use RefreshBucket::{Refresh, SkipMerged, SkipModified, UpToDate};
+    let rows: &[Row<RefreshBucket>] = &[
+        // (status, current, identical, adds_new_owners, force) -> bucket; ownership and identity do not matter to update
+        (Unmodified, YES, ANY, ANY, ANY, UpToDate),
+        (Unmodified, NO, ANY, ANY, ANY, Refresh),
+        (Merged, YES, ANY, ANY, ANY, UpToDate),
+        (Merged, NO, ANY, ANY, YES, Refresh),
+        (Merged, NO, ANY, ANY, NO, SkipMerged),
+        (Modified, ANY, ANY, ANY, YES, Refresh),
+        (Modified, ANY, ANY, ANY, NO, SkipModified),
+        (NotTracked, ANY, ANY, ANY, YES, Refresh),
+        (NotTracked, ANY, ANY, ANY, NO, SkipModified),
+        (Deleted, ANY, ANY, ANY, ANY, Refresh)
+    ];
+    for ((status, current, identical, adds, force), expected) in expand(rows)
+    {
+        for may_create in [false, true]
+        {
+            assert_eq!(classify_refresh(&file(status, current, identical, adds), force, may_create), Ok(expected), "{:?}", (status, current, force));
+        }
+    }
+}
+
+#[test]
+fn test_classify_refresh_handles_missing_directory_and_changelog_targets()
+{
+    for force in [false, true]
+    {
+        assert_eq!(classify_refresh(&TargetState::Missing, force, true), Ok(RefreshBucket::Refresh));
+        assert_eq!(classify_refresh(&TargetState::Missing, force, false), Ok(RefreshBucket::SkipAgent), "--force never overrides the agent gate");
+        assert_eq!(classify_refresh(&TargetState::Directory, force, true), Err(InstallConflict::Directory));
+        assert_eq!(classify_refresh(&TargetState::ChangelogProtected, force, true), Ok(RefreshBucket::SkipChangelog));
+    }
+}
+
+#[test]
+fn test_install_conflicts_name_the_target()
+{
+    let target = Path::new("/ws/.rpp.toml");
+    for conflict in [InstallConflict::Directory, InstallConflict::Untracked, InstallConflict::OwnedElsewhere, InstallConflict::LocalChanges]
+    {
+        assert!(conflict.describe(target).starts_with("target '/ws/.rpp.toml' ") == true, "{:?}", conflict);
+    }
+}
+
+#[test]
+fn test_inspect_target_reports_each_state() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let tracker = FileTracker::new(dir.path(), crate::test_support::fixed_now)?;
+    let provenance = Provenance::new("Rust++", crate::file_tracker::AGENT_ALL, "language");
+    let sha = FileTracker::calculate_sha256_bytes(b"template\n");
+
+    assert_eq!(inspect_target(&tracker, &dir.path().join("missing.md"), &sha, &provenance)?, TargetState::Missing);
+    assert_eq!(inspect_target(&tracker, dir.path(), &sha, &provenance)?, TargetState::Directory);
+    std::fs::write(dir.path().join("UPDATES.md"), format!("# Log\n{}\n", crate::template_engine::markers::CHANGELOG_MARKER))?;
+    assert_eq!(inspect_target(&tracker, &dir.path().join("UPDATES.md"), &sha, &provenance)?, TargetState::ChangelogProtected);
+
+    std::fs::write(dir.path().join("copy.md"), "template\n")?;
+    let facts = FileFacts { status: NotTracked, current: false, identical: true, adds_new_owners: true };
+    assert_eq!(inspect_target(&tracker, &dir.path().join("copy.md"), &sha, &provenance)?, TargetState::File(facts));
+    Ok(())
+}

@@ -4,6 +4,604 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v24.0.0, roadmap tidied after shipped items)
+
+- `docs/ROADMAP.md` drops track 1 (all seven refactoring phases merged
+  by v23.6.0) and item 3.1 (installs into the home directory removed in
+  v24.0.0); its header and shipped-work line name v24.0.0
+- track and item numbers stay fixed when an item is removed, so
+  references such as roadmap 3.1 in this log and in AGENTS.md keep
+  pointing at the right item; AGENTS.md records this rule and no longer
+  lists refactor phases as roadmap content
+- rationale: the roadmap holds open work only, and both items had
+  shipped; the next track is 2.1, one definition of installed
+- no version bump: documentation only, and v24.0.0 is not released yet
+
+### 2026-11-26 22:00 (v24.0.0, no installs into the home directory)
+
+- removed the `$userprofile` placeholder: a `$userprofile` target in
+  `templates.yml`, a layer or an overlay now fails to load, and every
+  catalog path must start with `$workspace`
+- removed `userprofile_skill_dir`; a catalog or overlay that still sets
+  it fails to load
+- `agent-defaults.yml` moved to version 2, where `prompt_dir` is
+  optional; a version 1 catalog fails with a hint to run
+  `slopctl agents --update`, and `models` names its own command
+- `TemplateManager` and `TemplateEngine` no longer store the home
+  directory; skill placement lost its home-directory branches and the
+  dead empty-list fallback
+- files an older slopctl installed into the home directory keep the
+  v23.3.8 protection: `remove` and stale-skill pruning never delete them
+- SPEC-25 closed by removal; roadmap 3.1 marked implemented
+- slopctl-starter: `agent-defaults.yml` version 2, no
+  `userprofile_skill_dir`, Vibe prompts in `$workspace/.vibe/prompts`,
+  no `prompt_dir` for Goose and Cline; the starter change and this
+  release must be published together, since each rejects the other
+- rationale: every supported agent reads project-local skills, and
+  files outside the workspace are shared with other projects
+- version bump: 23.6.0 to 24.0.0 (MAJOR - removed placeholder and
+  catalog field, catalog schema version 2)
+
+### 2026-11-26 20:00 (v23.6.0, decision: no installs into the home directory)
+
+- decided: slopctl installs only into the workspace; `$userprofile`
+  targets and the `userprofile_skill_dir` catalog field will be removed
+  (roadmap 3.1, not implemented yet)
+- rationale: every supported agent reads project-local skills now, and
+  files outside the workspace are shared with other projects, which is
+  the root of SPEC-25; removing the feature closes its open part instead
+  of a placement fix
+- AGENTS.md forbids new code or catalog entries that write outside the
+  workspace; the existing protection for files earlier versions put
+  there stays
+- no version bump: documentation only
+
+### 2026-11-26 (v23.6.0, module compaction and API surface)
+
+- refactor phase 7: the crate exposes only `app::run_from_args` and
+  `Result`; every other module is private and every re-export in
+  `lib.rs` is `pub(crate)`, so `dead_code` now sees test-only functions
+- deleted the test-only `has_agent`, `get_installed_language`,
+  `github::repo_relative_template_path`, `TemplateEngine::config_dir`
+  and `TemplateManager::verify(&str)`; `git::tests::make_repo` moved to
+  `test_support.rs`, and the `copy_dir_all` doctest became a unit test
+- `template_manager/defaults.rs` replaces `agents.rs`, `models.rs` and
+  `catalog_file.rs` and holds the `DefaultsCommand` table from `app.rs`;
+  `smart.rs` folded into `doctor.rs`, its only user
+- `download_manager.rs` became `cache_url_skills` next to `fetch_catalog`;
+  `UrlSkillNames` moved to `template_layer.rs` with the manifest
+- `partial_update.rs` is now `update.rs`, `scope.rs` holds the workspace
+  scope resolution, and `configured_layers` is
+  `EffectiveConfig::configured_layers`; `status` absorbed `list_workspace`
+- not done from the plan: sharing one URL skill fetch between the cache
+  and `install_skills`; both already share `discover_skills_at`
+- rationale: one file per command or concern, and an API surface that
+  matches the single binary that uses it
+- phase 6 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`;
+  phase 7, the last, is ticked when this branch merges
+- version bump: 23.5.2 to 23.6.0 (MINOR - file layout and library API
+  surface, as the plan notes)
+
+### 2026-11-26 (v23.5.2, engine split)
+
+- refactor phase 6: `template_engine.rs` (1282 lines) becomes
+  `template_engine/` with `mod.rs`, `resolve.rs`, `skills.rs` and
+  `markers.rs`; function bodies are moved, not rewritten
+- the install half of `init` (preflight, writing, tracking) moves to
+  `template_manager/init.rs` as `TemplateManager` methods, together with
+  the former `update.rs`; `TemplateManager::update` is now `init`, so
+  the file and method names match the command
+- tests moved with their code: marker tests to `markers/tests.rs`,
+  preflight and install tests to `init/tests.rs`; two shared fixture
+  helpers moved to `test_support.rs`
+- the engine's `now` field is gone; only the install half used it
+- not done from the plan: the `SkillPlacement` type that would unify the
+  forward and inverse skill directory rules is new design with a
+  behavior change, not a move, so it waits for its own change
+- rationale: one concern per file; resolution, placement and markers can
+  be read and changed without the install code around them
+- phase 5 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.5.1 to 23.5.2 (PATCH - file layout only)
+
+### 2026-11-26 (v23.5.1, pure decision functions)
+
+- refactor phase 5: new `src/decision.rs` holds the install and refresh
+  decisions; `inspect_target` gathers the facts about a target once,
+  `plan_install` and `classify_refresh` decide over them without I/O
+- removal (`keep_reason`), merge (`plan_diverged`) and legacy tracker
+  migration (`partition_legacy`) get the same treatment
+- table tests list every `FileStatus` and flag combination exactly once;
+  the helper fails on gaps or overlapping rows
+- resolution reads no tracker anymore: callers pass the installed
+  languages in `UpdateOptions.installed_languages`
+- user-visible: a directory at an `update` target reports "exists as a
+  directory" like `init`, instead of a hashing error; `init` reads the
+  tracker once, so a broken tracker warns once instead of twice
+- not done from the plan: no separate URL-skill fetch stage, as
+  resolution against the cache already runs offline; no report structs
+  for `status` and `templates --list`, since output capture already
+  makes their lines assertable and a struct layer would duplicate them
+- rationale: every branch of these rules was only reachable through a
+  filesystem fixture; now each rule is one function with a full table
+- phase 4 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.5.0 to 23.5.1 (PATCH - internal refactor, two small
+  message fixes)
+
+### 2026-11-26 (v23.5.0, command-level DRY)
+
+- refactor phase 4: `TemplateManager` session helpers (`catalogs`,
+  `catalogs_lenient`, `effective_config`, `require_global_templates`,
+  `open_tracker`) replace the argument lists repeated at every command
+- `TemplateConfig::load` and its section walks replace hand-written
+  loops; `EffectiveCatalogs::require_known_language`, tracker absolute
+  entries, `is_current` and `has_local_changes` replace inline copies
+- `update` and `update --file`/`--skill` share `resolve_workspace_sets`;
+  a `SkipReport` prints what a full update left alone
+- `remove`, `verify` and `doctor` share preview, confirmation, section
+  and issue helpers; GitHub skill discovery and raw URLs exist once
+- LLM streams are parsed by functions that read any `BufRead`, tested
+  from byte slices; `app.rs` splits `run_init`/`run_templates` out of
+  `run`, shares fallback handling, and decides `config` actions in the
+  pure `ConfigAction::from_flags`
+- behavior: `update --file`/`--skill` now resolve every installed
+  language instead of only the alphabetically first (SPEC-32 resolved)
+- behavior: `merge` splits at a standalone changelog marker line, so a
+  mention of the marker in running text no longer cuts the document
+  (SPEC-17, merge part resolved)
+- not done from the plan: three catalog walks stay hand-written because
+  they need a fixed order or a subset; `templates` keeps its own runner
+  instead of one table with `agents`/`models`, whose messages differ;
+  `handle_config` stays in `app.rs`; `describe_origin_switch` is not
+  hoisted, which would have reported switches for files left alone
+- rationale: one copy of each command step; the parsers and the config
+  action logic are now testable without HTTP or a workspace
+- phase 3 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.4.12 to 23.5.0 (MINOR - partial update scope and
+  merge split behavior change, as the plan notes)
+
+### 2026-11-26 (v23.4.12, core DRY)
+
+- refactor phase 3: config keys live in one table (`SCALAR_KEYS` with
+  `scalar`/`scalar_mut`), and the agents and models sections share
+  `CatalogSourceConfig`; `config.yml` is unchanged
+- `file_tracker::Provenance` carries owners, category and origin for
+  `ResolvedFile`, `ResolvedContent` and merge's `FileClass`; one
+  `FileTracker::record` replaces the two record methods and
+  `set_origin`, so recording and origin can no longer drift apart
+- `Owner` (`Lang`/`Agent`) folds the doubled owner methods into one each
+- the engine resolves placeholders through `agent_defaults` only, and a
+  `Resolution` struct carries the per-run skill placement values, so
+  three `too_many_arguments` allows are gone
+- new `utils` helpers (`read_yaml`, `write_yaml`, `write_file_with_mkdir`,
+  `read_dir_lenient`, `display_path`, `sorted_keys`, shared defaults
+  catalog loading) replace hand-written copies; `normalize_path` moves
+  to `utils`
+- `UpdateOptions` derives `Default`, `ChatMessage` has `system`/`user`
+  constructors, and `AGENTS_MD` names the main file
+- rationale: the same logic was written out by hand in several places;
+  one copy each keeps changes in one spot and leaves less to cover
+- user-visible: counts print the right singular or plural form
+  (`1 skill`, `4 template files`) instead of a literal `(s)`; an
+  unreadable `templates.yml` in a source is reported as invalid; the
+  guard outputs differ only in those count lines
+- phase 2 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+- version bump: 23.4.11 to 23.4.12 (PATCH - internal refactor, small
+  output wording fix)
+
+### 2026-11-26 (v23.4.11, environment and clock injection)
+
+- refactor phase 2: `TemplateManager::new` is the only code that reads
+  environment variables and the clock; it stores `env` and `now` on the
+  manager, and the XDG directories, LLM API keys, tracker install dates
+  and catalog manifest dates all come from there
+- `LlmClient::new` and `Provider::detect_from_env` take the environment
+  lookup; `fetch_catalog` takes the manager instead of four separate
+  arguments
+- the GitHub raw-download throttle moves from a process-wide static into
+  the `GitHub` value, shared by its clones, with a fixed clock in tests
+  and the wait computed by the pure `throttle_delay`
+- tests no longer set or remove environment variables: all 54 unsafe
+  env writes and the global `ENV_LOCK` are gone, and tests pass
+  non-capturing closures as the environment instead
+- rationale: env writes forced one global lock across unrelated tests
+  and made them order-sensitive; with injected values the tests run in
+  parallel and assert exact timestamps and throttle waits
+- phase 1 is ticked in `docs/REFACTOR-PLAN.md` and `docs/ROADMAP.md`
+  now that `feature/output-sink` is merged
+- no user-visible change; the behavior guard outputs are byte-identical
+- version bump: 23.4.10 to 23.4.11 (PATCH - internal refactor)
+
+### 2026-11-25 (v23.4.10, output sink)
+
+- refactor phase 1: every user-facing line goes through the new `ui::Ui`
+  sink (`src/ui.rs`) instead of `println!`/`eprintln!`; the template
+  manager owns it, engine and download manager carry a clone, and free
+  functions that print take `ui: &Ui`
+- `ui::Mark` is the one place symbols get their color; helpers cover
+  marked lines, list items, headings, progress lines, the dry-run
+  closing line, the cancel line, and errors, hints and warnings on stderr
+- `#![deny(clippy::print_stdout, clippy::print_stderr)]` in `lib.rs`
+  keeps direct printing out of the library for good
+- loader warnings are data now: `TemplateSystems.warnings`,
+  `EffectiveCatalogs.warnings` and `FileTracker.warnings`; callers print
+  them, and command code opens the tracker with `FileTracker::open`
+- tests capture output with `test_support::capture` and assert messages;
+  `manager_in` uses a silent sink, so test runs no longer print
+- rationale: tests could only check side effects, never what a command
+  told the user; one injectable sink makes messages testable and
+  removes the hand-written symbol and color code at every call site
+- user-visible: `slopctl agents --list` into a closed pipe no longer
+  panics with exit 101, `remove --purge` reports a declined
+  prompt as `✗ Operation cancelled` like the other modes, and saving
+  an unreadable tracker no longer prints a second backup line; the
+  guard outputs of `status`, `doctor`, `templates --list`,
+  `templates --verify`, `config --list`, `agents --list`,
+  `update --dry-run` and `merge --dry-run` are byte-identical
+- version bump: 23.4.9 to 23.4.10 (PATCH - internal refactor, small
+  output fixes)
+
+### 2026-11-19 23:09 (v23.4.9, roadmap moved to docs)
+
+- `ROADMAP.md` moves to `docs/ROADMAP.md` and becomes the single list of
+  planned and open work: the seven refactor phases from
+  `docs/REFACTOR-PLAN.md`, the open `SPEC-NN` issues grouped by the
+  tracks of the spec's target model, the items deferred since v22.5.0,
+  and the three feature decisions from the old file
+- rationale: open work was scattered over the root roadmap, the spec's
+  issue register and suggested order, old changelog entries and the new
+  refactor plan; one file in `docs/` next to the spec and the plan gives
+  each session one place to look, while every item still points at the
+  file that holds its detail
+- `docs/SPEC.md` and AGENTS.md point at the new location; AGENTS.md
+  documents that the roadmap never duplicates the changelog and that a
+  refactor phase is ticked in both files when it merges
+- version bump: 23.4.8 to 23.4.9 (PATCH - documentation only)
+
+### 2026-11-19 01:15 (v23.4.8, coverage quality gate)
+
+- 100% coverage on functions, lines, regions and branches is now a hard
+  quality gate: `scripts/coverage-gate.sh` runs the coverage command and
+  fails when any metric misses a single item
+- a `Coverage Gate` job in `build.yml` and `release.yml` runs the script
+  on Linux; pre-releases and releases depend on it, so nothing ships
+  below 100%
+- the gate reads the TOTAL row because cargo-llvm-cov has no branch
+  threshold; it runs on Linux because some error paths are covered only
+  by Unix permission and symlink tests
+- `rust-toolchain.toml` adds `llvm-tools-preview`, which coverage needs;
+  AGENTS.md makes passing the gate a precondition for every commit, and
+  the roadmap item for a CI gate is done
+- version bump: 23.4.7 to 23.4.8 (PATCH - CI and tooling)
+
+### 2026-11-19 01:06 (v23.4.7, 100% coverage)
+
+- `app` reaches 100%, which completes the coverage work: every production
+  file is at 100% on functions, lines, regions and branches
+- `agents` and `models` share one `DefaultsCommand` table, so source
+  resolution, fallback, bootstrap and the update/verify/list flow exist
+  once; `templates` uses the same action check
+- `config` resolves its scope once and loads and saves through it; a
+  workspace `--delete` of a missing key no longer needs a global config
+  directory to look for the key elsewhere
+- `run_with_manager` takes collected arguments and a `&dyn Fn` factory,
+  so the command flow is not split into one copy per caller type
+- AGENTS.md documents the Unix-only tests for read-only and symlink error
+  paths; ROADMAP.md notes that the CI coverage gate can now be decided
+- version bump: 23.4.6 to 23.4.7 (PATCH - tests and internal cleanup)
+
+### 2026-11-19 00:53 (v23.4.6, coverage of the template engine)
+
+- `template_engine` reaches 100% on functions, lines, regions and
+  branches; only `app` remains
+- partial and full resolution share one file pass and one skill
+  installation path; a partial run only filters targets and selected
+  skills, which removed the separate partial installer and matcher
+- `install_skills` takes a slice of `(name, source)` pairs instead of a
+  generic iterator, so it compiles and is measured once
+- behavior changes: hydrating a native-only agent skips languages that
+  left the catalog instead of failing; a directory where AGENTS.md
+  belongs is reported by preflight instead of an I/O error; agent
+  instructions targeting `$instructions` become fragments like every
+  other section; unreadable entries in a skill directory are skipped;
+  resolution warnings for agent files are listed with the others
+- preflight decides each existing target in one status match; AGENTS.md
+  is written once from its content, and the writes of `update` share one
+  error path; `merge_fragments` and the unused `resolve_target` are gone
+- version bump: 23.4.5 to 23.4.6 (PATCH - tests, internal cleanup and
+  small behavior fixes)
+
+### 2026-11-19 00:38 (v23.4.5, coverage of merge, remove, verify and list)
+
+- `merge`, `remove`, `verify` and `list` reach 100% on functions, lines,
+  regions and branches; only `template_engine` and `app` remain
+- behavior change: `merge` stops with an error when a file cannot be read
+  as text; it used to send it as empty content to the LLM, whose answer
+  would then replace the file
+- `merge` builds its content map in one loop for `--agent` and detected
+  agents, hashes written files from memory, and treats a failure to
+  create the `.partial` file like a failed request; `llm_client()` sets
+  up the provider for both `merge` and `doctor --smart`
+- `remove` loads the tracker and catalogs once per command; its agent,
+  all-agents and language collectors share one skill directory scan and
+  one delete helper, and candidates are deduplicated once at the end
+- `verify` checks file and skill sources with one function, fetches
+  `templates.yml` with `GitHub::download_text`, and reports an unreadable
+  local catalog once instead of again in the freshness check
+- `templates --list` detects installed agents from the catalog it has
+  already loaded; `utils::plural` replaces the plural helpers of doctor
+  and merge
+- version bump: 23.4.4 to 23.4.5 (PATCH - tests, internal cleanup and a
+  safer merge of unreadable files)
+
+### 2026-11-19 00:18 (v23.4.4, coverage of download, cache and doctor code)
+
+- `download_manager`, `template_manager/mod`, `template_layer` and
+  `doctor` reach 100% on functions, lines, regions and branches
+- behavior change: a GitHub tree URL template source is fetched as one
+  repository tarball whose catalog directory is copied like a git or
+  local source, instead of one raw download per referenced file plus a
+  tarball for bundled skills; URL skills from the same repository reuse
+  that tarball, and its `templates.yml` is validated before the cache is
+  replaced
+- `copy_dir_all` skips `.git`, so a local source that is a git checkout
+  no longer copies its git metadata into the cache; `git::clone_shallow`
+  returns the checked-out commit
+- `fetch_catalog` copies the catalog once for all source kinds, creates
+  the cache directory right before the swap, and swaps through
+  `swap_dirs`, whose rename is passed in so the rollback can be tested;
+  the layer id check uses the catalog the fetch already parsed
+- template layer merging dropped checks that could never fail: a layer's
+  sources always point into its own cache, and agent defaults reject
+  duplicate names
+- doctor prints one line per checked file from a single status table,
+  shares plural endings, and separates previewing from applying fixes;
+  `TemplateManager::get_config_dir` was removed in favor of the field
+- version bump: 23.4.3 to 23.4.4 (PATCH - tests, internal cleanup and a
+  leaner tree URL fetch)
+
+### 2026-11-19 00:02 (v23.4.3, coverage of the medium files)
+
+- `config`, `github`, `template_manager/agents`, `template_manager/models`
+  and `partial_update` reach 100% on functions, lines, regions and
+  branches, along with the new `template_manager/catalog_file`
+- `agents --update/--verify` and `models --update/--verify` were line-for-
+  line copies of each other, and `DownloadManager` had two more copies of
+  the catalog download; one `CatalogFile` (fetch, install, verify) now
+  serves both catalogs, so its paths are written and tested once
+- behavior change: a catalog is validated before it is written, also when
+  downloaded; `--verify` stops at the first issue and reports it as
+  `Verification failed: <issue>`
+- `GitHub::download_text` replaces a temp-file round trip; GitHub URL
+  parsing, tarball extraction and skill discovery lost guards that could
+  never fail
+- `update` and `update --file/--skill` share the dry-run preview and the
+  copy-and-record step, and reuse the tracker they already loaded; a
+  narrowed `update` resolves the whole workspace once instead of twice
+- `update` counts files of never-installed agents for every owning agent,
+  and a refreshed file's origin switch is computed without early returns
+- `list_models_catalog` dropped an embedded-fallback label that could
+  not occur, since loading fails without a catalog file
+- AGENTS.md notes that or-pattern match guards are counted once per
+  alternative
+- version bump: 23.4.2 to 23.4.3 (PATCH - tests, internal cleanup and
+  verify message wording)
+
+### 2026-11-18 23:44 (v23.4.2, coverage of the small and medium files)
+
+- phase 3 of the coverage work: `bom`, `cli`, `model_defaults`, `git`,
+  `smart`, `update`, `file_tracker`, `agent_defaults`, `utils` and
+  `agent_overlay` reach 100% on functions, lines, regions and branches;
+  15 files are now complete
+- new tests cover validation errors, missing and unreadable files
+  (directories in place of files, Unix permissions), broken overlays and
+  catalogs, legacy tracker migration failures, git launch failures and
+  the `doctor --smart` setup and LLM error paths
+- `TemplateManager::update` now requires a language or an agent itself;
+  conditions that could never be false were removed there, in
+  `validate_marker_path` and in the workspace skill-dir lookup
+- directory listings go through `utils::read_dir_entries`, and tracker
+  and legacy-file serialization is chained with the following write, so
+  each has one testable error path instead of an unreachable one
+- `remove_file_and_cleanup_parents` walks `ancestors()` instead of nested
+  `if let` checks; overlay loading takes directory names from the entry
+- `LinePrompt` holds `Box<dyn BufRead>`/`Box<dyn Write>` instead of being
+  generic, so its logic compiles once and is measured once
+- deleted the unused `FileTracker::workspace`; `cli.rs` gained a tests
+  module that also runs clap's `debug_assert` on the CLI definition; it
+  is declared with `#[path = "cli/tests.rs"]` because `build.rs` includes
+  `cli.rs`, and a plain `mod tests;` there made `cargo fmt` fail
+- shared test helpers: `break_tracker`, `write_minimal_catalog`
+- version bump: 23.4.1 to 23.4.2 (PATCH - tests and internal cleanup)
+
+### 2026-11-18 23:33 (v23.4.1, injected workspace and home directory)
+
+- the working directory and the home directory are now read once, in
+  `TemplateManager::new`, and stored as `TemplateManager.workspace` and
+  `.home`; the 29 `std::env::current_dir()` calls and the
+  `dirs::home_dir()` calls in commands, `app.rs` and the engine are gone,
+  together with their untestable error paths
+- `utils::global_cache_dir` and `Config::get_global_dir` take the home
+  directory and no longer fail; `fetch_layers` and `agent_workspace_dirs`
+  use the manager's workspace instead of a parameter or a lookup
+- `TemplateEngine` owns its paths and is built with
+  `TemplateEngine::new(&manager)`; the source resolvers and
+  `handle_config` in `app.rs` take the manager
+- decision (with user): inject the workspace instead of adding one test
+  per call site that deletes its working directory
+- tests no longer change the process working directory: they pass the
+  workspace to `test_support::manager_in`, the integration and layer
+  fixtures own a temp workspace, and the test home directory is an empty
+  temp directory; only the two tests of `TemplateManager::new` still
+  touch the real cwd, one of them covering the deleted-cwd error
+- fixed an engine test helper that loaded catalogs with the repository
+  root as workspace, where the project's own `.slopctl/config.yml` could
+  leak in
+- 567 tests pass in repeated runs; checked `init` and `status` with the
+  real binary in a temp project
+- version bump: 23.4.0 to 23.4.1 (PATCH - internal refactor)
+
+### 2026-11-18 23:20 (v23.4.0, ship man pages; remove dead code)
+
+- release archives for Linux and macOS now contain man pages for
+  `slopctl` and every subcommand under `man/`; until now `build.rs`
+  generated them in release builds only and no archive included them
+- `build.rs` generates the pages in every profile, so coverage builds run
+  every line of it, and reruns only when `build.rs`, `src/cli.rs` or
+  `Cargo.toml` change; it reaches 100% coverage in repeated runs
+- `release.yml` finds the pages with `find` because the build directory
+  layout under `target/release/build` differs between toolchains; the
+  bundling commands were tested locally against a release build
+- README documents installing the man pages from a release archive
+- deleted the unused `FileTracker::would_add_owners`,
+  `clear_lang_for_category` and `clear_agent_for_category`
+- deleted `get_all_skill_search_dirs_from_catalog` and
+  `BillOfMaterials::from_config`, which only tests called; the
+  `from_config` tests now exercise `from_template_config`
+- moved `FileTracker::record_installation`, a single-owner shorthand only
+  tests used, into `test_support` as the `RecordInstallation` trait
+- version bump: 23.3.15 to 23.4.0 (MINOR - man pages ship in releases)
+
+### 2026-11-18 23:11 (v23.3.15, LLM providers tested against a mock server)
+
+- removed the thread-local chat test hook (`set_chat_test_hook`) from
+  `llm.rs`; `merge` and `doctor --smart` tests now run a real Ollama
+  round trip against `mockito`, using new `test_support` helpers
+  `write_ollama_model_defaults` and `mock_ollama_reply`
+- new tests cover the three streaming formats (Ollama JSON lines,
+  OpenAI-compatible and Anthropic server-sent events) including request
+  headers and bodies, skipped malformed lines, token usage, stop reasons,
+  provider errors, the missing Anthropic key and refused connections, and
+  check that debug output never contains the API key
+- deleted `LlmClient::list_models` and its provider variants, which had
+  no caller, together with the client's models endpoint and
+  `model_defaults::get_models_endpoint_from_catalog`; the
+  `models_endpoint` catalog field stays because `model-defaults.yml` is
+  shared with slopctl-starter and shown by `models --list`
+- `llm.rs` reaches 100% on functions, lines, regions and branches
+- GitHub and LLM requests share one lazily built client in the new
+  `http` module, which removes the untestable `Client::builder()` error
+  path from `LlmClient::new`
+- `chat_stream` takes `&mut dyn FnMut(&str)` instead of a generic
+  closure; each closure type created its own copy of the streaming code
+  with separately counted branches
+- refused-connection tests use the closed port `127.0.0.1:1`: `mockito`
+  pools its servers, so a dropped server keeps answering
+- version bump: 23.3.14 to 23.3.15 (PATCH - internal refactor)
+
+### 2026-11-18 23:05 (v23.3.14, injectable GitHub access)
+
+- every GitHub request now goes through a `github::GitHub` value holding
+  the API base URL, the raw-content base URL and the `sleep` used for
+  retries and throttling; `TemplateManager`, `DownloadManager` and
+  `TemplateEngine` own one, `fetch_catalog` and the remote catalog
+  fetchers take one; `GitHub::default()` targets the public hosts
+- removed the thread-local test hooks (`set_test_hooks`,
+  `set_tarball_test_hook`) and the `#[cfg(test)]` fake HTTP statuses; the
+  real request, retry and throttle code was never exercised in tests
+- removed the unused Contents API code (`list_directory_contents`,
+  `discover_skills`, `download_directory_*`, `GitHubContentEntry`,
+  `GitHubUrl::contents_api_url`, `child`, `skill_name`), superseded by
+  tarball downloads
+- `download_manager.rs` no longer hard-codes `raw.githubusercontent.com`
+- the retry loop no longer has an unreachable trailing return, and the
+  throttle no longer panics on a poisoned mutex
+- added `mockito` 1.7.2 as a dev-dependency; tests use
+  `test_support::mock_github` or `offline_github`, and `test_support`
+  gains a `manager` helper and the shared tarball builders
+- new tests cover retries with `Retry-After`, its cap and default, giving
+  up, HTTP and connection errors, throttling, raw and tarball downloads,
+  the tarball cache and the remote catalog fetchers; the update tests now
+  assert that no request reaches the mock server
+- checked a real `templates --update` and `--verify` against GitHub with
+  temporary cache and config directories
+- version bump: 23.3.13 to 23.3.14 (PATCH - internal refactor)
+
+### 2026-11-18 22:53 (v23.3.13, injected global config directory)
+
+- removed the `#[cfg(test)]`/`#[cfg(not(test))]` switches in
+  `agent_overlay.rs`; in tests they replaced the real global layer and
+  overlay lookup, so that code was never compiled or measured in tests
+- the global config directory is now resolved once in
+  `TemplateManager::new` and stored as `TemplateManager.global_dir`; the
+  catalog loaders, `configured_layers`, `EffectiveConfig::load`,
+  `Config::load_global`/`save_global`, the source resolvers in `app.rs`,
+  `handle_config` and the merge provider lookup take it as a parameter
+- `None` means no global configuration; tests use `None` or a temp dir,
+  so they no longer read the developer's real `~/.config/slopctl`
+  (`test_handle_config_global_list` and the `app` source resolvers did)
+- the merge provider tests drop their `XDG_CONFIG_HOME` workaround
+- `TemplateEngine::update` takes preloaded catalogs; the self-loading
+  `resolve_all_files` wrapper is gone
+- deleted the unused `Config::load`, `Config::save` and
+  `Config::get_config_path` shims
+- new tests cover global overlays and global layers through the public
+  loaders, and `TemplateManager::new` reading `XDG_CACHE_HOME` and
+  `XDG_CONFIG_HOME`
+- behavior is unchanged; checked on the binary with temporary XDG dirs
+- version bump: 23.3.12 to 23.3.13 (PATCH - internal refactor)
+
+### 2026-11-18 22:37 (v23.3.12, injectable confirmation prompts)
+
+- replaced `confirm_action`, which read stdin and wrote stdout directly,
+  with a `utils::Prompt` trait; `remove`, `remove_source` and
+  `remove_purge` take `&mut dyn Prompt`
+- production uses `LinePrompt` on stdin and stdout, created once in
+  `app.rs`; reading only happens when a question is asked
+- tests use `test_support::ScriptedPrompt`, which answers from a script,
+  records every question and fails on an unexpected one; new tests cover
+  yes and no answers for every remove mode and the write, flush and read
+  error paths of `LinePrompt`
+- deleted `prompt_file_modification`, `show_diff`, `show_simple_diff` and
+  `FileActionResponse`: nothing called them; the library is not published
+  (installed with `cargo install --path .`), so the removed re-exports
+  break no users
+- console output and behavior are unchanged
+- version bump: 23.3.11 to 23.3.12 (PATCH - internal refactor)
+
+### 2026-11-18 22:30 (v23.3.11, testable command line)
+
+- moved argument parsing, command dispatch and error reporting from
+  `main.rs` into the library module `src/app.rs`; `main()` now only calls
+  `slopctl::app::run_from_args(std::env::args_os())`
+- `run_from_args` parses with `Cli::try_parse_from` and returns an exit
+  code instead of calling `std::process::exit`; it delegates to
+  `run_with_manager`, which takes the `TemplateManager` factory as an
+  argument, so tests can inject a temp cache or a failing factory
+- usage errors still print their hints and now return a `Reported`
+  marker, so `report` does not print them twice; console output and exit
+  codes are unchanged (1 for failures, clap codes for argument errors)
+- `completions` writes to an injected writer
+- added `tests/cli.rs`, the single approved top-level test file: it runs
+  the compiled binary, because `main()` only executes there
+- the former binary tests now run as library tests in `src/app/tests.rs`
+- rationale: phase 2 of the coverage work; the command line was the
+  largest untestable block
+- version bump: 23.3.10 to 23.3.11 (PATCH - internal refactor)
+
+### 2026-11-18 22:25 (v23.3.10, tests move out of the source files)
+
+- moved every inline `#[cfg(test)] mod tests` block into its own file,
+  `src/<module>/tests.rs`, declared as `#[cfg(test)] mod tests;`; the
+  crate roots use `#[path = "lib/tests.rs"]` and `#[path = "main/tests.rs"]`
+  because both would otherwise resolve to `src/tests.rs`
+- moved `integration_tests.rs` to `src/template_manager/tests/integration.rs`
+- moved the shared helpers `ENV_LOCK`, `CWD_LOCK` and `cwd_test_guard` into
+  `src/test_support.rs`, and the test-only `validate_no_duplicate_targets`
+  into `src/template_engine/tests.rs`
+- the tests were copied verbatim and reindented with `cargo fmt`, which
+  never alters string literals; test counts are unchanged (530, 11, 1)
+- decision: slopctl targets strict 100% production-code coverage on
+  functions, lines, regions and branches, with no coverage suppressions;
+  hard-to-test code gets refactored and tested with mocks, stubs, spies
+  and a local mock HTTP server
+- AGENTS.md documents the test layout, the coverage target and the
+  coverage command, which excludes test files by filename only; baseline
+  is 67.7% regions, 75.5% functions, 70.4% lines, 63.9% branches
+- remaining `#[cfg(test)]` switches in `agent_overlay.rs` and `github.rs`
+  hide real code paths from coverage; replacing them is phase 2
+- ROADMAP.md gains an item to consider a coverage gate in CI
+- version bump: 23.3.9 to 23.3.10 (PATCH - test layout only)
+
 ### 2026-11-18 21:48 (v23.3.9, dry runs write nothing)
 
 - fixed SPEC-48: the legacy global tracker migration ran before every
