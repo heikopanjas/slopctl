@@ -126,10 +126,14 @@ impl TemplateManager
         load_effective_catalogs_lenient(&self.config_dir, self.global_dir.as_deref(), &self.workspace).inspect(|catalogs| self.ui.warnings(&catalogs.warnings))
     }
 
-    /// The merged workspace and global configuration; `None` when a config file cannot be read
-    pub(crate) fn effective_config(&self) -> Option<EffectiveConfig>
+    /// The merged workspace and global configuration
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the file when a configuration file exists but cannot be read or parsed (SPEC-01)
+    pub(crate) fn effective_config(&self) -> Result<EffectiveConfig>
     {
-        EffectiveConfig::load(self.global_dir.as_deref(), &self.workspace).ok()
+        EffectiveConfig::load(self.global_dir.as_deref(), &self.workspace)
     }
 
     /// Migrates the legacy tracker (only with `apply_migration`) and opens the workspace tracker

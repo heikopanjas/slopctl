@@ -387,18 +387,15 @@ impl TemplateManager
     /// Model: config `merge.model` > None (provider default used later).
     pub(super) fn resolve_provider_and_model(&self, catalog: &ModelCatalog) -> Result<(String, Option<String>)>
     {
-        let config = self.effective_config();
-        let provider = config
-            .as_ref()
-            .and_then(|c| c.get("merge.provider"))
-            .or_else(|| Provider::detect_from_env(catalog, self.env).map(|detected| detected.name().to_string()))
-            .ok_or_else(|| {
+        let config = self.effective_config()?;
+        let provider =
+            config.get("merge.provider").or_else(|| Provider::detect_from_env(catalog, self.env).map(|detected| detected.name().to_string())).ok_or_else(|| {
                 anyhow::anyhow!(
                     "No LLM provider configured or auto-detected.\nSet an API key env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, MISTRAL_API_KEY),\nor configure: \
                      slopctl config --set merge.provider openai\nSupported: openai, anthropic, ollama, mistral"
                 )
             })?;
-        let model = config.and_then(|c| c.get("merge.model"));
+        let model = config.get("merge.model");
 
         Ok((provider, model))
     }

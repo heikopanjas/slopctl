@@ -173,7 +173,7 @@ fn test_record_installation_merges_unique_owners_and_ref_count() -> anyhow::Resu
 }
 
 #[test]
-fn test_release_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Result<()>
+fn test_clear_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
@@ -184,14 +184,18 @@ fn test_release_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Re
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_file, "sha1".into(), 5, "Rust++".into(), "fake".into(), "skill".into());
 
-    assert!(tracker.release_owner(&shared_file, Owner::Agent, "fake") == true);
+    let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
+    assert_eq!(metadata.remaining_owners(&[(Owner::Agent, "fake".to_string())]), vec!["Rust++".to_string()]);
+    assert_eq!(metadata.remaining_owners(&[(Owner::Lang, "Rust++".to_string()), (Owner::Agent, "fake".to_string())]), Vec::<String>::new());
+
+    assert!(tracker.clear_owner(Owner::Agent, "fake") == true);
     let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
     assert_eq!(metadata.lang, vec!["Rust++".to_string()]);
     assert!(metadata.agent.is_empty() == true);
     assert_eq!(metadata.ref_count, 1);
     assert!(metadata.is_unreferenced() == false);
 
-    assert!(tracker.release_owner(&shared_file, Owner::Lang, "Rust++") == true);
+    assert!(tracker.clear_owner(Owner::Lang, "Rust++") == true);
     let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
     assert!(metadata.lang.is_empty() == true);
     assert!(metadata.agent.is_empty() == true);

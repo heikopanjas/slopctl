@@ -10,7 +10,7 @@ use owo_colors::OwoColorize;
 
 use super::{
     TemplateManager,
-    scope::{assign_skill_owners, candidates_of, catalog_skill_names, stale_skill_copies},
+    scope::{assign_skill_owners, catalog_skill_names, stale_skill_copies},
     update::{apply_refresh, plan_refresh, report_dry_run}
 };
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
     file_tracker::{FileStatus, FileTracker, Owner},
     template_engine::{self, AGENTS_MD, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions},
     ui::{Mark, Ui},
-    utils::{Prompt, collect_files_recursive, plural, remove_file_and_cleanup_parents}
+    utils::{Prompt, collect_files_recursive, normalize_path, plural, remove_file_and_cleanup_parents}
 };
 
 /// Files selected for purge plus the preservation decisions for user-owned content
@@ -160,6 +160,15 @@ fn print_preview(ui: &Ui, files: &[PathBuf], changelog_kept: &[PathBuf], kept: &
     report_kept(ui, kept);
 }
 
+/// Lists the candidates the run keeps, with the reason
+fn report_referenced(ui: &Ui, referenced: &[(PathBuf, String)])
+{
+    for (file, reason) in referenced
+    {
+        ui.item(Mark::Skip, &format!("{} (kept - {})", file.display(), reason));
+    }
+}
+
 /// Asks `question` unless `force` is set; prints the cancel line when the answer is no
 ///
 /// Returns true when the removal should go ahead.
@@ -293,7 +302,7 @@ impl TemplateManager
         let resolved_after = self.resolve_after_removal(&catalogs, &file_tracker, &owners);
         let skill_candidates: BTreeMap<PathBuf, &ResolvedFile> = resolved_after
             .as_ref()
-            .map(|resolved| candidates_of(std::slice::from_ref(resolved)).into_iter().filter(|(_, entry)| entry.provenance.category == "skill").collect())
+            .map(|resolved| resolved.files.iter().filter(|entry| entry.provenance.category == "skill").map(|entry| (normalize_path(&entry.target), entry)).collect())
             .unwrap_or_default();
         let known_skills = resolved_after.as_ref().map(|_| catalog_skill_names(&catalogs.templates)).unwrap_or_default();
         let stale = stale_skill_copies(&file_tracker, &known_skills, &skill_candidates.keys().cloned().collect());
@@ -306,8 +315,34 @@ impl TemplateManager
         // their log history is not stale template state.
         let (changelog_kept, deletable) = split_changelog_preserved(files);
         // Both steps check tracked files on disk; they share one error path.
-        let ((files_to_remove, kept), skills) = split_user_owned(deletable, &file_tracker, force)
+        let ((candidates, kept), skills) = split_user_owned(deletable, &file_tracker, force)
             .and_then(|split| plan_refresh(&file_tracker, &self.workspace, &skill_candidates, &stale, force).map(|skills| (split, skills)))?;
+        // Decide now which candidates another language or agent still needs, so the preview, the
+        // confirmation and the run agree (SPEC-40). Files inside the removed agent's directories go
+        // with it, and --all removes every candidate. AGENTS.md, which an agent may name as its own
+        // file, is otherwise removed only by --purge.
+        let mut files_to_remove: Vec<PathBuf> = Vec::new();
+        let mut referenced: Vec<(PathBuf, String)> = Vec::new();
+        for file in candidates
+        {
+            let remaining = file_tracker.get_metadata(&file).map(|meta| meta.remaining_owners(&owners)).unwrap_or_default();
+            if remove_all == true || Self::path_belongs_to_agent(&file, &agent_dirs) == true
+            {
+                files_to_remove.push(file);
+            }
+            else if file.file_name().is_some_and(|name| name == AGENTS_MD) == true
+            {
+                referenced.push((file, "AGENTS.md is removed only by --purge".to_string()));
+            }
+            else if remaining.is_empty() == true
+            {
+                files_to_remove.push(file);
+            }
+            else
+            {
+                referenced.push((file, format!("still used by {}", remaining.join(", "))));
+            }
+        }
 
         dirs.sort_by(|left, right| right.components().count().cmp(&left.components().count()).then_with(|| left.cmp(right)));
         dirs.dedup();
@@ -316,7 +351,12 @@ impl TemplateManager
         let description = description.join(", ");
 
         let skills_unchanged = skills.to_refresh.is_empty() == true && skills.stale.is_empty() == true && skills.skips.total() == 0;
-        if files_to_remove.is_empty() == true && dirs.is_empty() == true && changelog_kept.is_empty() == true && kept.is_empty() == true && skills_unchanged == true
+        if files_to_remove.is_empty() == true &&
+            dirs.is_empty() == true &&
+            changelog_kept.is_empty() == true &&
+            kept.is_empty() == true &&
+            referenced.is_empty() == true &&
+            skills_unchanged == true
         {
             self.ui.info(&format!("No files found for {} in current directory", description));
             // Files deleted by hand must not leave their owner installed forever.
@@ -333,6 +373,7 @@ impl TemplateManager
             self.ui.blank();
             self.ui.info(&format!("Files that would be deleted for {}:", description));
             print_preview(&self.ui, &files_to_remove, &changelog_kept, &kept);
+            report_referenced(&self.ui, &referenced);
             for dir in &dirs
             {
                 self.ui.item(Mark::Skip, &format!("{} (removed if empty)", dir.display()));
@@ -360,6 +401,7 @@ impl TemplateManager
             self.ui.line(&format!("  + {} (placed for the remaining agents and languages)", target.display().to_string().green()));
         }
         report_kept(&self.ui, &kept);
+        report_referenced(&self.ui, &referenced);
         skills.skips.print(&self.ui);
         self.ui.blank();
 
@@ -371,30 +413,13 @@ impl TemplateManager
         let mut removed_count = 0;
         for file in &files_to_remove
         {
-            for (kind, name) in &owners
-            {
-                file_tracker.release_owner(file, *kind, name);
-            }
-
-            // Tracked files that physically live inside the agent's directory tree are
-            // removed with that agent. Language skills (lang != LANG_NONE, agent == [])
-            // are installed into the native skill dir of native-only agents like Claude;
-            // the tracker records them as lang-owned, so is_unreferenced() stays false.
-            // Untracked and modified files never reach this point (split_user_owned).
-            let is_main_file = file.file_name().is_some_and(|name| name == AGENTS_MD);
-            let should_remove =
-                remove_all == true || Self::path_belongs_to_agent(file, &agent_dirs) == true || (is_main_file == false && file_tracker.is_unreferenced(file) == true);
-
-            if should_remove == false
-            {
-                self.ui.info(&format!("Kept {} (still referenced)", file.display().to_string().yellow()));
-            }
-            else if delete_tracked_file(&self.ui, file, &mut file_tracker) == true
+            if delete_tracked_file(&self.ui, file, &mut file_tracker) == true
             {
                 self.ui.ok(&format!("Removed {}", file.display()));
                 removed_count += 1;
             }
         }
+        report_referenced(&self.ui, &referenced);
 
         for file in &changelog_kept
         {
@@ -404,7 +429,7 @@ impl TemplateManager
         // Main AGENTS.md stays on disk during normal remove operations, so release
         // ownership there explicitly even when it was not in the deletion candidate list.
         release_owners(&mut file_tracker, &owners);
-        assign_skill_owners(&mut file_tracker, &skill_candidates);
+        assign_skill_owners(&mut file_tracker, &skill_candidates.values().copied().collect::<Vec<_>>());
         apply_refresh(&self.ui, &mut file_tracker, &self.workspace, catalogs.templates.version, &skills.to_refresh, &skills.stale)?;
         remove_empty_dirs(&self.ui, &dirs);
 

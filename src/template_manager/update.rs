@@ -66,7 +66,7 @@ impl TemplateManager
         let resolved_sets = self.resolve_workspace_sets(&catalogs, &tracker, lang, agent, Some(&partial))?;
 
         let main_target = resolved_sets.first().map(|set| normalize_path(&set.context.target));
-        let candidates = candidates_of(&resolved_sets);
+        let candidates = candidates_of(&resolved_sets)?;
 
         let mut selected: BTreeMap<PathBuf, &ResolvedFile> = BTreeMap::new();
         let mut unmatched: Vec<String> = Vec::new();
@@ -178,7 +178,7 @@ impl TemplateManager
         }
 
         self.ui.info("Refreshing selected templates");
-        assign_skill_owners(&mut tracker, &selected);
+        assign_skill_owners(&mut tracker, &selected.values().copied().collect::<Vec<_>>());
         apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale)?;
         self.ui.ok("Refresh complete.");
         Ok(())
@@ -226,13 +226,13 @@ impl TemplateManager
             None
         };
         let workspace_sets = self.resolve_workspace_sets(&catalogs, &tracker, None, None, None)?;
-        let candidates = candidates_of(narrowed_sets.as_ref().unwrap_or(&workspace_sets));
+        let candidates = candidates_of(narrowed_sets.as_ref().unwrap_or(&workspace_sets))?;
 
         // Skills are reconciled against the complete placement, whatever the narrowing: copies of
         // catalog skills it no longer contains are stale (SPEC 10.2). Orphans of skills that left
         // the catalog are untouched; 'remove' owns that case.
         let stale = stale_skill_copies(&tracker, &catalog_skill_names(config), &target_set(&workspace_sets));
-        let owners_changed = assign_skill_owners(&mut tracker, &candidates);
+        let owners_changed = assign_skill_owners(&mut tracker, &candidates.values().copied().collect::<Vec<_>>());
         let RefreshPlan { to_refresh, stale: stale_to_remove, skips, up_to_date, origin_switches } = plan_refresh(&tracker, workspace, &candidates, &stale, force)?;
 
         for switch in &origin_switches
@@ -401,15 +401,26 @@ pub(super) fn report_dry_run(ui: &Ui, to_refresh: &[(&PathBuf, &ResolvedFile)], 
     ui.dry_run_complete();
 }
 
-/// Copies refreshed targets, deletes stale ones, and records both in the tracker
+/// Copies refreshed targets, deletes stale ones, records both in the tracker and saves it
+///
+/// Each file is recorded right after it is written or deleted, and the tracker is saved even when
+/// a step fails, so it always matches the disk (SPEC-14).
 ///
 /// # Errors
 ///
-/// Returns an error if a target cannot be written or hashed, a stale file cannot be deleted, or
-/// the tracker cannot be saved
+/// Returns the first error: a target that cannot be written or hashed, a stale file that cannot be
+/// deleted, or a tracker that cannot be saved
 pub(super) fn apply_refresh(
     ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]
 ) -> Result<()>
+{
+    let applied = refresh_files(ui, tracker, workspace, version, to_refresh, stale);
+    let saved = tracker.save();
+    applied.and(saved)
+}
+
+/// Writes and deletes the files of a refresh, recording each step; stops at the first failure
+fn refresh_files(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]) -> Result<()>
 {
     for (target, entry) in to_refresh
     {
@@ -427,7 +438,7 @@ pub(super) fn apply_refresh(
         tracker.remove_entry(target);
         ui.item(Mark::Ok, &format!("{} (removed stale)", display_path(target, workspace).red()));
     }
-    tracker.save()
+    Ok(())
 }
 
 /// Describes a tracked file whose providing template system changed since it was installed

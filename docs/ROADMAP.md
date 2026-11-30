@@ -21,14 +21,6 @@ with severity, analysis and fix direction; [section 10](SPEC.md#10-target-model)
 describes the model they converge on. Resolved issues stay in the spec and
 are not listed here.
 
-### 2.5 Remaining P1
-
-- SPEC-01 config: malformed config silently ignored
-- SPEC-12 ownership: `ref_count 0` means both shared and unknown
-- SPEC-14 atomicity: write then record, delete then unrecord
-- SPEC-34 update: target conflicts resolved by last write
-- SPEC-40 remove: preview overstates deletions
-
 ### 2.6 Remaining P2
 
 SPEC-02, 03, 04, 07, 08, 09, 13, 28, 29, 33, 35, 37, 41, 42, 43, 44, 45,
@@ -83,4 +75,6 @@ v23.4.10 to v23.6.0) and the removal of installs into the home directory
 SPEC-38, SPEC-19 and SPEC-46, v24.0.1 to v25.0.0), item 2.2, skill
 placement as reconciliation (SPEC-20, 21, 23, 24 and 27, v25.0.0), and item
 2.3, URL skills and identity (SPEC-05, 06 and 26, v25.0.0), and item 2.4,
-AGENTS.md and protected files (SPEC-15, 16, 17 and 36, v25.0.0).
+AGENTS.md and protected files (SPEC-15, 16, 17 and 36, v25.0.0), and item
+2.5, the remaining P1 issues (SPEC-01, 14, 34 and 40; SPEC-12 closed as
+superseded, v25.0.0).

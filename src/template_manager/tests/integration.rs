@@ -3270,6 +3270,29 @@ fn test_init_reports_unusable_trackers_and_main_files() -> anyhow::Result<()>
 
 #[cfg(unix)]
 #[test]
+fn test_a_failed_init_still_records_what_it_wrote() -> anyhow::Result<()>
+{
+    // Regression (SPEC-14): the tracker was saved only at the end, so files written before a failure
+    // stayed untracked, and an untracked AGENTS.md counts as the user's own.
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let commands = workspace.join(".fake/commands");
+    fs::create_dir_all(&commands)?;
+    fs::set_permissions(&commands, fs::Permissions::from_mode(0o555))?;
+    let result = fixture.init(Some("fake"), Some("Rust++"));
+    fs::set_permissions(&commands, fs::Permissions::from_mode(0o755))?;
+
+    assert!(result.is_err() == true, "the prompt cannot be written");
+    assert!(workspace.join("AGENTS.md").is_file() == true);
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert!(tracker.get_metadata(&workspace.join("AGENTS.md")).is_some() == true, "AGENTS.md is recorded although a later write failed");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn test_init_reports_targets_it_cannot_write() -> anyhow::Result<()>
 {
     use std::os::unix::fs::PermissionsExt;
@@ -3810,5 +3833,85 @@ fn test_merge_without_lang_covers_every_installed_language() -> anyhow::Result<(
     manager.merge(&MergeOptions { lang: None, agent: None, mission: None }, true, false, false)?;
 
     assert!(captured.out.text().contains(".rpp.toml") == true, "{}", captured.out.text());
+    Ok(())
+}
+
+#[test]
+fn test_update_rejects_two_languages_writing_one_target_differently() -> anyhow::Result<()>
+{
+    // Regression (SPEC-34): the language resolved last silently won.
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.init(None, Some("CppScript"))?;
+    fs::write(fixture.config_dir.path().join("cpp-gitignore"), "build/\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: shared-gitignore\n",
+            "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: cpp-gitignore\n"
+        )
+    })?;
+
+    let full = fixture.manager().update_full(None, None, false, false);
+    assert!(
+        full.is_err_and(|e| e.to_string().contains("both write to the same file") && e.to_string().contains("(CppScript)") && e.to_string().contains("(Rust++)")) ==
+            true
+    );
+    let partial = fixture.manager().update_partial(&[".gitignore".to_string()], &[], None, None, true, false);
+    assert!(partial.is_err_and(|e| e.to_string().contains("both write to the same file")) == true);
+    assert_eq!(fs::read_to_string(fixture.workspace().path().join(".gitignore"))?, "target/\n", "nothing is written");
+
+    // A file without owners (an integration file) is named as the workspace's.
+    fixture.edit_catalog(|catalog| {
+        catalog
+            .replace("      - source: cpp-gitignore\n", "      - source: shared-gitignore\n")
+            .replace("  updates:\n    files:\n", "  updates:\n    files:\n      - source: cpp-gitignore\n        target: '$workspace/.gitignore'\n")
+    })?;
+    let integration = fixture.manager().update_full(None, None, false, false);
+    assert!(integration.is_err_and(|e| e.to_string().contains("(workspace)")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_remove_previews_exactly_what_it_deletes() -> anyhow::Result<()>
+{
+    // Regression (SPEC-40): the preview listed a shared file as deleted that the run then kept.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.init(None, Some("CppScript"))?;
+    let kept = "/.gitignore (kept - still used by CppScript)";
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+
+    manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
+    let preview = captured.out.take();
+    assert!(preview.contains(kept) == true, "{}", preview);
+    assert!(preview.lines().any(|line| line.ends_with("/.gitignore") == true) == false, "not listed as deleted: {}", preview);
+
+    manager.remove(None, Some("Rust++"), false, false, &mut crate::test_support::ScriptedPrompt::answering(&[true]))?;
+    let run = captured.out.take();
+    assert!(run.contains(kept) == true, "the confirmation lists it as kept: {}", run);
+    assert!(workspace.join(".gitignore").is_file() == true);
+    assert!(workspace.join(".rpp.toml").exists() == false);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_init_reports_a_stale_skill_copy_it_cannot_delete() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(None, Some("Rust++"))?;
+    let skill = workspace.join(".agents/skills/rpp-coding-conventions");
+    fs::set_permissions(&skill, fs::Permissions::from_mode(0o555))?;
+
+    // Adding a native-only agent moves the copy; the old one cannot be deleted.
+    let result = fixture.init(Some("bogus"), None);
+    fs::set_permissions(&skill, fs::Permissions::from_mode(0o755))?;
+
+    assert!(result.is_err() == true);
     Ok(())
 }

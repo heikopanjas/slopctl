@@ -969,6 +969,8 @@ slopctl config --global --set merge.model claude-sonnet-4-6
 - `merge.provider` - Default LLM provider for the `merge` command (openai, anthropic, ollama, mistral)
 - `merge.model` - Default model for the `merge` command (e.g., `gpt-5.6-terra`, `claude-sonnet-5`)
 - `mission` - Mission statement for AGENTS.md; set by `init --mission` and `merge --mission`, read from the workspace configuration only
+
+A configuration file that exists but is not valid YAML stops every command that reads it, with an error naming the file; slopctl never falls back to its defaults silently.
 - `models.uri` - Default model defaults source used by `models --update`
 - `models.fallbackUri` - Fallback source for model defaults when the primary source fails or is unreachable
 

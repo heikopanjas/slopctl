@@ -31,7 +31,7 @@ fn test_resolve_mission_content_missing_file()
 fn test_resolve_source_returns_default_when_no_args() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let source = resolve_source(&temp_manager(&dir), None);
+    let source = resolve_source(&temp_manager(&dir), None)?;
     assert!(source.uri.is_empty() == false);
     Ok(())
 }
@@ -40,7 +40,7 @@ fn test_resolve_source_returns_default_when_no_args() -> Result<()>
 fn test_resolve_source_returns_from_arg() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let source = resolve_source(&temp_manager(&dir), Some("/tmp/my-templates".to_string()));
+    let source = resolve_source(&temp_manager(&dir), Some("/tmp/my-templates".to_string()))?;
     assert_eq!(source.uri, "/tmp/my-templates");
     assert!(source.git_ref.is_none() == true && source.path.is_none() == true && source.is_configured == false);
     Ok(())
@@ -52,7 +52,7 @@ fn test_resolve_defaults_source_returns_the_default() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
     {
-        let source = resolve_defaults_source(&temp_manager(&dir), defaults, None);
+        let source = resolve_defaults_source(&temp_manager(&dir), defaults, None)?;
         assert_eq!(source.uri, defaults.default_uri);
         assert!(source.is_configured == false);
     }
@@ -548,5 +548,32 @@ fn test_config_delete_reports_a_config_it_cannot_save() -> Result<()>
     let result = run_args(&manager, &["config", "--delete", "merge.provider"]);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o644))?;
     assert!(result.is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_a_broken_config_file_stops_every_source_resolution() -> Result<()>
+{
+    // Regression (SPEC-01): the parse error was swallowed and the default sources were used.
+    let dir = tempfile::TempDir::new()?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    std::fs::write(dir.path().join(".slopctl/config.yml"), "templates: [broken")?;
+    let manager = temp_manager(&dir);
+    let names_the_file = |e: anyhow::Error| e.to_string().starts_with("Invalid configuration file ") && e.to_string().contains("config.yml");
+
+    assert!(resolve_source(&manager, None).is_err_and(names_the_file) == true);
+    assert!(resolve_defaults_source(&manager, &AGENTS_COMMAND, None).is_err_and(names_the_file) == true);
+    assert!(bootstrap_defaults_if_missing(&manager, &AGENTS_COMMAND, true).is_err_and(names_the_file) == true);
+    assert!(run_init(&manager, Some("Rust++"), None, None, false, false).is_err_and(names_the_file) == true, "init bootstrapping the templates");
+    Ok(())
+}
+
+#[test]
+fn test_templates_update_dry_run_reports_invalid_layers() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    std::fs::write(dir.path().join(".slopctl/config.yml"), "templates:\n  layers:\n    - id: 'Not An Id'\n      uri: /tmp/layer\n")?;
+    assert!(run_templates(&temp_manager(&dir), true, false, false, None, true).is_err() == true);
     Ok(())
 }

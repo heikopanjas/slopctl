@@ -512,3 +512,13 @@ fn test_plan_diverged_skips_leftovers_of_an_earlier_run()
     );
     assert_eq!(plan_diverged(target, false, &only_partial), DivergedPlan::Skip { path: partial, reason: ".partial exists from previous run" });
 }
+
+#[test]
+fn test_resolve_provider_reports_a_broken_config_file()
+{
+    // Regression (SPEC-01): a broken config fell back to whichever API key the environment had.
+    let config_temp = tempfile::tempdir().unwrap();
+    std::fs::write(config_temp.path().join("config.yml"), "merge: [broken").unwrap();
+    let result = manager_with_env(&config_temp, |name| (name == "OPENAI_API_KEY").then(|| "test-key".to_string())).resolve_provider_and_model(&test_model_catalog());
+    assert!(result.is_err_and(|e| e.to_string().starts_with("Invalid configuration file ")) == true);
+}

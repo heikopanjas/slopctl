@@ -170,6 +170,16 @@ impl FileMetadata
         self.ref_count = self.lang.len() + self.agent.len();
     }
 
+    /// The owners left once `released` are released, languages first
+    pub fn remaining_owners(&self, released: &[(Owner, String)]) -> Vec<String>
+    {
+        Owner::ALL
+            .iter()
+            .flat_map(|kind| self.owners(*kind).iter().filter(move |owner| released.iter().any(|(k, n)| k == kind && n == *owner) == false))
+            .cloned()
+            .collect()
+    }
+
     /// Returns true when this entry has `name` among its owners of `kind`.
     pub fn has_owner(&self, kind: Owner, name: &str) -> bool
     {
@@ -601,13 +611,6 @@ impl FileTracker
         })
     }
 
-    /// Release an owner from a tracked file; true when it was an owner.
-    pub fn release_owner(&mut self, file_path: &Path, kind: Owner, name: &str) -> bool
-    {
-        let relative_key = self.to_relative_key(file_path);
-        self.metadata.get_mut(&relative_key).is_some_and(|meta| meta.release_owner(kind, name))
-    }
-
     /// Returns true when a path lies outside the workspace (a file an older slopctl installed into the home directory)
     ///
     /// Such files are shared with other projects and the user's own setup, so workspace
@@ -615,12 +618,6 @@ impl FileTracker
     pub fn is_outside_workspace(&self, file_path: &Path) -> bool
     {
         Path::new(&self.to_relative_key(file_path)).is_absolute()
-    }
-
-    /// Returns true when a tracked file has no remaining owners.
-    pub fn is_unreferenced(&self, file_path: &Path) -> bool
-    {
-        self.get_metadata(file_path).map(|meta| meta.is_unreferenced()).unwrap_or(true)
     }
 
     /// Save metadata to disk
