@@ -12,7 +12,7 @@ pub(crate) mod markers;
 mod resolve;
 mod skills;
 
-pub use markers::{TEMPLATE_MARKER, file_contains_changelog_marker, is_changelog_protected, is_file_customized};
+pub use markers::{TEMPLATE_MARKER, file_contains_changelog_marker, has_template_marker, is_changelog_protected};
 pub(crate) use markers::{join_at_changelog, split_at_changelog};
 pub use resolve::{ResolvedContent, ResolvedFile, ResolvedFiles, TemplateContext};
 use skills::Resolution;

@@ -32,34 +32,9 @@ impl TemplateManager
         &self, catalogs: &EffectiveCatalogs, tracker: &FileTracker, lang: Option<&str>, agent: Option<&str>, partial: Option<&PartialSelectors>
     ) -> Result<Vec<ResolvedFiles>>
     {
-        let config = &catalogs.templates;
         let installed_languages = tracker.get_installed_languages();
         let installed_agents = tracker.get_installed_agents();
-        // Language scope: an explicit override must exist in the catalog and be installed,
-        // since only init installs a language (SPEC-31); otherwise refresh every installed
-        // language that is still present in the catalog.
-        let effective_langs: Vec<Option<String>> = match lang
-        {
-            | Some(l) =>
-            {
-                catalogs.require_known_language(l)?;
-                Owner::Lang.require_installed(&installed_languages, l)?;
-                vec![Some(l.to_string())]
-            }
-            | None =>
-            {
-                let installed: Vec<Option<String>> = installed_languages.iter().filter(|l| config.languages.contains_key(*l)).cloned().map(Some).collect();
-                if installed.is_empty() == true
-                {
-                    vec![None]
-                }
-                else
-                {
-                    installed
-                }
-            }
-        };
-
+        let effective_langs = effective_language_scope(lang, catalogs, &installed_languages)?;
         let effective_agents = effective_agent_scope(agent, catalogs, &installed_agents)?;
 
         let engine = TemplateEngine::new(self);
@@ -82,6 +57,41 @@ impl TemplateManager
         }
 
         Ok(resolved_sets)
+    }
+}
+
+/// Resolves the effective language scope for update and merge
+///
+/// An explicit override must exist in the catalog and be installed, since only `init` installs a
+/// language (SPEC-31); otherwise every installed language still in the catalog is used (SPEC-36),
+/// falling back to a single language-less pass.
+///
+/// # Errors
+///
+/// Returns an error if the override is unknown or not installed
+pub(super) fn effective_language_scope(lang: Option<&str>, catalogs: &EffectiveCatalogs, installed_languages: &[String]) -> Result<Vec<Option<String>>>
+{
+    match lang
+    {
+        | Some(l) =>
+        {
+            catalogs.require_known_language(l)?;
+            Owner::Lang.require_installed(installed_languages, l)?;
+            Ok(vec![Some(l.to_string())])
+        }
+        | None =>
+        {
+            let installed: Vec<Option<String>> =
+                installed_languages.iter().filter(|l| catalogs.templates.languages.contains_key(*l) == true).cloned().map(Some).collect();
+            if installed.is_empty() == true
+            {
+                Ok(vec![None])
+            }
+            else
+            {
+                Ok(installed)
+            }
+        }
     }
 }
 

@@ -23,7 +23,7 @@ use crate::{
 /// User-supplied overrides that control which templates are considered during merge
 pub struct MergeOptions<'a>
 {
-    /// Language/framework override (falls back to installed language from tracker)
+    /// Language override; must be installed. When omitted, every installed language is included
     pub lang:    Option<&'a str>,
     /// Agent override; must be installed. When omitted, every installed agent is included
     pub agent:   Option<&'a str>,
@@ -121,7 +121,8 @@ impl TemplateManager
         // Without --agent, union the resolved content across all installed agents so every
         // agent's instruction and prompt files participate in the merge; an agent that is only
         // detected by its marker directory gets no files (SPEC-19, SPEC-37).
-        let catalogs = self.catalogs()?;
+        // The mission reads the configuration the catalogs were just loaded from; one error path.
+        let (catalogs, mission) = self.catalogs().and_then(|catalogs| self.mission(options.mission, dry_run).map(|mission| (catalogs, mission)))?;
         // A tracker error is reported after resolution errors, as resolution runs without it.
         let tracker = self.open_tracker(dry_run == false);
         let installed_languages = tracker.as_ref().map(FileTracker::get_installed_languages).unwrap_or_default();
@@ -129,18 +130,23 @@ impl TemplateManager
         let update_options = UpdateOptions {
             lang: options.lang,
             agent: options.agent,
-            mission: options.mission,
+            mission: mission.as_deref(),
             installed_languages: &installed_languages,
             installed_agents: &installed_agents,
             ..Default::default()
         };
+        // Every installed language and agent takes part unless --lang/--agent narrows it (SPEC-36).
+        let agents = super::scope::effective_agent_scope(options.agent, &catalogs, &installed_agents)?;
         let mut content_map = HashMap::new();
-        for agent_opt in super::scope::effective_agent_scope(options.agent, &catalogs, &installed_agents)?
+        for lang_opt in super::scope::effective_language_scope(options.lang, &catalogs, &installed_languages)?
         {
-            let per_agent_options = UpdateOptions { agent: agent_opt.as_deref(), ..update_options };
-            for (target, resolved) in engine.build_target_content_map(&per_agent_options, &catalogs)?
+            for agent_opt in &agents
             {
-                content_map.entry(target).or_insert(resolved);
+                let per_set_options = UpdateOptions { lang: lang_opt.as_deref(), agent: agent_opt.as_deref(), ..update_options };
+                for (target, resolved) in engine.build_target_content_map(&per_set_options, &catalogs)?
+                {
+                    content_map.entry(target).or_insert(resolved);
+                }
             }
         }
         let mut file_tracker = tracker?;

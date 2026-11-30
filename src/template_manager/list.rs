@@ -12,8 +12,8 @@ use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
     bom,
-    file_tracker::FileTracker,
-    template_engine::{self, AGENTS_MD},
+    file_tracker::{FileStatus, FileTracker},
+    template_engine::AGENTS_MD,
     ui::{Mark, Ui},
     utils::{normalize_path, plural, sorted_keys}
 };
@@ -120,24 +120,23 @@ impl TemplateManager
         // AGENTS.md status
         self.ui.heading("Project Status:");
         let agents_md_path = current_dir.join(AGENTS_MD);
+        let file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         if agents_md_path.exists() == true
         {
-            let customized = template_engine::is_file_customized(&agents_md_path).unwrap_or(false);
-            if customized == true
+            // Customized means changed since slopctl wrote it, as for every file (SPEC-15); a file
+            // that cannot be read counts as customized.
+            let note = match file_tracker.check_modification(&agents_md_path).unwrap_or(FileStatus::Modified)
             {
-                self.ui.item(Mark::Ok, &format!("AGENTS.md: {} (customized)", "exists".green()));
-            }
-            else
-            {
-                self.ui.item(Mark::Ok, &format!("AGENTS.md: {} (from template)", "exists".yellow()));
-            }
+                | FileStatus::Unmodified | FileStatus::Deleted => "from template",
+                | FileStatus::Modified | FileStatus::Merged => "customized",
+                | FileStatus::NotTracked => "not installed by slopctl"
+            };
+            self.ui.item(Mark::Ok, &format!("AGENTS.md: {} ({})", "exists".green(), note));
         }
         else
         {
             self.ui.item(Mark::Skip, &format!("AGENTS.md: {}", "not found".yellow()));
         }
-
-        let file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
 
         // Installed means owning a tracker entry; a marker directory is only a hint (SPEC-46).
         let installed_agents = file_tracker.get_installed_agents();

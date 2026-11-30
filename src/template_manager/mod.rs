@@ -24,7 +24,7 @@ use crate::{
     Result,
     agent_defaults::AGENT_DEFAULTS_FILE,
     agent_overlay::{EffectiveCatalogs, load_effective_catalogs, load_effective_catalogs_lenient},
-    config::{EffectiveConfig, LayerSpec},
+    config::{Config, EffectiveConfig, LayerSpec},
     file_tracker::{self, FileTracker, SLOPCTL_DIR},
     git,
     github::{self, RepoTarballCache, RepoTarballKey},
@@ -266,6 +266,27 @@ impl TemplateManager
         }
 
         Ok(migrated)
+    }
+
+    /// The mission for AGENTS.md: `given`, stored in the workspace configuration unless `dry_run`, else the stored one
+    ///
+    /// A mission given once survives later runs instead of falling back to the template's (SPEC-16).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the workspace configuration cannot be read or written
+    pub(super) fn mission(&self, given: Option<&str>, dry_run: bool) -> Result<Option<String>>
+    {
+        Config::load_workspace(&self.workspace).and_then(|mut config| match given
+        {
+            | Some(text) if dry_run == false && config.mission.as_deref() != Some(text) =>
+            {
+                config.mission = Some(text.to_string());
+                config.save_workspace(&self.workspace).map(|()| config.mission)
+            }
+            | Some(text) => Ok(Some(text.to_string())),
+            | None => Ok(config.mission)
+        })
     }
 
     /// Extract a skill name from an installed skill file path

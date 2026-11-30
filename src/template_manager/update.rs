@@ -92,15 +92,6 @@ impl TemplateManager
 
             if let Some(entry) = candidates.get(&resolved)
             {
-                // Checked against the template source (not the on-disk target) so this
-                // blocks the selector unconditionally, the same way AGENTS.md is blocked
-                // above regardless of local state; 'merge' is the only refresh path.
-                if template_engine::file_contains_changelog_marker(&entry.source) == true
-                {
-                    return Err(anyhow::anyhow!(
-                        "'{}' holds a user-owned changelog log and cannot be refreshed as a single file. Use 'slopctl merge' instead.", requested
-                    ));
-                }
                 selected.insert(resolved, entry);
             }
             else if let Some(skill_name) = TemplateManager::extract_skill_name_from_path(&resolved)
@@ -140,6 +131,16 @@ impl TemplateManager
                 unmatched.join(", "),
                 available_list(available_files(&candidates, workspace)),
                 available_list(available_skills(&candidates))
+            ));
+        }
+
+        // A target holding a user log is refreshed only by 'merge', whether selected as a file or as
+        // part of a skill; the target decides, as everywhere else (SPEC-17).
+        if let Some(target) = selected.keys().find(|target| template_engine::is_changelog_protected(target) == true)
+        {
+            return Err(anyhow::anyhow!(
+                "'{}' holds a user-owned changelog log and cannot be refreshed as a single file. Use 'slopctl merge' instead.",
+                display_path(target, workspace)
             ));
         }
 

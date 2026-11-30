@@ -312,7 +312,7 @@ impl TemplateManager
             let path = workspace.join(&rel_path);
             let status = tracker.check_modification(&path)?;
             // Only main files carry the template marker; one still present means merge never ran.
-            let unmerged = matches!(status, FileStatus::Unmodified) == true && metadata.category == "main" && template_engine::is_file_customized(&path)? == false;
+            let unmerged = matches!(status, FileStatus::Unmodified) == true && metadata.category == "main" && template_engine::has_template_marker(&path)? == true;
             let (icon, label, kind) = match status
             {
                 | FileStatus::Deleted => ("✗".red().to_string(), "Missing: ", Some(IssueKind::MissingFile)),
@@ -343,8 +343,7 @@ impl TemplateManager
 
     /// Strip the template marker comment from a file without altering other content
     ///
-    /// After stripping, the file is considered "customized" by `is_file_customized`,
-    /// so future `install` runs will prompt before overwriting it.
+    /// The tracker then sees the file as modified, so `init` keeps it and `merge` is its update path.
     ///
     /// # Errors
     ///

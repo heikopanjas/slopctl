@@ -51,7 +51,10 @@ pub struct Config
     #[serde(default)]
     pub models:    CatalogSourceConfig,
     #[serde(default)]
-    pub merge:     MergeConfig
+    pub merge:     MergeConfig,
+    /// Custom mission statement for AGENTS.md (SPEC-16); only the workspace configuration's counts
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission:   Option<String>
 }
 
 /// Configuration for the `templates` command
@@ -99,9 +102,9 @@ const LAYER_KEY_PREFIX: &str = "templates.layers.";
 const LAYER_FIELDS: [&str; 3] = ["uri", "ref", "path"];
 
 /// Every single-value config key, in display order
-const SCALAR_KEYS: [&str; 10] = [
+const SCALAR_KEYS: [&str; 11] = [
     "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri",
-    "merge.provider", "merge.model"
+    "merge.provider", "merge.model", "mission"
 ];
 
 /// How the layer keys appear in the list of valid keys, right after the `templates.*` scalars
@@ -352,6 +355,7 @@ impl Config
             | "models.fallbackUri" => Some(&self.models.fallback_uri),
             | "merge.provider" => Some(&self.merge.provider),
             | "merge.model" => Some(&self.merge.model),
+            | "mission" => Some(&self.mission),
             | _ => None
         }
     }
@@ -375,6 +379,7 @@ impl Config
             | "models.fallbackUri" => Ok(&mut self.models.fallback_uri),
             | "merge.provider" => Ok(&mut self.merge.provider),
             | "merge.model" => Ok(&mut self.merge.model),
+            | "mission" => Ok(&mut self.mission),
             | _ => Err(anyhow::anyhow!("Unknown config key: {}", key))
         }
     }

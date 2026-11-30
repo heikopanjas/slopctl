@@ -1122,7 +1122,8 @@ fn test_remove_releases_owners_when_the_files_are_already_gone() -> anyhow::Resu
 #[test]
 fn test_remove_purge_resets_the_tracker_to_the_kept_files() -> anyhow::Result<()>
 {
-    let (data_dir, workspace, agents_md) = workspace_with_owned_agents_md("# My own instructions\n", true)?;
+    let (data_dir, workspace, agents_md) = workspace_with_owned_agents_md("# Agents\n", true)?;
+    fs::write(&agents_md, "# My own instructions\n")?;
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
 
     manager.remove_purge(false, false, &mut ScriptedPrompt::answering(&[true]))?;

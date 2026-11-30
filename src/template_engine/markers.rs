@@ -11,24 +11,19 @@ pub const TEMPLATE_MARKER: &str = "<!-- SLOPCTL-TEMPLATE: This marker indicates 
 /// Changelog marker comment separating template-managed content from the user-owned log tail
 pub const CHANGELOG_MARKER: &str = "<!-- {changelog} -->";
 
-/// Checks if a local file has been customized by checking for the template marker
+/// True when a file still carries the template marker on a line of its own
 ///
-/// If the template marker is missing from the local file, it means the file
-/// has been merged or customized and should not be overwritten without confirmation.
+/// The marker has one job (SPEC-15): showing that a raw template was installed without being
+/// assembled, which `doctor` reports. Whether a file is customized comes from the tracker, never
+/// from the marker. A line is compared trimmed, so CRLF files are recognized.
 ///
-/// # Arguments
+/// # Errors
 ///
-/// * `local_path` - Path to local file to check
-///
-/// # Returns
-///
-/// Returns `true` if file exists and marker is missing (file is customized)
-pub fn is_file_customized(local_path: &Path) -> Result<bool>
+/// Returns an error if the file exists but cannot be read
+pub fn has_template_marker(path: &Path) -> Result<bool>
 {
-    require!(local_path.exists() == true, Ok(false));
-
-    let content = fs::read_to_string(local_path)?;
-    Ok(content.contains(TEMPLATE_MARKER) == false)
+    require!(path.exists() == true, Ok(false));
+    Ok(fs::read_to_string(path)?.lines().any(|line| line.trim() == TEMPLATE_MARKER))
 }
 
 /// Checks whether a file contains the changelog marker comment as its own line
@@ -92,17 +87,13 @@ impl TemplateEngine
     /// When a mission override is set in options, it replaces any template-defined mission fragments.
     pub(crate) fn generate_fresh_main(ctx: &TemplateContext, options: &UpdateOptions) -> Result<String>
     {
-        let mut content = fs::read_to_string(&ctx.source)?;
-
-        let marker_line = format!("{}\n", TEMPLATE_MARKER);
-        content = content.replace(&marker_line, "");
+        // The marker line goes, whatever its line ending (SPEC-15).
+        let mut content: String = fs::read_to_string(&ctx.source)?.split_inclusive('\n').filter(|line| line.trim() != TEMPLATE_MARKER).collect();
 
         let mut fragments_by_category: HashMap<String, Vec<String>> = HashMap::new();
 
-        if options.lang.is_none() == true
-        {
-            fragments_by_category.entry("languages".to_string()).or_default();
-        }
+        // The languages section is always filled, possibly empty, so no placeholder is left over.
+        fragments_by_category.entry("languages".to_string()).or_default();
 
         if let Some(mission_content) = options.mission
         {

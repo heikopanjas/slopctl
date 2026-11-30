@@ -4,6 +4,30 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, AGENTS.md from the installed state)
+
+- track 2.4 of the roadmap; part of the unreleased 25.0.0
+- SPEC-16: AGENTS.md is assembled from every installed language and
+  agent plus the run's own; a second `init --lang` or a forced
+  `init --agent` no longer drops a language's section
+- new workspace config key `mission`: `init --mission` and
+  `merge --mission` store it (not in a dry run), later runs use it
+  (decision with user: config.yml rather than the tracker)
+- SPEC-15: whether AGENTS.md is customized comes from the tracker, as
+  for every file; `init` regenerates an unedited one and keeps an edited
+  one with a `merge` hint (decision with user: no LLM call from init);
+  `status` shows from template, customized or not installed by slopctl;
+  `remove --purge` follows the same rule
+- `is_file_customized` replaced by the line-based `has_template_marker`,
+  used by `doctor` only; assembly drops a CRLF marker line too
+- SPEC-36: `merge` covers every installed language, like `update`
+  (`effective_language_scope`); `merge --lang` must be installed
+- SPEC-17: partial update decides changelog protection on the selected
+  targets, skill files included; a missing changelog file can be created
+- finding, not changed: with the starter catalog Rust cannot share a
+  workspace with Swift, C or C++, as their `.editorconfig` differ
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, URL skills from the cache)
 
 - track 2.3 of the roadmap; part of the unreleased 25.0.0
