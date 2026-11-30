@@ -14,3 +14,15 @@ fn test_cli_definition_is_consistent()
 {
     Cli::command().debug_assert();
 }
+
+#[test]
+fn test_config_modes_are_mutually_exclusive()
+{
+    // Regression (SPEC-03): the modes were evaluated in a fixed order and the rest was ignored.
+    let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("slopctl").chain(args.iter().copied()));
+    assert!(parse(&["config", "templates.uri", "--list"]).is_err() == true);
+    assert!(parse(&["config", "--set", "a", "b", "--set", "c", "d"]).is_err() == true, "--set is allowed once");
+    assert!(parse(&["config", "--list", "--delete", "x"]).is_err() == true);
+    assert!(parse(&["config", "--set", "a", "b", "--delete", "x"]).is_err() == true);
+    assert!(parse(&["config", "--set", "a", "b", "--global"]).is_ok() == true);
+}

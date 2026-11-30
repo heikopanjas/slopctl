@@ -134,16 +134,19 @@ struct Removal
     description: Vec<String>
 }
 
-/// Canonical paths of the listed files that exist
-fn existing_canonical(files: Option<&[PathBuf]>) -> impl Iterator<Item = PathBuf> + '_
+/// The listed workspace-relative files that exist, as normalized absolute paths
+///
+/// A bill of materials holds paths relative to the workspace (`./x`); they are joined with
+/// `workspace`, never resolved against the process's working directory (SPEC-43).
+fn existing_in_workspace<'a>(workspace: &'a Path, files: Option<&'a [PathBuf]>) -> impl Iterator<Item = PathBuf> + 'a
 {
-    files.into_iter().flatten().filter_map(|file| fs::canonicalize(file).ok())
+    files.into_iter().flatten().map(|file| workspace.join(file)).filter(|path| path.exists() == true).map(|path| normalize_path(&path))
 }
 
-/// The existing files every agent of a bill of materials provides, canonicalized
-fn all_bom_files(bom: &BillOfMaterials) -> Vec<PathBuf>
+/// The existing files every agent of a bill of materials provides, as normalized absolute paths
+fn all_bom_files(workspace: &Path, bom: &BillOfMaterials) -> Vec<PathBuf>
 {
-    bom.get_agent_names().iter().flat_map(|agent| existing_canonical(bom.get_agent_files(agent))).collect()
+    bom.get_agent_names().iter().flat_map(|agent| existing_in_workspace(workspace, bom.get_agent_files(agent)).collect::<Vec<_>>()).collect()
 }
 
 /// Prints the deletion preview shared by `remove` and `remove --source`: deleted, log-preserving and kept files
@@ -204,10 +207,24 @@ fn scan_skill_dirs(dir: &Path, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>
 }
 
 /// Releases each owner on every tracker entry; true when any entry had one of them
+///
+/// The entries of files that are already gone and that only these owners had are dropped too, so
+/// no ownerless record of a removed language or agent stays behind (SPEC-42).
 fn release_owners(tracker: &mut FileTracker, owners: &[(Owner, String)]) -> bool
 {
+    let gone: Vec<PathBuf> = tracker
+        .absolute_entries()
+        .filter(|(path, meta)| path.exists() == false && owners.iter().any(|(kind, name)| meta.has_owner(*kind, name) == true) == true)
+        .map(|(path, _)| path)
+        .collect();
     // Not `any`: every owner must be released, not only the first one found.
-    owners.iter().filter(|(kind, name)| tracker.clear_owner(*kind, name) == true).count() > 0
+    let released = owners.iter().filter(|(kind, name)| tracker.clear_owner(*kind, name) == true).count() > 0;
+    let ownerless: Vec<&PathBuf> = gone.iter().filter(|path| tracker.get_metadata(path).is_some_and(|meta| meta.is_unreferenced() == true) == true).collect();
+    for path in ownerless
+    {
+        tracker.remove_entry(path);
+    }
+    released
 }
 
 /// Deletes a file and drops its tracker entry; a failure is reported and keeps the entry
@@ -307,7 +324,11 @@ impl TemplateManager
         let known_skills = resolved_after.as_ref().map(|_| catalog_skill_names(&catalogs.templates)).unwrap_or_default();
         let stale = stale_skill_copies(&file_tracker, &known_skills, &skill_candidates.keys().cloned().collect());
 
-        let Removal { mut files, mut dirs, description } = removal;
+        let Removal { files, dirs, description } = removal;
+        // Candidates come from the catalog, the tracker and directory scans; one spelling per file
+        // keeps a file from being listed twice (SPEC-43).
+        let mut files: Vec<PathBuf> = files.iter().map(|file| normalize_path(file)).collect();
+        let mut dirs: Vec<PathBuf> = dirs.iter().map(|dir| normalize_path(dir)).collect();
         files.retain(|file| TemplateManager::extract_skill_name_from_path(file).is_none_or(|name| known_skills.contains(&name) == false));
         files.sort();
         files.dedup();
@@ -475,7 +496,7 @@ impl TemplateManager
         let agent_dirs = self.agent_workspace_dirs(agent_catalog, agent_name);
 
         let bom = BillOfMaterials::from_template_config(&catalogs.templates);
-        removal.files.extend(existing_canonical(bom.get_agent_files(agent_name)));
+        removal.files.extend(existing_in_workspace(current_dir, bom.get_agent_files(agent_name)));
 
         // Tracked files owned by this agent alone. Ownership is authoritative and catalog-free, so
         // this also covers agents removed from templates.yml after installation. Shared entries
@@ -515,7 +536,7 @@ impl TemplateManager
     {
         let current_dir = &self.workspace;
         let agent_catalog = &catalogs.agents;
-        removal.files.extend(all_bom_files(&BillOfMaterials::from_template_config(&catalogs.templates)));
+        removal.files.extend(all_bom_files(current_dir, &BillOfMaterials::from_template_config(&catalogs.templates)));
         removal.files.extend(tracked_existing(tracker, "agent"));
         self.scan_all_skill_dirs(catalogs, &mut removal.dirs, &mut removal.files);
         for path in tracked_existing(tracker, "skill")
@@ -766,7 +787,7 @@ impl TemplateManager
     {
         let current_dir = &self.workspace;
         // BoM files are canonicalized so they dedup against tracker entries.
-        let mut files_to_purge = all_bom_files(&BillOfMaterials::from_template_config(&catalogs.templates));
+        let mut files_to_purge = all_bom_files(current_dir, &BillOfMaterials::from_template_config(&catalogs.templates));
 
         // Every tracked file of the workspace (catches top-level skills and files from older slopctl versions)
         files_to_purge.extend(file_tracker.absolute_entries().map(|(path, _)| path).filter(|path| path.exists() == true));
@@ -774,6 +795,8 @@ impl TemplateManager
         // Workspace skill directories catch untracked, manually placed skills.
         self.scan_all_skill_dirs(catalogs, &mut Vec::new(), &mut files_to_purge);
 
+        // One spelling per file, whatever source found it (SPEC-43).
+        let mut files_to_purge: Vec<PathBuf> = files_to_purge.iter().map(|file| normalize_path(file)).collect();
         files_to_purge.sort();
         files_to_purge.dedup();
 

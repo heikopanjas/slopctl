@@ -231,7 +231,7 @@ impl TemplateManager
     /// Returns an error if the effective catalog cannot be loaded.
     pub fn list_models_catalog(&self) -> Result<()>
     {
-        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir)?;
+        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl models --update", e))?;
         let source = self.config_dir.join(MODEL_DEFAULTS_FILE).display().to_string();
 
         self.ui.heading("Model Defaults:");

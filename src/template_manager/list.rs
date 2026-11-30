@@ -7,7 +7,7 @@ use std::{
 
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
+use super::{TemplateManager, scope::catalog_skill_names};
 use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
@@ -284,6 +284,20 @@ impl TemplateManager
         }
         self.ui.blank();
 
+        // Skills are listed under the list that defines them and marked when copies exist (SPEC-09).
+        let installed_skills: BTreeSet<String> =
+            file_tracker.get_entries_by_category("skill").iter().filter_map(|(path, _)| Self::extract_skill_name_from_path(path)).collect();
+        let installed_mark = |name: &str| {
+            if installed_skills.contains(name) == true
+            {
+                " (installed)"
+            }
+            else
+            {
+                ""
+            }
+        };
+
         self.ui.heading("Available Languages:");
         for lang_name in sorted_keys(&config.languages)
         {
@@ -319,13 +333,10 @@ impl TemplateManager
 
             for skill in &resolved_skills
             {
-                self.ui.line(&format!("    {} {} {}", "•".blue(), skill.derive_name(), skill_source_label(skill, &catalogs).dimmed()));
+                let label = format!("{}{}", skill_source_label(skill, &catalogs), installed_mark(skill.derive_name()));
+                self.ui.line(&format!("    {} {} {}", "•".blue(), skill.derive_name(), label.dimmed()));
             }
         }
-
-        // Collect template-defined skill names for deduplication against installed
-        // skills that came from older templates or previous slopctl versions.
-        let mut template_skill_names: BTreeSet<String> = BTreeSet::new();
 
         if config.skills.is_empty() == false
         {
@@ -333,32 +344,21 @@ impl TemplateManager
             self.ui.heading("Available Skills:");
             for skill in &config.skills
             {
-                template_skill_names.insert(skill.derive_name().to_string());
-                self.ui.line(&format!("  • {} {}", skill.derive_name(), skill_source_label(skill, &catalogs).dimmed()));
+                let label = format!("{}{}", skill_source_label(skill, &catalogs), installed_mark(skill.derive_name()));
+                self.ui.line(&format!("  • {} {}", skill.derive_name(), label.dimmed()));
             }
         }
 
-        // Show installed skills not in the current template config.
+        // Installed skills no list of the catalog defines any more, e.g. from older templates.
+        let catalog_names = catalog_skill_names(config);
+        let orphans: Vec<&String> = installed_skills.iter().filter(|name| catalog_names.contains(*name) == false).collect();
+        if orphans.is_empty() == false
         {
-            let skill_entries = file_tracker.get_entries_by_category("skill");
-
-            let external_names: BTreeSet<String> = skill_entries
-                .iter()
-                .filter_map(|(path, _)| Self::extract_skill_name_from_path(path))
-                .filter(|name| template_skill_names.contains(name) == false)
-                .collect();
-
-            if external_names.is_empty() == false
+            self.ui.blank();
+            self.ui.heading("Installed Skills Not in the Catalog:");
+            for name in orphans
             {
-                if template_skill_names.is_empty() == true
-                {
-                    self.ui.blank();
-                    self.ui.heading("Installed Skills:");
-                }
-                for name in &external_names
-                {
-                    self.ui.line(&format!("  • {} {}", name, "(installed)".dimmed()));
-                }
+                self.ui.line(&format!("  • {} {}", name, "(installed)".dimmed()));
             }
         }
 

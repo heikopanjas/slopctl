@@ -459,7 +459,7 @@ fn test_smart_doctor_reports_setup_errors() -> anyhow::Result<()>
 
     let (_dir, no_catalog) = smart_setup(&server, "ollama")?;
     std::fs::remove_file(no_catalog.config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE))?;
-    assert!(no_catalog.smart_doctor().is_err_and(|e| e.to_string().contains("slopctl templates --update")) == true);
+    assert!(no_catalog.smart_doctor().is_err_and(|e| e.to_string().contains("slopctl models --update")) == true);
 
     let (_dir, unknown) = smart_setup(&server, "bogus")?;
     assert!(unknown.smart_doctor().is_err_and(|e| e.to_string().contains("Unknown provider: bogus")) == true);

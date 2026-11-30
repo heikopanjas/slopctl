@@ -2429,7 +2429,7 @@ fn test_merge_reports_unusable_catalogs_trackers_and_files() -> anyhow::Result<(
     fs::write(workspace.join("AGENTS.md"), "# My project\n")?;
 
     fs::remove_file(fixture.config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE))?;
-    assert!(merge(&merge_options()).contains("templates --update") == true, "no model catalog for the LLM");
+    assert!(merge(&merge_options()).contains("models --update") == true, "no model catalog for the LLM (SPEC-47)");
 
     let tracker = workspace.join(".slopctl/tracker.yml");
     fs::remove_file(&tracker)?;
@@ -3919,5 +3919,114 @@ fn test_init_reports_a_stale_skill_copy_it_cannot_delete() -> anyhow::Result<()>
     fs::set_permissions(&skill, fs::Permissions::from_mode(0o755))?;
 
     assert!(result.is_err() == true);
+    Ok(())
+}
+
+// ── Small P2 fixes (SPEC-09, 33, 35, 42, 43) ─────────────────────────────────
+
+#[test]
+fn test_templates_list_shows_each_skill_once_and_marks_installed_ones() -> anyhow::Result<()>
+{
+    // Regression (SPEC-09): installed language and agent skills were listed again as extras.
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path();
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    tracker.record_installation(&workspace.join(".agents/skills/retired/SKILL.md"), "sha".into(), 5, "Rust++".into(), "fake".into(), "skill".into());
+    tracker.save()?;
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+
+    manager.list_global()?;
+
+    let out = captured.out.text();
+    assert_eq!(out.matches("rpp-coding-conventions").count(), 1, "{}", out);
+    assert!(out.contains("rpp-coding-conventions (local) (installed)") == true, "{}", out);
+    assert!(out.contains("Installed Skills Not in the Catalog:\n  • retired (installed)") == true, "{}", out);
+    Ok(())
+}
+
+#[test]
+fn test_update_file_selects_section_files_with_real_targets() -> anyhow::Result<()>
+{
+    // SPEC-33: a principles entry with a file target can be refreshed on its own.
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "principles:\n  - source: core-principles.md\n    target: '$instructions'\n",
+            "principles:\n  - source: core-principles.md\n    target: '$instructions'\n  - source: core-principles.md\n    target: '$workspace/PRINCIPLES.md'\n"
+        )
+    })?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let principles = fixture.workspace().path().join("PRINCIPLES.md");
+    fs::remove_file(&principles)?;
+
+    fixture.manager().update_partial(&["PRINCIPLES.md".to_string()], &[], None, None, false, false)?;
+
+    assert_eq!(fs::read_to_string(&principles)?, "## Principles\n");
+    Ok(())
+}
+
+#[test]
+fn test_update_reports_untracked_files_apart_from_modified_ones() -> anyhow::Result<()>
+{
+    // Regression (SPEC-35): an untracked file at a catalog target was reported as a local modification.
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.remove_entry(&workspace.join(".rpp.toml"));
+    tracker.save()?;
+    fs::write(workspace.join(".rpp.toml"), "max_width = 80\n")?;
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+
+    manager.update_full(None, None, false, false)?;
+
+    let out = captured.out.text();
+    assert!(out.contains(".rpp.toml (skipped - exists but not installed by slopctl; use --force to replace it or 'slopctl merge' to combine it)") == true, "{}", out);
+    assert!(out.contains(".rpp.toml (skipped - local modifications preserved") == false, "{}", out);
+    Ok(())
+}
+
+#[test]
+fn test_remove_drops_the_entries_of_files_that_are_already_gone() -> anyhow::Result<()>
+{
+    // Regression (SPEC-42): entries of missing files stayed behind without owners.
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fixture.init(None, Some("CppScript"))?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fs::remove_file(workspace.join(".rpp.toml"))?;
+    fs::remove_file(workspace.join(".gitignore"))?;
+
+    fixture.remove_lang("Rust++")?;
+
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert!(tracker.get_metadata(&workspace.join(".rpp.toml")).is_none() == true, "only Rust++ had it");
+    let gitignore = tracker.get_metadata(&workspace.join(".gitignore")).map(|meta| meta.lang.clone());
+    assert_eq!(gitignore, Some(vec!["CppScript".to_string()]), "CppScript still needs it, so its entry stays");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_remove_lists_a_file_once_in_a_workspace_reached_through_a_symlink() -> anyhow::Result<()>
+{
+    // Regression (SPEC-43): catalog paths were canonicalized and tracker paths were not.
+    let root = tempfile::TempDir::new()?;
+    let real = root.path().join("real");
+    fs::create_dir_all(&real)?;
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&real, &link)?;
+    let fixture = IntegrationFixture::new()?.with_workspace(link);
+    fixture.init(Some("bogus"), None)?;
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+
+    manager.remove(Some("bogus"), None, false, true, &mut crate::test_support::ScriptedPrompt::default())?;
+
+    let preview = captured.out.text();
+    assert_eq!(preview.matches("instructions.md").count(), 1, "{}", preview);
     Ok(())
 }

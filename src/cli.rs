@@ -51,7 +51,7 @@ pub enum Commands
     /// Initialize agent instructions and skills for a project
     Init
     {
-        /// Programming language or framework (single value; use merge to add another)
+        /// Programming language or framework to install (repeat init to add another)
         #[arg(short, long)]
         lang: Option<String>,
 
@@ -63,7 +63,7 @@ pub enum Commands
         #[arg(short, long)]
         mission: Option<String>,
 
-        /// Force overwrite of local files without confirmation
+        /// Reinstall what is already installed, and overwrite files you modified and a customized AGENTS.md
         #[arg(short, long, default_value = "false")]
         force: bool,
 
@@ -264,14 +264,15 @@ pub enum Commands
     Config
     {
         /// Configuration key to get (e.g., templates.uri)
+        #[arg(conflicts_with_all = ["set", "list", "delete"])]
         key: Option<String>,
 
         /// Set a configuration value: --set <key> <value>
-        #[arg(short, long, num_args = 2, value_names = ["KEY", "VALUE"])]
+        #[arg(short, long, num_args = 2, value_names = ["KEY", "VALUE"], action = clap::ArgAction::Set, conflicts_with_all = ["list", "delete"])]
         set: Vec<String>,
 
         /// List all configuration values
-        #[arg(short, long, default_value = "false")]
+        #[arg(short, long, default_value = "false", conflicts_with = "delete")]
         list: bool,
 
         /// Delete a configuration key

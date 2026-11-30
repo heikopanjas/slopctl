@@ -29,9 +29,8 @@ pub const AGENT_CATALOG_VERSION: u32 = 2;
 
 /// Cross-client skill directory per the agentskills.io specification.
 ///
-/// Scanned by Codex, Copilot, OpenCode, Mistral Vibe, Gemini CLI, and Cursor in
-/// addition to their native skill directories. Claude Code does **not** read
-/// this path — it only scans its own native skill directory.
+/// Agents with `reads_cross_client_skills: true` in `agent-defaults.yml` scan it in addition to
+/// their own skill directory. Native-only agents such as Claude Code do **not** read this path.
 pub const CROSS_CLIENT_SKILL_DIR: &str = "$workspace/.agents/skills";
 
 /// YAML representation of the agent defaults catalog

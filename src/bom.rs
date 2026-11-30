@@ -42,8 +42,8 @@ pub struct AgentConfig
 ///
 /// Languages can include shared file groups or other languages via `includes`.
 /// Resolution order: included files first (depth-first), then own `files`.
-/// Skills are installed to the cross-client `.agents/skills/` directory when
-/// the language is selected. Skills from included `shared` groups and included
+/// Skills are placed for every installed language: into the shared skill directories of the
+/// installed agents (`crate::placement`). Skills from included `shared` groups and included
 /// languages are propagated (e.g. a framework language inherits its base language's skills).
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LanguageConfig
@@ -91,8 +91,8 @@ pub struct MainConfig
 /// The skill name is derived from the last path component of `source` (which
 /// must match the SKILL.md `name` frontmatter per the agentskills.io spec).
 /// The optional `target` field overrides the default install directory:
-/// - Absent: inferred from install context (agent/language routing)
-/// - `"$workspace"`: agent's workspace skill dir, or `.agents/skills/` if no agent
+/// - Absent or `"$workspace"`: placement decides (`crate::placement`): the shared skill directories for top-level and language skills, the agent's own skill dir for
+///   agent skills
 /// - Any full path (e.g. `"$workspace/.agents/skills"`): resolved as-is
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillDefinition

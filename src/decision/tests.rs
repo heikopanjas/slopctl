@@ -128,7 +128,7 @@ fn test_plan_install_handles_missing_directory_and_changelog_targets()
 #[test]
 fn test_classify_refresh_covers_every_status_and_flag()
 {
-    use RefreshBucket::{Refresh, SkipMerged, SkipModified, UpToDate};
+    use RefreshBucket::{Refresh, SkipMerged, SkipModified, SkipUntracked, UpToDate};
     let rows: &[Row<RefreshBucket>] = &[
         // (status, current, identical, adds_new_owners, force) -> bucket; ownership and identity do not matter to update
         (Unmodified, YES, ANY, ANY, ANY, UpToDate),
@@ -139,7 +139,7 @@ fn test_classify_refresh_covers_every_status_and_flag()
         (Modified, ANY, ANY, ANY, YES, Refresh),
         (Modified, ANY, ANY, ANY, NO, SkipModified),
         (NotTracked, ANY, ANY, ANY, YES, Refresh),
-        (NotTracked, ANY, ANY, ANY, NO, SkipModified),
+        (NotTracked, ANY, ANY, ANY, NO, SkipUntracked),
         (Deleted, ANY, ANY, ANY, ANY, Refresh)
     ];
     for ((status, current, identical, adds, force), expected) in expand(rows)
