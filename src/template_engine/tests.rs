@@ -199,7 +199,6 @@ fn test_install_skills_local_to_cross_client_dir() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
     let workspace_dir = tempfile::TempDir::new()?;
-    let temp_dir = tempfile::TempDir::new()?;
 
     let skill_source = workspace_dir.path().join("test-skill");
     fs::create_dir_all(&skill_source)?;
@@ -207,7 +206,7 @@ fn test_install_skills_local_to_cross_client_dir() -> anyhow::Result<()>
 
     let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
-    let mut run = Resolution { requested: None, temp_path: temp_dir.path(), local_cache_only: false, files: Vec::new() };
+    let mut run = Resolution { requested: None, local_cache_only: false, files: Vec::new() };
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("test-skill".to_string(), source_str)];
@@ -224,7 +223,6 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
     let workspace_dir = tempfile::TempDir::new()?;
-    let temp_dir = tempfile::TempDir::new()?;
 
     let skill_source = workspace_dir.path().join("my-skill");
     fs::create_dir_all(skill_source.join("scripts"))?;
@@ -233,7 +231,7 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
 
     let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
-    let mut run = Resolution { requested: None, temp_path: temp_dir.path(), local_cache_only: false, files: Vec::new() };
+    let mut run = Resolution { requested: None, local_cache_only: false, files: Vec::new() };
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("my-skill".to_string(), source_str)];

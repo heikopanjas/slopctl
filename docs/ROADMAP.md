@@ -21,13 +21,6 @@ with severity, analysis and fix direction; [section 10](SPEC.md#10-target-model)
 describes the model they converge on. Resolved issues stay in the spec and
 are not listed here.
 
-### 2.3 URL skills and identity
-
-- SPEC-05 (P1) `init` downloads URL skills live while `update` reads the
-  cache under a different name
-- SPEC-06 (P2) skill identity by `derive_name` versus discovered name
-- SPEC-26 (P1) `update --skill` matches through unrelated URL skills
-
 ### 2.4 AGENTS.md and protected files
 
 - SPEC-15 (P1) three definitions of customized; CRLF marker
@@ -95,5 +88,6 @@ released changes. The most recent roadmap items to ship were the seven
 refactoring phases of [REFACTOR-PLAN.md](REFACTOR-PLAN.md) (former track 1,
 v23.4.10 to v23.6.0) and the removal of installs into the home directory
 (item 3.1, v24.0.0), item 2.1, one definition of installed (SPEC-31,
-SPEC-38, SPEC-19 and SPEC-46, v24.0.1 to v25.0.0), and item 2.2, skill
-placement as reconciliation (SPEC-20, 21, 23, 24 and 27, v25.0.0).
+SPEC-38, SPEC-19 and SPEC-46, v24.0.1 to v25.0.0), item 2.2, skill
+placement as reconciliation (SPEC-20, 21, 23, 24 and 27, v25.0.0), and item
+2.3, URL skills and identity (SPEC-05, 06 and 26, v25.0.0).

@@ -184,13 +184,12 @@ pub fn apply_layers(
     let baseline_id = templates.id.clone().unwrap_or_else(|| BASELINE_ID.to_string());
     require!(is_valid_system_id(&baseline_id) == true, Err(anyhow::anyhow!("Invalid template system id '{}' in baseline templates.yml", baseline_id)));
 
+    let manifest = SourceManifest::read(config_dir).ok().flatten();
+    let missing = resolve_url_skills(templates, manifest.as_ref().map(|manifest| &manifest.url_skills).unwrap_or(&UrlSkillNames::new()));
+    require!(missing.is_empty() == true || lenient == true, Err(not_cached(&missing)));
     let mut result = TemplateSystems {
-        systems: vec![TemplateSystem {
-            id:       baseline_id.clone(),
-            scope:    None,
-            dir:      config_dir.to_path_buf(),
-            manifest: SourceManifest::read(config_dir).ok().flatten()
-        }],
+        systems: vec![TemplateSystem { id: baseline_id.clone(), scope: None, dir: config_dir.to_path_buf(), manifest }],
+        warnings: missing.iter().map(|source| format!("Skipping skill '{}': it is not cached; run 'slopctl templates --update'", source)).collect(),
         ..Default::default()
     };
     record_contributors(&mut result.contributors, templates, &baseline_id);
@@ -249,9 +248,10 @@ fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(Te
         config.version == baseline_version,
         Err(anyhow::anyhow!("template layer '{}' uses templates.yml version {}, the baseline uses {}", spec.id, config.version, baseline_version))
     );
-    bom::require_unique_skill_sources(&config).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
-
-    rebase_layer(&mut config, dir, &manifest).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
+    // Names are checked after the rewrite, so a URL skill counts under its discovered name (SPEC-06).
+    rebase_layer(&mut config, dir, &manifest)
+        .and_then(|()| bom::require_unique_skill_sources(&config))
+        .map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
     let agents = if dir.join(AGENT_DEFAULTS_FILE).is_file() == true
     {
         Some(agent_defaults::load_agent_catalog_from_dir(dir).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?)
@@ -262,6 +262,39 @@ fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(Te
     };
 
     Ok((config, agents, manifest))
+}
+
+/// Replaces every URL skill by its cached copies, one definition `skills/<name>` per skill the URL yielded
+///
+/// After a fetch every URL skill is a local cached skill under its discovered name (SPEC-05), so
+/// `init`, `update` and `merge` read only the cache, and every name check sees the installed name
+/// (SPEC-06). Returns the URL sources the manifest does not list; their definitions are dropped.
+pub(crate) fn resolve_url_skills(config: &mut TemplateConfig, url_skills: &UrlSkillNames) -> Vec<String>
+{
+    let mut missing = Vec::new();
+    for skills in config.skill_lists_mut()
+    {
+        let mut resolved = Vec::with_capacity(skills.len());
+        for skill in skills.drain(..)
+        {
+            match url_skills.get(&skill.source)
+            {
+                | Some(names) => resolved.extend(names.iter().map(|name| SkillDefinition { source: format!("skills/{}", name), target: skill.target.clone() })),
+                | None if github::is_url(&skill.source) == true => missing.push(skill.source),
+                | None => resolved.push(skill)
+            }
+        }
+        *skills = resolved;
+    }
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+/// The error for URL skills a catalog lists but its cache does not hold
+fn not_cached(missing: &[String]) -> anyhow::Error
+{
+    anyhow::anyhow!("skill '{}' is not cached; run 'slopctl templates --update'", missing.join("', '"))
 }
 
 /// Rewrites every source of a layer catalog to an absolute path inside the layer cache
@@ -279,28 +312,11 @@ fn rebase_layer(config: &mut TemplateConfig, dir: &Path, manifest: &SourceManife
         main.source = rebase_file_source(&main.source, dir)?;
     }
 
-    for skills in config.skill_lists_mut()
+    let missing = resolve_url_skills(config, &manifest.url_skills);
+    require!(missing.is_empty() == true, Err(not_cached(&missing)));
+    for skill in config.skill_lists_mut().into_iter().flatten()
     {
-        let mut rebased = Vec::with_capacity(skills.len());
-        for skill in skills.drain(..)
-        {
-            if github::is_url(&skill.source) == true
-            {
-                let names = manifest
-                    .url_skills
-                    .get(&skill.source)
-                    .ok_or_else(|| anyhow::anyhow!("skill '{}' is not cached; run 'slopctl templates --update'", skill.source))?;
-                for name in names
-                {
-                    rebased.push(SkillDefinition { source: rebase_source(&format!("skills/{}", name), dir)?, target: skill.target.clone() });
-                }
-            }
-            else
-            {
-                rebased.push(SkillDefinition { source: rebase_source(&skill.source, dir)?, target: skill.target });
-            }
-        }
-        *skills = rebased;
+        skill.source = rebase_source(&skill.source, dir)?;
     }
     Ok(())
 }

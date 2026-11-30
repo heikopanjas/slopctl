@@ -293,8 +293,12 @@ fn test_remove_lang_removes_empty_url_skill_root() -> anyhow::Result<()>
     let data_dir = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
 
-    let yaml = "version: 5\nlanguages:\n  Rust++:\n    skills:\n      - source: https://example.com/fake/repo/tree/main/skills/fake-remote-skill\n";
-    fs::write(data_dir.path().join("templates.yml"), yaml)?;
+    let url = "https://example.com/fake/repo/tree/main/skills/fake-remote-skill";
+    fs::write(data_dir.path().join("templates.yml"), format!("version: 5\nlanguages:\n  Rust++:\n    skills:\n      - source: {url}\n"))?;
+    // The URL skill is loaded as its cached copy, named as the manifest records.
+    let mut manifest = crate::template_layer::SourceManifest::default();
+    manifest.url_skills.insert(url.to_string(), vec!["fake-remote-skill".to_string()]);
+    manifest.write(data_dir.path())?;
     write_synthetic_agent_defaults(data_dir.path(), &[("bogus", true, None, None)])?;
 
     let skill_dir = workspace.path().join(".agents/skills/fake-remote-skill");

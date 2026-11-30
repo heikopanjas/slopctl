@@ -484,8 +484,14 @@ fn cache_url_skill(manager: &TemplateManager, dest: &Path, tarballs: &mut RepoTa
     let mut names = Vec::new();
     for (skill_name, skill_path) in github::discover_skills_at(repo_root, &parsed, source, &manager.ui)
     {
+        // A skill is identified by its discovered name; two skills with one name would overwrite each other (SPEC-06).
+        let cached = dest.join("skills").join(&skill_name);
+        if cached.exists() == true
+        {
+            return Err(anyhow::anyhow!("skill '{}' from {} has the same name as another skill of the catalog; rename one of them", skill_name, source));
+        }
         manager.ui.progress(&format!("Caching skill '{}'... ", skill_name.green()));
-        github::copy_skill_tree(&skill_path, &dest.join("skills").join(&skill_name))?;
+        github::copy_skill_tree(&skill_path, &cached)?;
         manager.ui.done(true);
         names.push(skill_name);
     }

@@ -2888,6 +2888,8 @@ fn test_list_global_shows_agents_languages_skills_and_installed_extras() -> anyh
     let with_agent_skill =
         original.replace("  foobar: {}\n", "  foobar:\n    skills:\n      - source: skills/git-workflow\n      - source: 'https://github.com/bogus/skills'\n");
     fs::write(&catalog, with_agent_skill)?;
+    fixture.record_url_skill("https://github.com/bogus/skills", &["bogus-remote"])?;
+    fixture.record_url_skill("https://github.com/bogus/skills/tree/main/remote", &["remote"])?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     let manager = fixture.manager();
 
@@ -2949,6 +2951,16 @@ impl IntegrationFixture
         fs::create_dir_all(&dir)?;
         fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\n---\n# {name}\n"))?;
         Ok(())
+    }
+
+    /// Records the skills a URL yielded in the baseline manifest and caches them, as `templates --update` does
+    fn record_url_skill(&self, url: &str, names: &[&str]) -> anyhow::Result<()>
+    {
+        let dir = self.config_dir.path();
+        let mut manifest = crate::template_layer::SourceManifest::read(dir)?.unwrap_or_default();
+        manifest.url_skills.insert(url.to_string(), names.iter().map(|name| name.to_string()).collect());
+        manifest.write(dir)?;
+        names.iter().try_for_each(|name| self.cache_skill(name))
     }
 
     fn init_with(&self, options: UpdateOptions) -> anyhow::Result<()>
@@ -3013,9 +3025,10 @@ fn test_userprofile_targets_and_skill_dirs_are_rejected() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_init_downloads_url_file_sources_and_url_skills() -> anyhow::Result<()>
+fn test_init_downloads_url_files_but_installs_url_skills_from_the_cache() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
+    let remote_skill = "https://github.com/user/repo/tree/main/skills/remote-skill";
     fixture.edit_catalog(|catalog| {
         catalog
             .replace(
@@ -3024,35 +3037,34 @@ fn test_init_downloads_url_file_sources_and_url_skills() -> anyhow::Result<()>
             )
             .replace(
                 "skills:\n  - source: 'skills/git-workflow'\n",
-                "skills:\n  - source: 'skills/git-workflow'\n  - source: 'https://github.com/user/repo/tree/main/skills/remote-skill'\n  - source: 'https://github.com/user/empty'\n"
+                &format!("skills:\n  - source: 'skills/git-workflow'\n  - source: '{remote_skill}'\n  - source: 'https://github.com/user/empty'\n")
             )
     })?;
+    fixture.record_url_skill(remote_skill, &["remote-skill"])?;
+    fixture.record_url_skill("https://github.com/user/empty", &[])?;
     let mut server = mockito::Server::new();
     let _file = server.mock("GET", "/user/repo/main/remote.md").with_body("# Remote\n").create();
-    let _skills = server
-        .mock("GET", "/repos/user/repo/tarball/main")
-        .with_body(crate::test_support::github_tarball_at("skills/remote-skill/SKILL.md", b"# Remote skill\n"))
-        .create();
-    let _empty = server.mock("GET", "/repos/user/empty/tarball/main").with_body(crate::test_support::github_tarball_at("README.md", b"# Empty\n")).create();
     let mut manager = fixture.manager();
     manager.github = crate::test_support::mock_github(&server);
     let workspace = fixture.workspace().path().to_path_buf();
 
+    // Regression (SPEC-05): init downloaded URL skills live although the cache held them.
     manager.init(&init_options(Some("fake"), Some("Rust++")))?;
     assert_eq!(fs::read_to_string(workspace.join("REMOTE.md"))?, "# Remote\n");
-    assert!(workspace.join(".agents/skills/remote-skill/SKILL.md").is_file() == true);
+    assert!(workspace.join(".agents/skills/remote-skill/SKILL.md").is_file() == true, "the URL skill comes from the cache, under its own name");
 
-    // Refreshing from the cache: a cached URL skill can be selected, a URL file cannot
-    fixture.cache_skill("remote-skill")?;
-    fixture.cache_skill("empty")?;
+    // Refreshing from the cache: a URL skill is selected by its name (SPEC-26), a URL file cannot be refreshed
     manager.update_partial(&[], &["remote-skill".to_string()], Some("Rust++"), Some("fake"), true, false)?;
     assert!(manager.update_partial(&["REMOTE.md".to_string()], &[], Some("Rust++"), Some("fake"), true, false).is_err() == true);
     fs::remove_file(fixture.config_dir.path().join("rpp-format.toml"))?;
     let missing = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), Some("fake"), true, false);
     assert!(missing.is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
 
-    // Offline, the URL file is only a warning but the URL skill fails the install
-    assert!(fixture.manager().init(&UpdateOptions { force: true, ..init_options(Some("fake"), Some("Rust++")) }).is_err() == true);
+    // Offline, the URL file is only a warning; the URL skill needs no network
+    fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 167\n")?;
+    fs::remove_dir_all(workspace.join(".agents/skills/remote-skill"))?;
+    fixture.manager().init(&UpdateOptions { force: true, ..init_options(Some("fake"), Some("Rust++")) })?;
+    assert!(workspace.join(".agents/skills/remote-skill/SKILL.md").is_file() == true);
     Ok(())
 }
 
@@ -3374,28 +3386,29 @@ fn test_skills_from_urls_need_github_and_the_cache() -> anyhow::Result<()>
     fixture.edit_catalog(|catalog| {
         catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n  - source: 'https://example.com/skill'\n")
     })?;
-    assert!(fixture.init_force(Some("fake"), Some("Rust++")).is_err_and(|e| e.to_string().contains("Invalid GitHub URL for skill")) == true);
-    assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string().contains("not found in local template cache")) == true);
+    // A URL skill the cache does not hold fails every strict load (SPEC-05)
+    let not_cached = "skill 'https://example.com/skill' is not cached; run 'slopctl templates --update'";
+    assert!(fixture.init_force(Some("fake"), Some("Rust++")).is_err_and(|e| e.to_string() == not_cached) == true);
+    assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string() == not_cached) == true);
     Ok(())
 }
 
 #[test]
-fn test_hydration_reports_language_skills_it_cannot_download() -> anyhow::Result<()>
+fn test_uncached_url_skills_fail_strict_loads_and_are_skipped_by_lenient_ones() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.edit_catalog(|catalog| {
         catalog.replace(
             "    skills:\n      - source: 'skills/rpp-coding-conventions'\n", "    skills:\n      - source: 'https://github.com/user/repo/tree/main/rpp-remote'\n"
         )
     })?;
-    let mut server = mockito::Server::new();
-    let _skills = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("rpp-remote/SKILL.md", b"# Remote\n")).create();
-    let mut manager = fixture.manager();
-    manager.github = crate::test_support::mock_github(&server);
-    manager.init(&init_options(Some("fake"), Some("Rust++")))?;
 
-    // Adding the native-only agent offline hydrates the language skill from its URL
-    assert!(fixture.manager().init(&init_options(Some("bogus"), None)).is_err() == true);
+    assert!(fixture.init(Some("bogus"), None).is_err_and(|e| e.to_string().contains("is not cached; run 'slopctl templates --update'")) == true);
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.status(false)?;
+    assert!(captured.err.text().contains("Skipping skill 'https://github.com/user/repo/tree/main/rpp-remote'") == true, "{}", captured.err.text());
     Ok(())
 }
 
@@ -3655,5 +3668,27 @@ fn test_remove_reconciles_an_agent_that_left_only_skill_copies() -> anyhow::Resu
 
     assert_eq!(skill_copies(&workspace), copies_in(".bogus/skills", &RUST_SKILLS), "no installed agent reads .agents/skills any more");
     assert_eq!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.get_installed_agents(), vec!["bogus".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn test_init_merges_identical_file_entries_and_skips_missing_sources() -> anyhow::Result<()>
+{
+    // Rust++ and an integration both ship .rpp.toml from the same source; a missing source is skipped.
+    let fixture = IntegrationFixture::new()?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replace(
+            "integration:\n  git:\n    files:\n",
+            "integration:\n  git:\n    files:\n      - source: rpp-format.toml\n        target: '$workspace/.rpp.toml'\n      - source: missing.md\n        target: \
+             '$workspace/MISSING.md'\n"
+        )
+    })?;
+    let workspace = fixture.workspace().path().to_path_buf();
+
+    fixture.init(Some("fake"), Some("Rust++"))?;
+
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_metadata(&workspace.join(".rpp.toml")).map(|meta| meta.lang.clone()), Some(vec!["Rust++".to_string()]), "one entry, owned by the language");
+    assert!(workspace.join("MISSING.md").exists() == false);
     Ok(())
 }

@@ -236,12 +236,16 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 >
 >
 > **Proposal.** Apply the manifest-based URL rewrite (`template_layer.rs:285-311`) to the baseline too. After a fetch, every URL skill is a local cached skill with its discovered name. `init`, `update` and `merge` MUST read only the cache.
+>
+> **Resolved in v25.0.0.** `template_layer::resolve_url_skills` rewrites the URL skills of the baseline as well as of layers to their cached copies (`skills/<name>`, from the manifest's `url_skills`) when the catalogs load. `init`, `update` and `merge` read only the cache; the engine's download path for skills is gone. A URL skill the cache does not hold fails a strict load with a `templates --update` hint and is skipped with a warning by a lenient one. `test_init_downloads_url_files_but_installs_url_skills_from_the_cache`.
 
 > <a id="spec-06"></a>**SPEC-06** · P2 · skill identity
 >
 > **Problem.** The uniqueness check and layer settling compare `derive_name` (`bom.rs:334`, `template_layer.rs:409`). The installed name is the discovered directory name. A URL skill whose discovered name differs can collide with a local skill undetected, and in the cache it overwrites the bundled `skills/<name>` because URL skills are cached after local ones (`download_manager.rs:162-168`). A `SKILL.md` at a repository root is named after the tarball's top-level directory (`owner-repo-<sha>`), so its name changes with every commit.
 >
 > **Proposal.** A skill's identity is its discovered directory name, resolved at fetch time and stored in the manifest. Uniqueness and layer settling use that name. A cache collision between a URL skill and a local skill is a fetch error. A root-level `SKILL.md` is named from its `name` frontmatter.
+>
+> **Resolved in v25.0.0.** The rewrite runs before the uniqueness check and layer settling, so both see discovered names (`test_apply_layers_checks_layer_skill_names_after_resolving_urls`). `cache_url_skill` fails the fetch when a discovered name already exists in the cache. A root-level `SKILL.md` is named from its `name` frontmatter, or after the repository.
 
 > <a id="spec-07"></a>**SPEC-07** · P2 · agent and model catalogs
 >
@@ -566,6 +570,8 @@ Owners are informational: they record who needs the copy and are replaced on eve
 > **Problem.** In partial mode a URL skill definition matches any requested name that exists anywhere in `<cache>/skills/` (`skill_definition_matches_partial`, `template_engine.rs:687-707`). In a Swift workspace with a URL skill in Swift's list, `update --skill git-workflow` also resolves through Swift and records `lang: swift` on `git-workflow`. `remove --lang swift` can then delete it.
 >
 > **Proposal.** Fixed by [SPEC-05](#spec-05): once URL skills are rewritten to named local skills at fetch time, matching is by name only.
+>
+> **Resolved in v25.0.0** with [SPEC-05](#spec-05): `skill_pairs` matches requested skills by name only.
 
 > <a id="spec-27"></a>**SPEC-27** · P2 · skill variants
 >
@@ -1145,7 +1151,7 @@ All issues are open unless marked resolved.
 | [SPEC-25](#spec-25) | P0 | `$userprofile` | workspace `remove` deletes global skills | **resolved**: deletion in v23.3.8, routing closed in v24.0.0 by removing `$userprofile` |
 | [SPEC-39](#spec-39) | P0 | remove | deletes untracked and modified user files | **resolved in v23.3.5** |
 | [SPEC-01](#spec-01) | P1 | config | malformed config silently ignored | hard error |
-| [SPEC-05](#spec-05) | P1 | URL skills | `init` downloads live, `update` reads cache by wrong name | rewrite baseline URL skills at fetch |
+| [SPEC-05](#spec-05) | P1 | URL skills | `init` downloads live, `update` reads cache by wrong name | **resolved in v25.0.0** |
 | [SPEC-12](#spec-12) | P1 | ownership | `ref_count 0` means shared and unknown | `workspace` owner, `user` origin |
 | [SPEC-14](#spec-14) | P1 | atomicity | tracker saved once; unrecord before delete | write then record |
 | [SPEC-15](#spec-15) | P1 | AGENTS.md | three definitions of customized; CRLF marker | two-hash status |
@@ -1157,7 +1163,7 @@ All issues are open unless marked resolved.
 | [SPEC-21](#spec-21) | P1 | skills | native copies have no agent owner; delete by location | **resolved in v25.0.0** |
 | [SPEC-23](#spec-23) | P1 | remove | cross-client-only agent wipes `.agents/skills` | **resolved in v25.0.0** |
 | [SPEC-24](#spec-24) | P1 | skills | hydration covers one case, fails on dropped language | **resolved in v25.0.0** |
-| [SPEC-26](#spec-26) | P1 | update | `--skill` matches through unrelated URL skills | fetch-time names |
+| [SPEC-26](#spec-26) | P1 | update | `--skill` matches through unrelated URL skills | **resolved in v25.0.0** |
 | [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | **resolved in v24.0.1** |
 | [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
 | [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | duplicate-target check |
@@ -1169,7 +1175,7 @@ All issues are open unless marked resolved.
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | validate |
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | clap conflicts |
 | [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | reject |
-| [SPEC-06](#spec-06) | P2 | skills | identity by `derive_name` vs discovered name | discovered name |
+| [SPEC-06](#spec-06) | P2 | skills | identity by `derive_name` vs discovered name | **resolved in v25.0.0** |
 | [SPEC-07](#spec-07) | P2 | catalogs | no git for agents/models; never refreshed | `CatalogSource` everywhere |
 | [SPEC-08](#spec-08) | P2 | verify | unreachable handling and freshness differ | unify |
 | [SPEC-09](#spec-09) | P2 | list | language and agent skills listed twice | group by list |
@@ -1195,6 +1201,6 @@ All issues are open unless marked resolved.
 1. **Stop data loss.** [SPEC-10](#spec-10) (done), [SPEC-39](#spec-39) (done), [SPEC-25](#spec-25) (done), [SPEC-22](#spec-22) (done), [SPEC-11](#spec-11) (done), [SPEC-48](#spec-48) (done). Each can ship alone.
 2. **One definition of installed** (10.1): [SPEC-19](#spec-19) (done), [SPEC-46](#spec-46) (done), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38) (done).
 3. **Skill placement** (10.2), done in v25.0.0: [SPEC-18](#spec-18), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27).
-4. **URL skills and identity**: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).
+4. **URL skills and identity**, done in v25.0.0: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).
 5. **AGENTS.md**: [SPEC-15](#spec-15), [SPEC-16](#spec-16), [SPEC-17](#spec-17), [SPEC-36](#spec-36).
 6. Everything else, P1 before P2.

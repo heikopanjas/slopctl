@@ -404,10 +404,17 @@ fn print_template_systems(ui: &Ui, catalogs: &EffectiveCatalogs)
 fn skill_source_label(skill: &bom::SkillDefinition, catalogs: &EffectiveCatalogs) -> String
 {
     let layered = catalogs.systems.systems.len() > 1;
+    // URL skills are loaded as their cached copies; the manifests remember which names came from a URL.
+    let from_url = catalogs
+        .systems
+        .systems
+        .iter()
+        .filter_map(|system| system.manifest.as_ref())
+        .any(|manifest| manifest.url_skills.values().flatten().any(|name| name == skill.derive_name()));
     match catalogs.origin_of(std::path::Path::new(&skill.source)).filter(|_| layered == true)
     {
         | Some(origin) => format!("[{}]", origin),
-        | None if crate::github::is_url(&skill.source) == true => "(GitHub)".to_string(),
+        | None if from_url == true => "(GitHub)".to_string(),
         | None => "(local)".to_string()
     }
 }
