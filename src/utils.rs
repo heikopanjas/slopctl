@@ -131,12 +131,80 @@ pub(crate) fn write_file_with_mkdir(path: &Path, content: impl AsRef<[u8]>) -> i
     fs::create_dir_all(path.with_file_name("")).and_then(|()| fs::write(path, content))
 }
 
-/// Normalizes a path to its canonical form for comparisons and map lookups
+/// Normalizes a path lexically for comparisons and map lookups
 ///
-/// Falls back to the original path if canonicalization fails (e.g. the file doesn't exist yet).
+/// The path is made absolute and `.` and `..` components are folded, without touching the
+/// filesystem. Symlinks are deliberately not resolved (SPEC-49): `CLAUDE.md` linked to
+/// `AGENTS.md` stays its own target, so its template is never keyed as AGENTS.md. An empty path
+/// is returned unchanged.
 pub fn normalize_path(path: &Path) -> PathBuf
 {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut normalized = PathBuf::new();
+    // `components` already drops `.` from an absolute path; only `..` is left to fold.
+    for component in absolute.components()
+    {
+        match component
+        {
+            | std::path::Component::ParentDir =>
+            {
+                normalized.pop();
+            }
+            | other => normalized.push(other)
+        }
+    }
+    normalized
+}
+
+/// SHA-256 over every file below `dir`: each relative path (with `/`) and content, in path order
+///
+/// Records the state of a local catalog, so `--verify` notices a change to any of its files (SPEC-08).
+///
+/// # Errors
+///
+/// Returns an error if the directory or a file cannot be read
+pub fn hash_tree(dir: &Path) -> Result<String>
+{
+    use sha2::{Digest, Sha256};
+
+    let mut files = Vec::new();
+    let mut hasher = Sha256::new();
+    // A file listed a moment ago can be read; listing and reading share one error path.
+    collect_files_recursive(dir, &mut files).and_then(|()| {
+        let mut entries: Vec<(String, &PathBuf)> =
+            files.iter().map(|file| (file.strip_prefix(dir).unwrap_or(file).to_string_lossy().replace('\\', "/"), file)).collect();
+        entries.sort();
+        entries
+            .into_iter()
+            .try_for_each(|(relative, file)| {
+                fs::read(file).map(|content| {
+                    hasher.update(relative.as_bytes());
+                    hasher.update([0]);
+                    hasher.update(content);
+                    hasher.update([0]);
+                })
+            })
+            .map_err(anyhow::Error::from)
+    })?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Resolves a path through the filesystem, or returns it unchanged when that fails
+///
+/// Only for the identity of a directory such as the workspace, spelled differently through a
+/// symlinked parent or a Windows short name. Targets are compared with [`normalize_path`], which
+/// never resolves a link.
+pub fn canonical_path(path: &Path) -> PathBuf
+{
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// True when `path` itself is a symbolic link, whether or not its target exists
+///
+/// slopctl never writes through a link at a target: the user chose to link that file (SPEC-49).
+pub fn is_symlink(path: &Path) -> bool
+{
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }
 
 /// Renders `target` relative to `workspace` for display; paths outside it stay absolute
@@ -365,6 +433,17 @@ pub trait Prompt
     ///
     /// Returns an error if the question cannot be shown or the answer cannot be read
     fn confirm(&mut self, question: &str) -> Result<bool>;
+}
+
+/// Prompt that answers every question with yes without showing it (`--yes`)
+pub struct AssumeYes;
+
+impl Prompt for AssumeYes
+{
+    fn confirm(&mut self, _question: &str) -> Result<bool>
+    {
+        Ok(true)
+    }
 }
 
 /// Prompt that writes questions to `output` and reads one answer line per question from `input`

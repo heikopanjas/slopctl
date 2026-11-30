@@ -7,24 +7,27 @@ use std::{
 
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
+use super::{TemplateManager, scope::catalog_skill_names};
 use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
-    bom::{self, BillOfMaterials, TemplateConfig},
-    file_tracker::FileTracker,
-    template_engine::{self, AGENTS_MD},
+    bom,
+    file_tracker::{FileStatus, FileTracker},
+    template_engine::AGENTS_MD,
     ui::{Mark, Ui},
-    utils::{normalize_path, plural, sorted_keys}
+    utils::{plural, sorted_keys}
 };
 
 impl TemplateManager
 {
-    pub(super) fn installed_agent_names(&self, workspace: &std::path::Path) -> Result<Vec<String>>
+    /// Agents whose marker directory exists in the workspace, whether slopctl installed them or not
+    ///
+    /// Markers are hints only; `status` shows the ones that are not installed (SPEC-46).
+    fn detected_agent_names(&self) -> Result<Vec<String>>
     {
         // Detection only needs the agent catalog, so a missing templates.yml is tolerated.
         let catalogs = self.catalogs_lenient()?;
-        Ok(agent_defaults::detect_all_installed_agents_from_catalog(&catalogs.agents, workspace))
+        Ok(agent_defaults::detect_agents_by_markers(&catalogs.agents, &self.workspace))
     }
 
     /// Returns installed skill names from existing FileTracker entries.
@@ -39,29 +42,15 @@ impl TemplateManager
             .collect()
     }
 
-    /// Collects the deduplicated set of slopctl-managed workspace files
+    /// Collects the slopctl-managed workspace files: every tracked file that exists, sorted
     ///
-    /// Merges candidates from the Bill of Materials, the FileTracker, and the main
-    /// AGENTS.md path. Every candidate is canonicalized before deduplication so the
-    /// same file collected from different sources (BoM `./x`, tracker `x`, absolute
-    /// AGENTS.md) collapses to a single entry rather than surviving as distinct
-    /// spellings. Only files that exist on disk are included; the result is sorted.
-    fn collect_managed_files(current_dir: &Path, templates: Option<&TemplateConfig>, file_tracker: &FileTracker, agents_md_path: &Path) -> Vec<PathBuf>
+    /// Only the tracker counts; a catalog file the user or an agent app wrote is not managed
+    /// (SPEC-46).
+    fn collect_managed_files(current_dir: &Path, file_tracker: &FileTracker) -> Vec<PathBuf>
     {
-        let mut managed_files: Vec<PathBuf> = Vec::new();
-        if let Some(bom) = templates.map(BillOfMaterials::from_template_config)
-        {
-            for agent_name in bom.get_agent_names()
-            {
-                managed_files.extend(bom.get_agent_files(&agent_name).into_iter().flatten().cloned());
-            }
-        }
-        managed_files.extend(file_tracker.get_entries().into_iter().map(|(path, _)| path));
-        managed_files.push(agents_md_path.to_path_buf());
-
         // Relative tracker keys resolve against the workspace; only files that exist are managed.
         let mut normalized: Vec<PathBuf> =
-            managed_files.iter().map(|file| current_dir.join(file)).filter(|file| file.exists() == true).map(|file| normalize_path(&file)).collect();
+            file_tracker.get_entries().into_iter().map(|(file, _)| current_dir.join(file)).filter(|file| file.exists() == true).collect();
         normalized.sort();
         normalized.dedup();
         normalized
@@ -72,7 +61,7 @@ impl TemplateManager
     /// Displays the current state of slopctl in the project:
     /// - Global template status (downloaded, location)
     /// - AGENTS.md status (exists, customized)
-    /// - Installed agents (detected by checking for their files)
+    /// - Installed agents and languages (tracker owners), and agents detected by their marker directory that are not installed
     /// - Installed skills (from FileTracker ownership records)
     /// - All slopctl managed files in current directory (verbose only)
     ///
@@ -125,30 +114,36 @@ impl TemplateManager
 
         // AGENTS.md status
         self.ui.heading("Project Status:");
+        // The workspace was searched upward from the current directory (SPEC-50).
+        if self.require_workspace().is_ok() == true
+        {
+            self.ui.item(Mark::Ok, &format!("Workspace: {}", current_dir.display().to_string().yellow()));
+        }
+        else
+        {
+            self.ui.item(Mark::Skip, &format!("No slopctl workspace here or above; 'slopctl init' creates one in {}", current_dir.display().to_string().yellow()));
+        }
         let agents_md_path = current_dir.join(AGENTS_MD);
+        let file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
         if agents_md_path.exists() == true
         {
-            let customized = template_engine::is_file_customized(&agents_md_path).unwrap_or(false);
-            if customized == true
+            // Customized means changed since slopctl wrote it, as for every file (SPEC-15); a file
+            // that cannot be read counts as customized.
+            let note = match file_tracker.check_modification(&agents_md_path).unwrap_or(FileStatus::Modified)
             {
-                self.ui.item(Mark::Ok, &format!("AGENTS.md: {} (customized)", "exists".green()));
-            }
-            else
-            {
-                self.ui.item(Mark::Ok, &format!("AGENTS.md: {} (from template)", "exists".yellow()));
-            }
+                | FileStatus::Unmodified | FileStatus::Deleted => "from template",
+                | FileStatus::Modified | FileStatus::Merged => "customized",
+                | FileStatus::NotTracked => "not installed by slopctl"
+            };
+            self.ui.item(Mark::Ok, &format!("AGENTS.md: {} ({})", "exists".green(), note));
         }
         else
         {
             self.ui.item(Mark::Skip, &format!("AGENTS.md: {}", "not found".yellow()));
         }
 
-        let file_tracker = FileTracker::open(current_dir, &self.ui, self.now)?;
-
-        // Detect installed agents via AgentDefaults markers. Some agents install
-        // only marker directories and skills, so BoM file checks are insufficient.
-        let installed_agents = self.installed_agent_names(current_dir)?;
-
+        // Installed means owning a tracker entry; a marker directory is only a hint (SPEC-46).
+        let installed_agents = file_tracker.get_installed_agents();
         if installed_agents.is_empty() == false
         {
             self.ui.item(Mark::Ok, &format!("Installed agents: {}", installed_agents.join(", ").green()));
@@ -156,6 +151,11 @@ impl TemplateManager
         else
         {
             self.ui.item(Mark::Skip, "No agents installed");
+        }
+        let detected: Vec<String> = self.detected_agent_names()?.into_iter().filter(|name| installed_agents.contains(name) == false).collect();
+        if detected.is_empty() == false
+        {
+            self.ui.item(Mark::Info, &format!("Detected, not installed: {} (use 'slopctl init --agent <agent>' to install)", detected.join(", ").yellow()));
         }
 
         // Installed languages (from FileTracker ownership metadata)
@@ -186,19 +186,16 @@ impl TemplateManager
 
         if verbose == true
         {
-            let catalogs = self.catalogs().ok();
-            let managed_files = Self::collect_managed_files(current_dir, catalogs.as_ref().map(|c| &c.templates), &file_tracker, &agents_md_path);
+            let managed_files = Self::collect_managed_files(current_dir, &file_tracker);
 
             self.ui.blank();
-
-            let canonical_dir = normalize_path(current_dir);
 
             if managed_files.is_empty() == false
             {
                 self.ui.heading("Managed Files:");
                 for file in &managed_files
                 {
-                    let display_path = file.strip_prefix(&canonical_dir).unwrap_or(file);
+                    let display_path = file.strip_prefix(current_dir).unwrap_or(file);
                     self.ui.line(&format!("  • {}", display_path.display().to_string().yellow()));
                 }
             }
@@ -239,6 +236,7 @@ impl TemplateManager
         let catalogs = self.catalogs()?;
         let config = &catalogs.templates;
         let layered = catalogs.systems.systems.len() > 1;
+        let file_tracker = FileTracker::open(&self.workspace, &self.ui, self.now)?;
 
         if layered == true
         {
@@ -254,11 +252,11 @@ impl TemplateManager
         else
         {
             let agents = sorted_keys(&config.agents);
-            let installed_agents: BTreeSet<String> = agent_defaults::detect_all_installed_agents_from_catalog(&catalogs.agents, &self.workspace).into_iter().collect();
+            let installed_agents = file_tracker.get_installed_agents();
 
             for agent_name in agents
             {
-                let is_installed = installed_agents.contains(agent_name);
+                let is_installed = installed_agents.iter().any(|installed| installed == agent_name);
 
                 let skill_count = config.agents.get(agent_name).map_or(0, |c| c.skills.len());
 
@@ -287,6 +285,20 @@ impl TemplateManager
             }
         }
         self.ui.blank();
+
+        // Skills are listed under the list that defines them and marked when copies exist (SPEC-09).
+        let installed_skills: BTreeSet<String> =
+            file_tracker.get_entries_by_category("skill").iter().filter_map(|(path, _)| Self::extract_skill_name_from_path(path)).collect();
+        let installed_mark = |name: &str| {
+            if installed_skills.contains(name) == true
+            {
+                " (installed)"
+            }
+            else
+            {
+                ""
+            }
+        };
 
         self.ui.heading("Available Languages:");
         for lang_name in sorted_keys(&config.languages)
@@ -323,13 +335,10 @@ impl TemplateManager
 
             for skill in &resolved_skills
             {
-                self.ui.line(&format!("    {} {} {}", "•".blue(), skill.derive_name(), skill_source_label(skill, &catalogs).dimmed()));
+                let label = format!("{}{}", skill_source_label(skill, &catalogs), installed_mark(skill.derive_name()));
+                self.ui.line(&format!("    {} {} {}", "•".blue(), skill.derive_name(), label.dimmed()));
             }
         }
-
-        // Collect template-defined skill names for deduplication against installed
-        // skills that came from older templates or previous slopctl versions.
-        let mut template_skill_names: BTreeSet<String> = BTreeSet::new();
 
         if config.skills.is_empty() == false
         {
@@ -337,33 +346,21 @@ impl TemplateManager
             self.ui.heading("Available Skills:");
             for skill in &config.skills
             {
-                template_skill_names.insert(skill.derive_name().to_string());
-                self.ui.line(&format!("  • {} {}", skill.derive_name(), skill_source_label(skill, &catalogs).dimmed()));
+                let label = format!("{}{}", skill_source_label(skill, &catalogs), installed_mark(skill.derive_name()));
+                self.ui.line(&format!("  • {} {}", skill.derive_name(), label.dimmed()));
             }
         }
 
-        // Show installed skills not in the current template config.
+        // Installed skills no list of the catalog defines any more, e.g. from older templates.
+        let catalog_names = catalog_skill_names(config);
+        let orphans: Vec<&String> = installed_skills.iter().filter(|name| catalog_names.contains(*name) == false).collect();
+        if orphans.is_empty() == false
         {
-            let file_tracker = FileTracker::open(&self.workspace, &self.ui, self.now)?;
-            let skill_entries = file_tracker.get_entries_by_category("skill");
-
-            let external_names: BTreeSet<String> = skill_entries
-                .iter()
-                .filter_map(|(path, _)| Self::extract_skill_name_from_path(path))
-                .filter(|name| template_skill_names.contains(name) == false)
-                .collect();
-
-            if external_names.is_empty() == false
+            self.ui.blank();
+            self.ui.heading("Installed Skills Not in the Catalog:");
+            for name in orphans
             {
-                if template_skill_names.is_empty() == true
-                {
-                    self.ui.blank();
-                    self.ui.heading("Installed Skills:");
-                }
-                for name in &external_names
-                {
-                    self.ui.line(&format!("  • {} {}", name, "(installed)".dimmed()));
-                }
+                self.ui.line(&format!("  • {} {}", name, "(installed)".dimmed()));
             }
         }
 
@@ -408,10 +405,17 @@ fn print_template_systems(ui: &Ui, catalogs: &EffectiveCatalogs)
 fn skill_source_label(skill: &bom::SkillDefinition, catalogs: &EffectiveCatalogs) -> String
 {
     let layered = catalogs.systems.systems.len() > 1;
+    // URL skills are loaded as their cached copies; the manifests remember which names came from a URL.
+    let from_url = catalogs
+        .systems
+        .systems
+        .iter()
+        .filter_map(|system| system.manifest.as_ref())
+        .any(|manifest| manifest.url_skills.values().flatten().any(|name| name == skill.derive_name()));
     match catalogs.origin_of(std::path::Path::new(&skill.source)).filter(|_| layered == true)
     {
         | Some(origin) => format!("[{}]", origin),
-        | None if crate::github::is_url(&skill.source) == true => "(GitHub)".to_string(),
+        | None if from_url == true => "(GitHub)".to_string(),
         | None => "(local)".to_string()
     }
 }

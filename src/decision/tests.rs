@@ -63,7 +63,9 @@ fn test_plan_install_covers_every_status_and_flag()
     let rows: &[Row<std::result::Result<PlannedFileActionKind, InstallConflict>>] = &[
         // (status, current, identical, adds_new_owners, force) -> decision
         (NotTracked, ANY, YES, ANY, ANY, Ok(RefreshTracker)),
-        (NotTracked, ANY, NO, ANY, ANY, Err(InstallConflict::Untracked)),
+        // Regression (SPEC-41): init --force refused untracked files that update --force replaces.
+        (NotTracked, ANY, NO, ANY, YES, Ok(Copy)),
+        (NotTracked, ANY, NO, ANY, NO, Err(InstallConflict::Untracked)),
         (Unmodified, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
         (Unmodified, NO, ANY, YES, ANY, Err(InstallConflict::OwnedElsewhere)),
         (Unmodified, NO, ANY, NO, ANY, Ok(Copy)),
@@ -78,7 +80,32 @@ fn test_plan_install_covers_every_status_and_flag()
     ];
     for ((status, current, identical, adds, force), expected) in expand(rows)
     {
-        assert_eq!(plan_install(&file(status, current, identical, adds), force), expected, "{:?}", (status, current, identical, adds, force));
+        assert_eq!(plan_install(&file(status, current, identical, adds), force, false), expected, "{:?}", (status, current, identical, adds, force));
+    }
+}
+
+#[test]
+fn test_plan_install_for_skills_never_conflicts_on_owners_or_untracked_copies()
+{
+    use PlannedFileActionKind::{Copy, RefreshTracker, SkipModified, SkipUntracked};
+    // Skill owners only record who needs a copy (SPEC 10.2), so `adds_new_owners` never matters.
+    let rows: &[Row<std::result::Result<PlannedFileActionKind, InstallConflict>>] = &[
+        // (status, current, identical, adds_new_owners, force) -> decision
+        (NotTracked, ANY, YES, ANY, ANY, Ok(RefreshTracker)),
+        (NotTracked, ANY, NO, ANY, YES, Ok(Copy)),
+        (NotTracked, ANY, NO, ANY, NO, Ok(SkipUntracked)),
+        (Unmodified, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
+        (Unmodified, NO, ANY, ANY, ANY, Ok(Copy)),
+        (Merged, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
+        (Merged, NO, ANY, ANY, YES, Ok(Copy)),
+        (Merged, NO, ANY, ANY, NO, Ok(SkipModified)),
+        (Modified, ANY, ANY, ANY, YES, Ok(Copy)),
+        (Modified, ANY, ANY, ANY, NO, Ok(SkipModified)),
+        (Deleted, ANY, ANY, ANY, ANY, Ok(Copy))
+    ];
+    for ((status, current, identical, adds, force), expected) in expand(rows)
+    {
+        assert_eq!(plan_install(&file(status, current, identical, adds), force, true), expected, "{:?}", (status, current, identical, adds, force));
     }
 }
 
@@ -87,16 +114,24 @@ fn test_plan_install_handles_missing_directory_and_changelog_targets()
 {
     for force in [false, true]
     {
-        assert_eq!(plan_install(&TargetState::Missing, force), Ok(PlannedFileActionKind::Copy));
-        assert_eq!(plan_install(&TargetState::Directory, force), Err(InstallConflict::Directory));
-        assert_eq!(plan_install(&TargetState::ChangelogProtected, force), Ok(PlannedFileActionKind::SkipChangelog), "--force never overrides changelog protection");
+        for skill in [false, true]
+        {
+            assert_eq!(plan_install(&TargetState::Missing, force, skill), Ok(PlannedFileActionKind::Copy));
+            assert_eq!(plan_install(&TargetState::Directory, force, skill), Err(InstallConflict::Directory));
+            assert_eq!(plan_install(&TargetState::Symlink, force, skill), Ok(PlannedFileActionKind::SkipSymlink), "--force never writes through a link");
+            assert_eq!(
+                plan_install(&TargetState::ChangelogProtected, force, skill),
+                Ok(PlannedFileActionKind::SkipChangelog),
+                "--force never overrides changelog protection"
+            );
+        }
     }
 }
 
 #[test]
 fn test_classify_refresh_covers_every_status_and_flag()
 {
-    use RefreshBucket::{Refresh, SkipMerged, SkipModified, UpToDate};
+    use RefreshBucket::{Refresh, SkipMerged, SkipModified, SkipUntracked, UpToDate};
     let rows: &[Row<RefreshBucket>] = &[
         // (status, current, identical, adds_new_owners, force) -> bucket; ownership and identity do not matter to update
         (Unmodified, YES, ANY, ANY, ANY, UpToDate),
@@ -107,15 +142,12 @@ fn test_classify_refresh_covers_every_status_and_flag()
         (Modified, ANY, ANY, ANY, YES, Refresh),
         (Modified, ANY, ANY, ANY, NO, SkipModified),
         (NotTracked, ANY, ANY, ANY, YES, Refresh),
-        (NotTracked, ANY, ANY, ANY, NO, SkipModified),
+        (NotTracked, ANY, ANY, ANY, NO, SkipUntracked),
         (Deleted, ANY, ANY, ANY, ANY, Refresh)
     ];
     for ((status, current, identical, adds, force), expected) in expand(rows)
     {
-        for may_create in [false, true]
-        {
-            assert_eq!(classify_refresh(&file(status, current, identical, adds), force, may_create), Ok(expected), "{:?}", (status, current, force));
-        }
+        assert_eq!(classify_refresh(&file(status, current, identical, adds), force), Ok(expected), "{:?}", (status, current, force));
     }
 }
 
@@ -124,10 +156,10 @@ fn test_classify_refresh_handles_missing_directory_and_changelog_targets()
 {
     for force in [false, true]
     {
-        assert_eq!(classify_refresh(&TargetState::Missing, force, true), Ok(RefreshBucket::Refresh));
-        assert_eq!(classify_refresh(&TargetState::Missing, force, false), Ok(RefreshBucket::SkipAgent), "--force never overrides the agent gate");
-        assert_eq!(classify_refresh(&TargetState::Directory, force, true), Err(InstallConflict::Directory));
-        assert_eq!(classify_refresh(&TargetState::ChangelogProtected, force, true), Ok(RefreshBucket::SkipChangelog));
+        assert_eq!(classify_refresh(&TargetState::Missing, force), Ok(RefreshBucket::Refresh));
+        assert_eq!(classify_refresh(&TargetState::Directory, force), Err(InstallConflict::Directory));
+        assert_eq!(classify_refresh(&TargetState::Symlink, force), Ok(RefreshBucket::SkipSymlink), "--force never writes through a link");
+        assert_eq!(classify_refresh(&TargetState::ChangelogProtected, force), Ok(RefreshBucket::SkipChangelog));
     }
 }
 
@@ -157,5 +189,21 @@ fn test_inspect_target_reports_each_state() -> anyhow::Result<()>
     std::fs::write(dir.path().join("copy.md"), "template\n")?;
     let facts = FileFacts { status: NotTracked, current: false, identical: true, adds_new_owners: true };
     assert_eq!(inspect_target(&tracker, &dir.path().join("copy.md"), &sha, &provenance)?, TargetState::File(facts));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_inspect_target_reports_a_symlink_before_what_it_points_to() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let tracker = FileTracker::new(dir.path(), crate::test_support::fixed_now)?;
+    let provenance = Provenance::new("Rust++", crate::file_tracker::AGENT_ALL, "language");
+    std::fs::write(dir.path().join("AGENTS.md"), "# Project\n")?;
+    std::os::unix::fs::symlink("AGENTS.md", dir.path().join("CLAUDE.md"))?;
+    std::os::unix::fs::symlink("nowhere.md", dir.path().join("dangling.md"))?;
+    let sha = FileTracker::calculate_sha256_bytes(b"template\n");
+    assert_eq!(inspect_target(&tracker, &dir.path().join("CLAUDE.md"), &sha, &provenance)?, TargetState::Symlink);
+    assert_eq!(inspect_target(&tracker, &dir.path().join("dangling.md"), &sha, &provenance)?, TargetState::Symlink);
     Ok(())
 }

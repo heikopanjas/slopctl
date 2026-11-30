@@ -42,6 +42,7 @@ mod github;
 mod http;
 mod llm;
 mod model_defaults;
+mod placement;
 mod template_engine;
 mod template_layer;
 mod template_manager;
@@ -52,7 +53,7 @@ mod utils;
 pub use anyhow::Result;
 pub(crate) use config::{Config, EffectiveConfig};
 pub(crate) use template_engine::UpdateOptions;
-pub(crate) use template_manager::{CatalogSource, MergeOptions, TemplateManager};
+pub(crate) use template_manager::{CatalogSource, MergeOptions, PartialHandling, TemplateManager};
 
 #[cfg(test)]
 #[path = "lib/tests.rs"]

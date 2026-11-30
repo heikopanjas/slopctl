@@ -164,15 +164,22 @@ impl GitHub
         self.get_bytes_with_retry(&self.repo_tarball_url(owner, repo, branch), Some("application/vnd.github+json"))
     }
 
-    /// Downloads a repository tarball, extracts it into `staging`, and returns the repo root path
+    /// Returns the id of the newest commit on the URL's branch that changed its path
+    ///
+    /// One REST call; `templates --update` records it so `--verify` notices any changed file of a
+    /// catalog in a GitHub directory (SPEC-08).
     ///
     /// # Errors
     ///
-    /// Returns an error if download or extraction fails
-    pub fn fetch_repo_extracted_into(&self, owner: &str, repo: &str, branch: &str, staging: &Path) -> Result<PathBuf>
+    /// Returns an error if the request fails, the reply is not a commit list, or no commit touched the path
+    pub fn latest_commit(&self, url: &GitHubUrl) -> Result<String>
     {
-        let bytes = self.download_repo_tarball_bytes(owner, repo, branch)?;
-        extract_tarball_gz(&bytes, staging)
+        let api = format!("{}/repos/{}/{}/commits?sha={}&path={}&per_page=1", self.api_base, url.owner, url.repo, url.branch, url.path);
+        self.get_bytes_with_retry(&api, Some("application/vnd.github+json"))
+            .and_then(|bytes| serde_json::from_slice::<Vec<CommitRef>>(&bytes).map_err(anyhow::Error::from))
+            .and_then(|commits| {
+                commits.into_iter().next().map(|commit| commit.sha).ok_or_else(|| anyhow::anyhow!("no commit on {} touches '{}'", url.branch, url.path))
+            })
     }
 
     /// Downloads a UTF-8 text file
@@ -318,7 +325,9 @@ fn single_subdirectory(dest: &Path) -> Result<PathBuf>
 /// Discovers the skills a GitHub URL points at inside its extracted repository
 ///
 /// The URL's path selects a subdirectory of `repo_root`. Warns on `ui`, naming `source`, when no
-/// directory there holds a `SKILL.md`.
+/// directory there holds a `SKILL.md`. A `SKILL.md` at the repository root is named from its `name`
+/// frontmatter, or after the repository: the extracted directory is called `owner-repo-<commit>`,
+/// which would change the skill's name with every commit (SPEC-06).
 pub fn discover_skills_at(repo_root: &Path, url: &GitHubUrl, source: &str, ui: &Ui) -> Vec<(String, PathBuf)>
 {
     let search_root = if url.path.is_empty() == true
@@ -329,12 +338,30 @@ pub fn discover_skills_at(repo_root: &Path, url: &GitHubUrl, source: &str, ui: &
     {
         repo_root.join(&url.path)
     };
-    let discovered = discover_skills_in_dir(&search_root);
-    if discovered.is_empty() == true
+    let mut discovered = discover_skills_in_dir(&search_root);
+    match discovered.first_mut()
     {
-        ui.warn(&format!("No skills found (no SKILL.md) at {}", source.yellow()));
+        | None => ui.warn(&format!("No skills found (no SKILL.md) at {}", source.yellow())),
+        | Some((name, path)) if url.path.is_empty() == true && *path == search_root =>
+        {
+            *name = fs::read_to_string(path.join("SKILL.md")).ok().and_then(|content| frontmatter_name(&content)).unwrap_or_else(|| url.repo.clone());
+        }
+        | Some(_) =>
+        {}
     }
     discovered
+}
+
+/// The `name` field of a `SKILL.md`'s YAML frontmatter, if it has one
+fn frontmatter_name(content: &str) -> Option<String>
+{
+    let mut lines = content.lines();
+    require!(lines.next().map(str::trim) == Some("---"), None);
+    lines
+        .take_while(|line| line.trim() != "---")
+        .find_map(|line| line.strip_prefix("name:"))
+        .map(|value| value.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+        .filter(|name| name.is_empty() == false)
 }
 
 /// Discovers skills by scanning a local directory tree for `SKILL.md` files
@@ -403,10 +430,11 @@ pub struct GitHubUrl
     pub path:   String
 }
 
-/// Check if a string is a GitHub URL (full URL, not shorthand)
-pub fn is_github_url(source: &str) -> bool
+/// One entry of the GitHub commit list; only its id is used
+#[derive(serde::Deserialize)]
+struct CommitRef
 {
-    source.starts_with("https://github.com/") || source.starts_with("http://github.com/")
+    sha: String
 }
 
 /// Check if a source string is any URL (http/https)

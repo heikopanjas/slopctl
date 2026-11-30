@@ -1,9 +1,6 @@
 //! Template verification command
 
-use std::{
-    fs,
-    path::{Path, PathBuf}
-};
+use std::path::{Path, PathBuf};
 
 use owo_colors::OwoColorize;
 
@@ -14,7 +11,7 @@ use crate::{
     bom::{self, TemplateConfig},
     config::{EffectiveConfig, LayerSpec},
     git,
-    github::{GitHub, is_github_url, is_url, parse_github_url},
+    github::{GitHub, is_url, parse_github_url},
     template_layer::{self, SourceManifest},
     ui::{Mark, Ui},
     utils::{plural, sorted_keys}
@@ -22,12 +19,16 @@ use crate::{
 
 impl TemplateManager
 {
-    /// Verifies the template cache against a source with optional git `ref` and subdirectory `path`
+    /// Verifies the template cache and its freshness
+    ///
+    /// Freshness is checked against `from` when given, otherwise against the source the cache was
+    /// fetched from (noting when that is not the `configured` one), so `--update --from X` followed
+    /// by `--verify` compares with X (SPEC-08). An unreachable source is a warning unless `strict`.
     ///
     /// # Errors
     ///
     /// Returns an error summarising the number of issues found
-    pub fn verify_from(&self, source: &CatalogSource) -> Result<()>
+    pub fn verify_from(&self, from: Option<&CatalogSource>, configured: &CatalogSource, strict: bool) -> Result<()>
     {
         let mut issues: Vec<String> = Vec::new();
 
@@ -48,13 +49,15 @@ impl TemplateManager
         }
 
         // Section L: Template layers, each checked against its own cache
-        self.verify_layers(config.as_ref().map(|c| c.version), &mut issues);
+        self.verify_layers(config.as_ref().map(|c| c.version), strict, &mut issues);
 
         // Section D: Agent catalogs, including user overlays
         self.verify_agent_catalogs(config.as_ref(), &mut issues);
 
         // Section B: Source freshness
-        self.verify_source_freshness(source, &mut issues);
+        let manifest = SourceManifest::read(&self.config_dir).ok().flatten();
+        let source = verification_source(&self.ui, from, manifest.as_ref().map(SourceManifest::source), configured);
+        self.verify_source_freshness(&source, strict, &mut issues);
 
         self.ui.blank();
         if issues.is_empty() == true
@@ -88,7 +91,7 @@ impl TemplateManager
         };
 
         // Version range
-        if (2..=5).contains(&config.version) == true
+        if bom::SUPPORTED_VERSIONS.contains(&config.version) == true
         {
             self.ui.item(Mark::Ok, &format!("version: {}", config.version));
         }
@@ -114,6 +117,7 @@ impl TemplateManager
         report_section(&self.ui, "no duplicate targets", collect_duplicate_target_issues(&config, &self.config_dir), issues);
 
         report_skill_conflicts(&self.ui, &config, issues);
+        report_section(&self.ui, "names unambiguous", bom::name_conflicts(&config), issues);
 
         Some(config)
     }
@@ -196,15 +200,15 @@ impl TemplateManager
         report_section(&self.ui, "agent catalogs consistent", catalog_issues, issues);
     }
 
-    /// Section B: compare local `templates.yml` content with the remote/configured source
-    fn verify_source_freshness(&self, source: &CatalogSource, issues: &mut Vec<String>)
+    /// Section B: compare the cache with its source
+    fn verify_source_freshness(&self, source: &CatalogSource, strict: bool, issues: &mut Vec<String>)
     {
         self.ui.info("Source freshness");
-        check_freshness(&self.ui, &self.github, source, &self.config_dir, issues);
+        check_freshness(&self.ui, &self.github, source, &self.config_dir, strict, issues);
     }
 
     /// Section L: verify every configured template layer and the merged result
-    fn verify_layers(&self, baseline_version: Option<u32>, issues: &mut Vec<String>)
+    fn verify_layers(&self, baseline_version: Option<u32>, strict: bool, issues: &mut Vec<String>)
     {
         let layers = match EffectiveConfig::configured_layers(self.global_dir.as_deref(), &self.workspace)
         {
@@ -226,7 +230,7 @@ impl TemplateManager
             {
                 | Ok(Some(manifest)) if manifest.matches(spec) == true =>
                 {
-                    self.verify_layer_cache(spec, &dir, &manifest, baseline_version, issues);
+                    self.verify_layer_cache(spec, &dir, &manifest, baseline_version, strict, issues);
                     None
                 }
                 | Ok(Some(_)) => Some(format!("layer '{}' configuration changed since it was fetched - run: slopctl templates --update", spec.id)),
@@ -255,7 +259,7 @@ impl TemplateManager
     }
 
     /// Checks a fetched layer cache: catalog structure, file integrity and freshness
-    fn verify_layer_cache(&self, spec: &LayerSpec, dir: &Path, manifest: &SourceManifest, baseline_version: Option<u32>, issues: &mut Vec<String>)
+    fn verify_layer_cache(&self, spec: &LayerSpec, dir: &Path, manifest: &SourceManifest, baseline_version: Option<u32>, strict: bool, issues: &mut Vec<String>)
     {
         let config = match TemplateConfig::load(dir)
         {
@@ -288,34 +292,61 @@ impl TemplateManager
         report_section(&self.ui, "id, version and targets valid", structure, issues);
 
         report_skill_conflicts(&self.ui, &config, issues);
+        report_section(&self.ui, "names unambiguous", bom::name_conflicts(&config), issues);
         self.verify_local_integrity(&config, dir, issues);
-        check_freshness(&self.ui, &self.github, &CatalogSource::layer(spec), dir, issues);
+        check_freshness(&self.ui, &self.github, &CatalogSource::layer(spec), dir, strict, issues);
+    }
+}
+
+/// The source `--verify` compares a cache with: `from`, else the recorded one, else the configured one
+///
+/// When the cache was fetched from another source than the configured one, that is noted, since
+/// the next plain `--update` will replace it (SPEC-08).
+pub(super) fn verification_source<'a>(
+    ui: &Ui, from: Option<&CatalogSource<'a>>, recorded: Option<CatalogSource<'a>>, configured: &CatalogSource<'a>
+) -> CatalogSource<'a>
+{
+    match (from, recorded)
+    {
+        | (Some(from), _) => *from,
+        | (None, Some(recorded)) =>
+        {
+            if recorded != *configured
+            {
+                ui.item(Mark::Info, &format!("fetched from {}; the configured source is {}", recorded.describe(), configured.describe()));
+            }
+            recorded
+        }
+        | (None, None) => *configured
     }
 }
 
 /// Compares a cached catalog with its source and records a stale cache as an issue
 ///
-/// Git sources compare the cached commit with the remote ref (`git ls-remote`); other sources
-/// compare `templates.yml` byte for byte. An unreachable source is only a warning (the network
-/// may be unavailable).
-fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path, issues: &mut Vec<String>)
+/// Git sources compare the cached commit with the remote ref (`git ls-remote`), GitHub tree URLs
+/// the cached commit with the newest commit of the catalog directory, and local sources the
+/// recorded hash with a hash over every file of the source (SPEC-08), so a change to any file is
+/// noticed. A cache without a recorded commit or hash counts as stale. An unreachable source is a
+/// warning, or an issue with `strict`.
+fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path, strict: bool, issues: &mut Vec<String>)
 {
+    let manifest = SourceManifest::read(dir).ok().flatten().unwrap_or_default();
     let fresh = if git::is_git_url(source.uri) == true
     {
-        let cached = SourceManifest::read(dir).ok().flatten().and_then(|manifest| manifest.commit);
-        git::remote_commit(source.uri, source.git_ref).map(|remote| cached.as_deref() == Some(remote.as_str()))
+        git::remote_commit(source.uri, source.git_ref).map(|remote| manifest.commit.as_deref() == Some(remote.as_str()))
+    }
+    else if is_url(source.uri) == true
+    {
+        parse_github_url(source.uri)
+            .ok_or_else(|| anyhow::anyhow!("Cannot parse GitHub URL: {}", source.uri))
+            .and_then(|parsed| github.latest_commit(&parsed))
+            .map(|remote| manifest.commit.as_deref() == Some(remote.as_str()))
     }
     else
     {
-        let remote_root = match source.path
-        {
-            | Some(path) if is_url(source.uri) == false => Path::new(source.uri).join(path).to_string_lossy().into_owned(),
-            | _ => source.uri.to_string()
-        };
-        // An unreadable local templates.yml is already an issue of the structure check; here it only skips the comparison.
-        fs::read_to_string(dir.join("templates.yml"))
-            .map_err(anyhow::Error::from)
-            .and_then(|local| fetch_remote_templates_yml(github, &remote_root).map(|remote| remote == local))
+        super::catalog_root(Path::new(source.uri), source.path)
+            .and_then(|root| crate::utils::hash_tree(&root))
+            .map(|hash| manifest.content_hash.as_deref() == Some(hash.as_str()))
     };
 
     match fresh
@@ -323,11 +354,12 @@ fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path,
         | Ok(true) => ui.item(Mark::Ok, "local templates match source"),
         | Ok(false) =>
         {
-            let msg = format!("local templates differ from source {}", source.uri);
+            let msg = format!("local templates differ from source {}", source.describe());
             ui.item(Mark::Warn, &format!("{} — run: slopctl templates --update", msg));
             issues.push(msg);
         }
-        | Err(e) => ui.item(Mark::Warn, &format!("could not compare with source: {}", e))
+        | Err(e) if strict == false => ui.item(Mark::Warn, &format!("could not compare with source: {}", e)),
+        | Err(e) => fail(ui, issues, format!("could not compare with source {}: {}", source.describe(), e))
     }
 }
 
@@ -351,7 +383,10 @@ fn report_section(ui: &Ui, ok: &str, msgs: Vec<String>, issues: &mut Vec<String>
     }
 }
 
-/// Reports skill names with several sources: conflicts in shared lists are issues, agent variants warnings
+/// Reports skill names with several sources: conflicts in shared lists are issues, agent variants information
+///
+/// An agent-list skill named like a shared skill overrides it for that agent (SPEC-27), so a variant
+/// is explained rather than flagged.
 fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<String>)
 {
     let conflicts = bom::skill_source_conflicts(config);
@@ -364,7 +399,14 @@ fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<Str
         let definitions: Vec<String> = conflict.definitions.iter().map(|(location, source)| format!("'{}' ({})", source, location)).collect();
         if conflict.agent_variants == true
         {
-            ui.item(Mark::Warn, &format!("skill '{}' has agent-specific variants: {}", conflict.name, definitions.join(", ")));
+            ui.item(
+                Mark::Info,
+                &format!(
+                    "skill '{}' has agent-specific variants: {}; an installed agent with its own variant gets it instead of the shared copy",
+                    conflict.name,
+                    definitions.join(", ")
+                )
+            );
         }
         else
         {
@@ -500,28 +542,6 @@ fn check_source(config_dir: &Path, source: &str, checked: &mut u32, issues: &mut
         {
             issues.push(format!("{} (missing)", source));
         }
-    }
-}
-
-/// Fetch `templates.yml` from a remote URL or local path and return its content
-///
-/// For GitHub URLs the raw download URL for `templates.yml` is constructed via
-/// `GitHub::raw_file_url`. For local paths the file is read directly.
-fn fetch_remote_templates_yml(github: &GitHub, source: &str) -> Result<String>
-{
-    if is_github_url(source) == true
-    {
-        let gh = parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Cannot parse GitHub URL: {}", source))?;
-        github.download_text(&github.raw_file_url(&gh, "templates.yml"))
-    }
-    else if is_url(source) == true
-    {
-        github.download_text(&format!("{}/templates.yml", source.trim_end_matches('/')))
-    }
-    else
-    {
-        let path = Path::new(source).join("templates.yml");
-        fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))
     }
 }
 

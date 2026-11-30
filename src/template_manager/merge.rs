@@ -21,14 +21,30 @@ use crate::{
 };
 
 /// User-supplied overrides that control which templates are considered during merge
+#[derive(Default)]
 pub struct MergeOptions<'a>
 {
-    /// Language/framework override (falls back to installed language from tracker)
-    pub lang:    Option<&'a str>,
-    /// Agent override; when omitted, all agents detected in the workspace are included
-    pub agent:   Option<&'a str>,
+    /// Language override; must be installed. When omitted, every installed language is included
+    pub lang:     Option<&'a str>,
+    /// Agent override; must be installed. When omitted, every installed agent is included
+    pub agent:    Option<&'a str>,
     /// Mission statement to use when generating the fresh template for comparison
-    pub mission: Option<&'a str>
+    pub mission:  Option<&'a str>,
+    /// What to do with a `.partial` an interrupted merge left
+    pub partials: PartialHandling
+}
+
+/// What `merge` does with a `.partial` file an interrupted merge left (SPEC-37)
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PartialHandling
+{
+    /// Leave the file alone and name the two options
+    #[default]
+    Stop,
+    /// Use the partial output as the merge result (`--resume`)
+    Resume,
+    /// Merge the file again, overwriting the partial (`--discard-partial`)
+    Discard
 }
 
 /// Classification of a file in the target-source map
@@ -43,6 +59,21 @@ enum FileClass
     Unchanged
     {
         display: String
+    },
+    /// File exists and is byte-identical to its template; the tracker may record an older SHA
+    Identical
+    {
+        target: PathBuf, provenance: Provenance, display: String
+    },
+    /// Tracked, identical to its template, but the tracker records another SHA; record it (SPEC-37)
+    Resync
+    {
+        target: PathBuf, sha: String, provenance: Provenance, display: String
+    },
+    /// Tracked and unedited since slopctl wrote it, but the template changed: a plain copy refreshes it
+    Refresh
+    {
+        target: PathBuf, content: String, provenance: Provenance, display: String
     },
     /// File exists and content differs from template; needs LLM merge.
     /// When the changelog marker is present, only the template half is stored
@@ -69,7 +100,12 @@ impl FileClass
     {
         match self
         {
-            | Self::New { display, .. } | Self::Unchanged { display } | Self::Diverged { display, .. } => display
+            | Self::New { display, .. } |
+            Self::Unchanged { display } |
+            Self::Identical { display, .. } |
+            Self::Resync { display, .. } |
+            Self::Refresh { display, .. } |
+            Self::Diverged { display, .. } => display
         }
     }
 }
@@ -118,50 +154,89 @@ impl TemplateManager
 
         let workspace = &self.workspace;
 
-        // Without --agent, union the resolved content across all detected agents so
-        // every agent's instruction and prompt files participate in the merge.
-        let catalogs = self.catalogs()?;
+        // Without --agent, union the resolved content across all installed agents so every
+        // agent's instruction and prompt files participate in the merge; an agent that is only
+        // detected by its marker directory gets no files (SPEC-19, SPEC-37).
+        // The mission reads the configuration the catalogs were just loaded from; one error path.
+        let (catalogs, mission) = self.catalogs().and_then(|catalogs| self.mission(options.mission, dry_run).map(|mission| (catalogs, mission)))?;
         // A tracker error is reported after resolution errors, as resolution runs without it.
         let tracker = self.open_tracker(dry_run == false);
         let installed_languages = tracker.as_ref().map(FileTracker::get_installed_languages).unwrap_or_default();
-        let update_options =
-            UpdateOptions { lang: options.lang, agent: options.agent, mission: options.mission, installed_languages: &installed_languages, ..Default::default() };
+        let installed_agents = tracker.as_ref().map(FileTracker::get_installed_agents).unwrap_or_default();
+        let update_options = UpdateOptions {
+            lang: options.lang,
+            agent: options.agent,
+            mission: mission.as_deref(),
+            installed_languages: &installed_languages,
+            installed_agents: &installed_agents,
+            ..Default::default()
+        };
+        // Every installed language and agent takes part unless --lang/--agent narrows it (SPEC-36).
+        let agents = super::scope::effective_agent_scope(options.agent, &catalogs, &installed_agents)?;
         let mut content_map = HashMap::new();
-        for agent_opt in super::scope::effective_agent_scope(options.agent, &catalogs, workspace)?
+        for lang_opt in super::scope::effective_language_scope(options.lang, &catalogs, &installed_languages)?
         {
-            let per_agent_options = UpdateOptions { agent: agent_opt.as_deref(), ..update_options };
-            for (target, resolved) in engine.build_target_content_map(&per_agent_options, &catalogs)?
+            for agent_opt in &agents
             {
-                content_map.entry(target).or_insert(resolved);
+                let per_set_options = UpdateOptions { lang: lang_opt.as_deref(), agent: agent_opt.as_deref(), ..update_options };
+                for (target, resolved) in engine.build_target_content_map(&per_set_options, &catalogs)?
+                {
+                    content_map.entry(target).or_insert(resolved);
+                }
             }
         }
         let mut file_tracker = tracker?;
-        let classified = settle_current_merges(classify_files(&content_map, workspace)?, &file_tracker);
+        // A target that is a symbolic link is the user's choice; merge never writes through it (SPEC-49).
+        let mut linked: Vec<PathBuf> = content_map.keys().filter(|target| crate::utils::is_symlink(target) == true).cloned().collect();
+        linked.sort();
+        for target in &linked
+        {
+            content_map.remove(target);
+            self.ui.item(Mark::Skip, &format!("{} (skipped - a symbolic link; slopctl never writes through it)", display_path(target, workspace).yellow()));
+        }
+        let classified = settle_tracked(classify_files(&content_map, workspace)?, &file_tracker);
         let skills = collect_skills(&content_map);
 
-        let new_count = classified.iter().filter(|c| matches!(c, FileClass::New { .. })).count();
-        let diverged_count = classified.iter().filter(|c| matches!(c, FileClass::Diverged { .. })).count();
-        let unchanged_count = classified.iter().filter(|c| matches!(c, FileClass::Unchanged { .. })).count();
+        let count = |wanted: &dyn Fn(&FileClass) -> bool| classified.iter().filter(|class| wanted(class) == true).count();
+        let new_count = count(&|class| matches!(class, FileClass::New { .. }));
+        let refresh_count = count(&|class| matches!(class, FileClass::Refresh { .. }));
+        let diverged_count = count(&|class| matches!(class, FileClass::Diverged { .. }));
+        let unchanged_count = count(&|class| matches!(class, FileClass::Unchanged { .. } | FileClass::Resync { .. }));
+        let template_version = crate::bom::TemplateConfig::load(&self.config_dir).map(|c| c.version).unwrap_or(0);
 
-        if new_count == 0 && diverged_count == 0
+        if new_count == 0 && refresh_count == 0 && diverged_count == 0
         {
+            // A stale SHA of an unchanged file is still recorded.
+            let resynced = self.resync_unchanged(&classified, &mut file_tracker, template_version, dry_run, verbose);
             self.ui.ok("All files are up to date");
             if verbose == true
             {
                 self.ui.info(&format!("{} file{} unchanged", unchanged_count, plural(unchanged_count, "", "s")));
             }
-            return Ok(());
+            return if resynced == true
+            {
+                file_tracker.save()
+            }
+            else
+            {
+                Ok(())
+            };
         }
 
         self.ui.info(&format!(
-            "{} new, {} to merge, {} unchanged",
+            "{} new, {} to refresh, {} to merge, {} unchanged",
             new_count.to_string().green(),
+            refresh_count.to_string().green(),
             diverged_count.to_string().yellow(),
             unchanged_count.to_string().dimmed()
         ));
         self.ui.blank();
 
-        let needs_llm = diverged_count > 0 && dry_run == false;
+        // The LLM is set up only when a file is actually merged, not resumed or skipped.
+        let needs_llm = dry_run == false &&
+            classified.iter().any(|class| {
+                matches!(class, FileClass::Diverged { target, .. } if matches!(plan_diverged(target, preview, options.partials, &|path| path.exists()), DivergedPlan::Merge { .. }))
+            });
         let client = if needs_llm == true
         {
             let client = self.llm_client()?;
@@ -173,38 +248,51 @@ impl TemplateManager
             None
         };
 
-        let template_version = crate::bom::TemplateConfig::load(&self.config_dir).map(|c| c.version).unwrap_or(0);
-
         let mut total_input: u64 = 0;
         let mut total_output: u64 = 0;
         let mut truncated_count: u64 = 0;
+        let mut failed_count: usize = 0;
+        self.resync_unchanged(&classified, &mut file_tracker, template_version, dry_run, verbose);
 
         for entry in &classified
         {
             match entry
             {
-                | FileClass::New { target, content, provenance, display } =>
+                | FileClass::New { target, content, provenance, display } | FileClass::Refresh { target, content, provenance, display } =>
                 {
+                    let refresh = matches!(entry, FileClass::Refresh { .. });
                     if dry_run == true
                     {
-                        self.ui.item(Mark::Create, &format!("Would create: {}", display.green()));
+                        let (mark, verb) = if refresh == true
+                        {
+                            (Mark::Overwrite, "Would refresh")
+                        }
+                        else
+                        {
+                            (Mark::Create, "Would create")
+                        };
+                        self.ui.item(mark, &format!("{}: {}", verb, display.green()));
                     }
                     else
                     {
+                        // An unedited file needs no LLM: the template is copied over it (SPEC-37).
                         crate::utils::write_file_with_mkdir(target, content)?;
-                        self.ui.item(Mark::Ok, &format!("Created {}", display.green()));
+                        let verb = if refresh == true
+                        {
+                            "Refreshed"
+                        }
+                        else
+                        {
+                            "Created"
+                        };
+                        self.ui.item(Mark::Ok, &format!("{} {}", verb, display.green()));
 
                         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
                         file_tracker.record(target, sha, None, template_version, provenance);
                     }
                 }
-                | FileClass::Unchanged { display } =>
-                {
-                    if verbose == true
-                    {
-                        self.ui.line(&format!("  {} {} (unchanged)", "○".dimmed(), display.dimmed()));
-                    }
-                }
+                | FileClass::Unchanged { .. } | FileClass::Identical { .. } | FileClass::Resync { .. } =>
+                {}
                 | FileClass::Diverged { target, template_content, user_content, user_changelog, provenance, display, is_main, template_sha } =>
                 {
                     if dry_run == true
@@ -213,79 +301,96 @@ impl TemplateManager
                         continue;
                     }
 
-                    let llm = client.as_ref().expect("LlmClient required for diverged files");
-                    let (output_path, partial) = match plan_diverged(target, preview, &|path| path.exists())
+                    let (output_path, partial, merged) = match plan_diverged(target, preview, options.partials, &|path| path.exists())
                     {
-                        | DivergedPlan::Merge { output, partial } => (output, partial),
                         | DivergedPlan::Skip { path, reason } =>
                         {
                             let rel = display_path(&path, workspace);
                             self.ui.item(Mark::Warn, &format!("{} {} {}", "Skipped:".yellow(), display.yellow(), format!("({}: {})", reason, rel).dimmed()));
                             continue;
                         }
-                    };
-
-                    let skill_context: &[(String, String)] = if *is_main == true
-                    {
-                        &skills
-                    }
-                    else
-                    {
-                        &[]
-                    };
-                    let messages = build_merge_messages(user_content, template_content, skill_context);
-
-                    if verbose == true
-                    {
-                        print_outgoing_messages(&self.ui, display, &messages);
-                    }
-                    else
-                    {
-                        self.ui.write(&format!("  {} Merging {}... ", Mark::Info.render(), display.yellow()));
-                    }
-
-                    let mut char_count: usize = 0;
-                    let start = std::time::Instant::now();
-                    // Creating the recovery file, the request and writing the result share the error path of a failed merge.
-                    let response = fs::File::create(&partial).map_err(anyhow::Error::from).and_then(|mut partial_file| {
-                        llm.chat_stream(&messages, &mut |chunk| {
-                            let _ = partial_file.write_all(chunk.as_bytes());
-                            char_count += chunk.len();
-                            if verbose == true
+                        | DivergedPlan::Resume { output, partial } =>
+                        {
+                            // The interrupted merge's output is taken as it is (--resume).
+                            let merged = fs::read_to_string(&partial).map(Some).map_err(anyhow::Error::from);
+                            (output, partial, merged)
+                        }
+                        | DivergedPlan::Merge { output, partial } =>
+                        {
+                            let llm = client.as_ref().expect("LlmClient required for diverged files");
+                            let skill_context: &[(String, String)] = if *is_main == true
                             {
-                                self.ui.write(chunk);
+                                &skills
                             }
                             else
                             {
-                                let elapsed = start.elapsed().as_secs();
-                                self.ui.write(&format!(
-                                    "\r  {} Merging {}... {}s ({} chars)",
-                                    Mark::Info.render(),
-                                    display.yellow(),
-                                    elapsed,
-                                    format_number(char_count as u64)
-                                ));
+                                &[]
+                            };
+                            let messages = build_merge_messages(user_content, template_content, skill_context);
+
+                            if verbose == true
+                            {
+                                print_outgoing_messages(&self.ui, display, &messages);
                             }
-                        })
-                    });
+                            else
+                            {
+                                self.ui.write(&format!("  {} Merging {}... ", Mark::Info.render(), display.yellow()));
+                            }
 
-                    if verbose == true
-                    {
-                        print_incoming_footer(&self.ui);
-                    }
+                            let mut char_count: usize = 0;
+                            let start = std::time::Instant::now();
+                            // Creating the recovery file, the request and writing the result share the error path of a failed merge.
+                            let response = fs::File::create(&partial).map_err(anyhow::Error::from).and_then(|mut partial_file| {
+                                llm.chat_stream(&messages, &mut |chunk| {
+                                    let _ = partial_file.write_all(chunk.as_bytes());
+                                    char_count += chunk.len();
+                                    if verbose == true
+                                    {
+                                        self.ui.write(chunk);
+                                    }
+                                    else
+                                    {
+                                        let elapsed = start.elapsed().as_secs();
+                                        self.ui.write(&format!(
+                                            "\r  {} Merging {}... {}s ({} chars)",
+                                            Mark::Info.render(),
+                                            display.yellow(),
+                                            elapsed,
+                                            format_number(char_count as u64)
+                                        ));
+                                    }
+                                })
+                            });
 
-                    // `None` is a response cut off at the token limit; its partial file stays for inspection.
-                    let written = response.and_then(|response| {
-                        let truncated = accumulate_usage(&response, &mut total_input, &mut total_output, &mut truncated_count);
-                        let content = join_at_changelog(&response.content, user_changelog.as_deref());
-                        if truncated == true
-                        {
-                            Ok(None)
+                            if verbose == true
+                            {
+                                print_incoming_footer(&self.ui);
+                            }
+
+                            // `None` is a response cut off at the token limit; its partial file stays for inspection.
+                            let merged = response.map(|response| {
+                                let truncated = accumulate_usage(&response, &mut total_input, &mut total_output, &mut truncated_count);
+                                if truncated == true
+                                {
+                                    None
+                                }
+                                else
+                                {
+                                    Some(response.content)
+                                }
+                            });
+                            (output, partial, merged)
                         }
-                        else
+                    };
+
+                    let written = merged.and_then(|merged| match merged
+                    {
+                        | Some(upper) =>
                         {
+                            let content = join_at_changelog(&upper, user_changelog.as_deref());
                             fs::write(&output_path, &content).map(|()| Some(content)).map_err(anyhow::Error::from)
                         }
+                        | None => Ok(None)
                     });
 
                     let rel_partial = display_path(&partial, workspace);
@@ -308,6 +413,7 @@ impl TemplateManager
                         }
                         | Ok(None) =>
                         {
+                            failed_count += 1;
                             self.ui.item(
                                 Mark::Warn,
                                 &format!("{} {} (truncated, partial saved: {})", display.yellow(), "hit max_tokens limit".red(), rel_partial.dimmed())
@@ -315,6 +421,7 @@ impl TemplateManager
                         }
                         | Err(e) =>
                         {
+                            failed_count += 1;
                             self.ui.line(&format!("  {} {} failed: {} (partial output, if any: {})", "!".red(), display.yellow(), e, rel_partial.dimmed()));
                         }
                     }
@@ -350,7 +457,40 @@ impl TemplateManager
             }
         }
 
+        // A failed or truncated merge fails the command, after the others were recorded (SPEC-37).
+        if failed_count > 0
+        {
+            return Err(anyhow::anyhow!("{} file{} could not be merged; see the messages above", failed_count, plural(failed_count, "", "s")));
+        }
         Ok(())
+    }
+
+    /// Records the SHA of every resynced file unless `dry_run`; true when any was recorded
+    fn resync_unchanged(&self, classified: &[FileClass], tracker: &mut FileTracker, template_version: u32, dry_run: bool, verbose: bool) -> bool
+    {
+        let mut resynced = false;
+        for class in classified
+        {
+            match class
+            {
+                | FileClass::Resync { target, sha, provenance, display } =>
+                {
+                    if dry_run == false
+                    {
+                        tracker.record(target, sha.clone(), None, template_version, provenance);
+                        resynced = true;
+                    }
+                    if verbose == true
+                    {
+                        self.ui.line(&format!("  {} {} (unchanged, tracker updated)", "○".dimmed(), display.dimmed()));
+                    }
+                }
+                | FileClass::Unchanged { display } if verbose == true => self.ui.line(&format!("  {} {} (unchanged)", "○".dimmed(), display.dimmed())),
+                | _ =>
+                {}
+            }
+        }
+        resynced
     }
 
     /// Builds the LLM client from the model catalog and the configured or detected provider
@@ -361,7 +501,7 @@ impl TemplateManager
     /// the provider cannot be set up (unknown name, missing API key)
     pub(super) fn llm_client(&self) -> Result<LlmClient>
     {
-        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl templates --update", e))?;
+        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl models --update", e))?;
         let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
         LlmClient::new(Provider::from_name(&provider_name)?, model_name.as_deref(), &catalog, self.env)
     }
@@ -373,18 +513,15 @@ impl TemplateManager
     /// Model: config `merge.model` > None (provider default used later).
     pub(super) fn resolve_provider_and_model(&self, catalog: &ModelCatalog) -> Result<(String, Option<String>)>
     {
-        let config = self.effective_config();
-        let provider = config
-            .as_ref()
-            .and_then(|c| c.get("merge.provider"))
-            .or_else(|| Provider::detect_from_env(catalog, self.env).map(|detected| detected.name().to_string()))
-            .ok_or_else(|| {
+        let config = self.effective_config()?;
+        let provider =
+            config.get("merge.provider").or_else(|| Provider::detect_from_env(catalog, self.env).map(|detected| detected.name().to_string())).ok_or_else(|| {
                 anyhow::anyhow!(
                     "No LLM provider configured or auto-detected.\nSet an API key env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, MISTRAL_API_KEY),\nor configure: \
                      slopctl config --set merge.provider openai\nSupported: openai, anthropic, ollama, mistral"
                 )
             })?;
-        let model = config.and_then(|c| c.get("merge.model"));
+        let model = config.get("merge.model");
 
         Ok((provider, model))
     }
@@ -413,7 +550,12 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
         // A file that is not readable text is not merged: the LLM would only see the template and replace it.
         let current_content = fs::read_to_string(target).map_err(|e| anyhow::anyhow!("Cannot read {} for merging: {}", display, e))?;
         let halves = split_at_changelog(template_content).zip(split_at_changelog(&current_content));
-        if current_content == *template_content || halves.is_some_and(|((tmpl_upper, _), (user_upper, _))| tmpl_upper == user_upper) == true
+        if current_content == *template_content
+        {
+            classified.push(FileClass::Identical { target: target.clone(), provenance: resolved.provenance.clone(), display });
+            continue;
+        }
+        if halves.is_some_and(|((tmpl_upper, _), (user_upper, _))| tmpl_upper == user_upper) == true
         {
             classified.push(FileClass::Unchanged { display });
             continue;
@@ -442,29 +584,43 @@ fn classify_files(content_map: &HashMap<PathBuf, ResolvedContent>, workspace: &P
     Ok(classified)
 }
 
-/// Reclassifies diverged files that are an unedited merge of the current template as unchanged
+/// Decides with the tracker which files really need the LLM (SPEC-37)
 ///
-/// A merged file differs from its template by design. Without this step every merged file
-/// would go back to the LLM on each run, although neither the user nor the template changed
-/// it since the last merge.
-fn settle_current_merges(classified: Vec<FileClass>, tracker: &FileTracker) -> Vec<FileClass>
+/// Only files the user changed are merged. A diverged file that is an unedited merge of the
+/// current template is unchanged; one that is unedited since slopctl wrote it is refreshed with a
+/// plain copy. An identical file whose tracker entry records another SHA gets its SHA recorded;
+/// untracked identical files stay untracked, because nothing registers a user's file.
+fn settle_tracked(classified: Vec<FileClass>, tracker: &FileTracker) -> Vec<FileClass>
 {
-    let mut settled = Vec::with_capacity(classified.len());
-    for class in classified
-    {
-        let is_current_merge = match &class
+    classified
+        .into_iter()
+        .map(|class| match class
         {
-            | FileClass::Diverged { target, template_sha, .. } =>
-                tracker.check_modification(target).is_ok_and(|status| status == FileStatus::Merged) == true && tracker.is_current(target, template_sha) == true,
-            | FileClass::New { .. } | FileClass::Unchanged { .. } => false
-        };
-        match class
-        {
-            | FileClass::Diverged { display, .. } if is_current_merge == true => settled.push(FileClass::Unchanged { display }),
-            | other => settled.push(other)
-        }
-    }
-    settled
+            | FileClass::Diverged { target, template_content, user_content, user_changelog, provenance, display, is_main, template_sha } =>
+            {
+                match tracker.check_modification(&target).ok()
+                {
+                    | Some(FileStatus::Merged) if tracker.is_current(&target, &template_sha) == true => FileClass::Unchanged { display },
+                    | Some(FileStatus::Unmodified) =>
+                    {
+                        let content = join_at_changelog(&template_content, user_changelog.as_deref());
+                        FileClass::Refresh { target, content, provenance, display }
+                    }
+                    | _ => FileClass::Diverged { target, template_content, user_content, user_changelog, provenance, display, is_main, template_sha }
+                }
+            }
+            | FileClass::Identical { target, provenance, display } => match tracker.check_modification(&target).ok()
+            {
+                | Some(FileStatus::Modified | FileStatus::Merged) =>
+                {
+                    let sha = FileTracker::calculate_sha256(&target).unwrap_or_default();
+                    FileClass::Resync { target, sha, provenance, display }
+                }
+                | _ => FileClass::Unchanged { display }
+            },
+            | other => other
+        })
+        .collect()
 }
 
 /// Prints the outgoing chat messages to stdout for verbose mode
@@ -559,6 +715,11 @@ enum DivergedPlan
     {
         output: PathBuf, partial: PathBuf
     },
+    /// Use the `partial` an interrupted merge left as the result for `output` (`--resume`)
+    Resume
+    {
+        output: PathBuf, partial: PathBuf
+    },
     /// A leftover of an earlier run is in the way; it is never overwritten
     Skip
     {
@@ -567,7 +728,7 @@ enum DivergedPlan
 }
 
 /// Plans the merge of a diverged `target`; `exists` says which paths are already on disk
-fn plan_diverged(target: &Path, preview: bool, exists: &dyn Fn(&Path) -> bool) -> DivergedPlan
+fn plan_diverged(target: &Path, preview: bool, partials: PartialHandling, exists: &dyn Fn(&Path) -> bool) -> DivergedPlan
 {
     let output = if preview == true
     {
@@ -582,12 +743,17 @@ fn plan_diverged(target: &Path, preview: bool, exists: &dyn Fn(&Path) -> bool) -
     {
         DivergedPlan::Skip { path: output, reason: ".merged already exists" }
     }
-    else if exists(&partial) == true
+    else if exists(&partial) == true && partials == PartialHandling::Stop
     {
-        DivergedPlan::Skip { path: partial, reason: ".partial exists from previous run" }
+        DivergedPlan::Skip { path: partial, reason: ".partial exists from previous run; use --resume to keep it or --discard-partial to merge again" }
+    }
+    else if exists(&partial) == true && partials == PartialHandling::Resume
+    {
+        DivergedPlan::Resume { output, partial }
     }
     else
     {
+        // A new merge creates the partial afresh, which also discards a leftover one.
         DivergedPlan::Merge { output, partial }
     }
 }
@@ -611,7 +777,7 @@ fn accumulate_usage(response: &ChatResponse, total_input: &mut u64, total_output
     {
         *total_output += output;
     }
-    let truncated = response.stop_reason.as_deref().is_some_and(|reason| matches!(reason, "max_tokens" | "length"));
+    let truncated = response.is_truncated();
     *truncated_count += u64::from(truncated);
     truncated
 }

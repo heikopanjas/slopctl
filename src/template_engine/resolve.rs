@@ -52,6 +52,14 @@ impl ResolvedFile
     }
 }
 
+/// The installed names plus the requested one, without duplicates
+fn with_requested(installed: &[String], requested: Option<&str>) -> Vec<String>
+{
+    let mut names = installed.to_vec();
+    names.extend(requested.filter(|name| installed.iter().any(|installed| installed == name) == false).map(str::to_string));
+    names
+}
+
 /// All files, fragments, and directories resolved from templates.yml for a given set of options
 ///
 /// Produced by `TemplateEngine::resolve_all_files()` and consumed by both `update()` (init)
@@ -161,40 +169,40 @@ impl TemplateEngine
         downloaded.map(|()| temp_path)
     }
 
-    /// Resolves a catalog file source to a local path; `None` for a file the cache does not have
+    /// Resolves a catalog file source to a local path
+    ///
+    /// A file the cache does not have is an error in every run, full or partial (SPEC-29);
+    /// `templates --verify` reports it first.
     ///
     /// # Errors
     ///
     /// Returns an error if a URL source cannot be downloaded or `local_cache_only` forbids the
-    /// download, or if `require_cached` is set and the file is missing from the cache
-    fn source_file(&self, source: &str, temp_path: &Path, local_cache_only: bool, require_cached: bool) -> Result<Option<PathBuf>>
+    /// download, or if the file is missing from the cache
+    fn source_file(&self, source: &str, temp_path: &Path, local_cache_only: bool) -> Result<PathBuf>
     {
-        let path = self.resolve_source_to_path(source, temp_path, local_cache_only)?;
-        require!(
-            path.exists() == true || require_cached == false,
-            Err(anyhow::anyhow!("Template file '{}' not found in local template cache. Run 'slopctl templates --update' first.", source))
-        );
-        Ok(Some(path).filter(|path| path.exists() == true))
-    }
-
-    /// Returns the cached skill directory for a skill name under the global template cache
-    pub(super) fn cached_skill_dir(&self, skill_name: &str) -> PathBuf
-    {
-        self.config_dir.join("skills").join(skill_name)
+        self.resolve_source_to_path(source, temp_path, local_cache_only).and_then(|path| {
+            require!(
+                path.exists() == true,
+                Err(anyhow::anyhow!(
+                    "Template file '{}' not found in local template cache. Run 'slopctl templates --verify' to list missing files, then 'slopctl templates --update'.",
+                    source
+                ))
+            );
+            Ok(path)
+        })
     }
 
     /// `(skill name, source)` pairs to install for a skill definition
     ///
-    /// A full run (`requested` is `None`) installs the skill itself. A partial run installs only
-    /// requested names; for a URL skill, those are the requested names cached from a URL.
-    pub(super) fn skill_pairs(&self, skill: &bom::SkillDefinition, requested: Option<&HashSet<String>>) -> Vec<(String, String)>
+    /// A full run (`requested` is `None`) installs the skill itself; a partial run only a requested
+    /// name. Matching is by name alone: URL skills are cached skills under their own names (SPEC-26).
+    pub(super) fn skill_pairs(skill: &bom::SkillDefinition, requested: Option<&HashSet<String>>) -> Vec<(String, String)>
     {
+        let name = skill.derive_name();
         match requested
         {
-            | None => vec![(skill.derive_name().to_string(), skill.source.clone())],
-            | Some(requested) if github::is_url(&skill.source) == true =>
-                requested.iter().filter(|name| self.cached_skill_dir(name).is_dir() == true).map(|name| (name.clone(), skill.source.clone())).collect(),
-            | Some(requested) => requested.get(skill.derive_name()).map(|name| (name.clone(), skill.source.clone())).into_iter().collect()
+            | Some(requested) if requested.contains(name) == false => Vec::new(),
+            | _ => vec![(name.to_string(), skill.source.clone())]
         }
     }
 
@@ -267,18 +275,13 @@ impl TemplateEngine
         let temp_path = temp_dir.path();
         let local_cache_only = options.local_cache_only;
         let partial_files = options.partial.map(|partial| partial.files);
-        let mut run = Resolution {
-            agent_catalog,
-            agent: options.agent,
-            requested: options.partial.map(|partial| partial.skills),
-            temp_path,
-            local_cache_only,
-            files: Vec::new()
-        };
-        // A partial refresh reports a file missing from the cache; a full run installs what the cache has.
-        let require_cached = options.partial.is_some() == true && local_cache_only == true;
+        let mut run = Resolution { requested: options.partial.map(|partial| partial.skills), local_cache_only, files: Vec::new() };
 
+        // The installed set after this run: the installed languages and agents plus the run's own.
+        let languages = with_requested(options.installed_languages, options.lang);
+        let agents = with_requested(options.installed_agents, options.agent);
         let mut process_errors: Vec<String> = Vec::new();
+        let mut missing_sources: Vec<String> = Vec::new();
         {
             let mut process_entry = |source: &str, target: &str, category: &str, lang: &str, agent: &str| {
                 let target_path = self.resolve(target);
@@ -286,12 +289,11 @@ impl TemplateEngine
                 {
                     return;
                 }
-                match self.source_file(source, temp_path, local_cache_only, require_cached)
+                match self.source_file(source, temp_path, local_cache_only)
                 {
-                    | Ok(Some(source_path)) if target.starts_with("$instructions") == true => fragments.push((source_path, category.to_string())),
-                    | Ok(Some(source_path)) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
-                    | Ok(None) =>
-                    {}
+                    | Ok(source_path) if target.starts_with("$instructions") == true => fragments.push((source_path, category.to_string())),
+                    | Ok(source_path) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
+                    | Err(e) if github::is_url(source) == false => missing_sources.push(format!("Failed to resolve {}: {}", source, e)),
                     | Err(e) => process_errors.push(format!("Failed to resolve {}: {}", source, e))
                 }
             };
@@ -311,9 +313,12 @@ impl TemplateEngine
                     process_entry(&entry.source, &entry.target, "mission", LANG_NONE, AGENT_ALL);
                 }
             }
-            if let Some(lang) = options.lang
+            // AGENTS.md is assembled from the full installed state (SPEC-16): the fragments of every
+            // installed language and agent go in, their other files only for the run's own.
+            for lang in languages.iter().filter(|lang| config.languages.contains_key(lang.as_str()) == true)
             {
-                for file_entry in &bom::resolve_language_files(lang, config)?
+                let own = options.lang == Some(lang.as_str());
+                for file_entry in bom::resolve_language_files(lang, config)?.iter().filter(|entry| own == true || entry.target.starts_with("$instructions") == true)
                 {
                     process_entry(&file_entry.source, &file_entry.target, "languages", lang, AGENT_ALL);
                 }
@@ -322,17 +327,31 @@ impl TemplateEngine
             {
                 process_entry(&file_entry.source, &file_entry.target, "integration", LANG_NONE, AGENT_ALL);
             }
-            if let Some(agent_name) = options.agent
+            for agent_name in &agents
             {
-                for entry in config.agents.get(agent_name).into_iter().flat_map(|agent| agent.instructions.iter().chain(&agent.prompts))
+                let own = options.agent == Some(agent_name.as_str());
+                for entry in config
+                    .agents
+                    .get(agent_name)
+                    .into_iter()
+                    .flat_map(|agent| agent.instructions.iter().chain(&agent.prompts))
+                    .filter(|entry| own == true || entry.target.starts_with("$instructions") == true)
                 {
                     process_entry(&entry.source, &entry.target, "agent", LANG_NONE, agent_name);
                 }
             }
         }
+        // Two languages that include the same shared group bring its fragment once.
+        let mut seen_fragments = HashSet::new();
+        fragments.retain(|fragment| seen_fragments.insert(fragment.clone()) == true);
 
         // A partial refresh fails on any unresolvable selected file; a full run warns and goes on.
-        require!(options.partial.is_none() == true || process_errors.is_empty() == true, Err(anyhow::anyhow!("{}", process_errors.join("\n"))));
+        // A catalog file missing from the cache fails every run instead of being left out (SPEC-29). A
+        // URL source that cannot be fetched only warns in a full run: update never downloads.
+        if missing_sources.is_empty() == false || (options.partial.is_some() == true && process_errors.is_empty() == false)
+        {
+            return Err(anyhow::anyhow!("{}", missing_sources.into_iter().chain(process_errors).collect::<Vec<_>>().join("\n")));
+        }
         for err in &process_errors
         {
             self.ui.warn(&err.yellow().to_string());
@@ -347,43 +366,12 @@ impl TemplateEngine
             directories_to_create.retain(|dir| seen.insert(dir.clone()) == true);
         }
 
-        // A known agent has a skill directory and a templates entry (`require_known_agent` above).
-        let agent_skill_dir =
-            options.agent.and_then(|agent| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent)).map(|dir| self.resolve(dir)).unwrap_or_default();
-        if let Some(agent_name) = options.agent
+        // Skills follow the placement of the installed set after this run: the installed languages
+        // and agents plus the run's own (SPEC 10.2). Placement replaces per-run routing and hydration.
+        for placed in crate::placement::placement(config, agent_catalog, &crate::placement::Installed { languages: &languages, agents: &agents }, workspace)
         {
-            let agent_skills = config.agents.get(agent_name).map(|agent| agent.skills.as_slice()).unwrap_or_default();
-            for (dir, group) in self.group_skills_by_target(&run, agent_skills, &agent_skill_dir)
-            {
-                let pairs: Vec<(String, String)> = group.iter().flat_map(|skill| self.skill_pairs(skill, run.requested)).collect();
-                self.install_skills(&mut run, &pairs, &dir, LANG_NONE, agent_name)?;
-            }
-        }
-
-        let non_agent_skill_dirs = self.non_agent_skill_target_dirs(&run);
-        if let Some(lang) = options.lang
-        {
-            // Skill resolution fails only where file resolution above already failed (unknown language, include cycle).
-            let lang_skills = bom::resolve_language_skills(lang, config).unwrap_or_default();
-            self.install_non_agent_skills(&mut run, &lang_skills, &non_agent_skill_dirs, lang, AGENT_ALL)?;
-        }
-
-        // Top-level skills are owned by the run's language and agent; a partial refresh leaves them unowned.
-        let (top_lang, top_agent) = match options.partial
-        {
-            | Some(_) => (LANG_NONE, AGENT_ALL),
-            | None => (options.lang.unwrap_or(LANG_NONE), options.agent.unwrap_or(AGENT_ALL))
-        };
-        self.install_non_agent_skills(&mut run, &config.skills, &non_agent_skill_dirs, top_lang, top_agent)?;
-
-        // When adding a native-only agent after language install, hydrate language skills from
-        // templates into the agent's native skill dir (placement, not a copy of .agents/skills/).
-        if options.partial.is_none() == true &&
-            options.lang.is_none() == true &&
-            let Some(agent_name) = options.agent &&
-            agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == false
-        {
-            self.hydrate_language_skills_for_native_agent(&mut run, &agent_skill_dir, config, options.installed_languages)?;
+            let pairs = Self::skill_pairs(&placed.skill, run.requested);
+            self.install_skills(&mut run, &pairs, &placed.dir, &placed.owners)?;
         }
 
         let ctx = TemplateContext { source: main_source, target: main_target, fragments, template_version: config.version };

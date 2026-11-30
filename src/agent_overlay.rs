@@ -156,6 +156,11 @@ fn load_effective_catalogs_from(
     {
         agent_defaults::load_agent_catalog_from_dir(config_dir)?
     };
+    // Every system must match the baseline's version (`load_layer`), so checking the baseline covers them all (SPEC-29).
+    if lenient == false
+    {
+        bom::require_supported_version(templates.version)?;
+    }
     let mut systems = template_layer::apply_layers(&mut templates, &mut agents, config_dir, layers, lenient)?;
     warnings.append(&mut systems.warnings);
 
@@ -182,7 +187,7 @@ fn load_effective_catalogs_from(
     // Lenient loads (remove, status) must keep working on a catalog that fails this check.
     if lenient == false
     {
-        bom::require_unique_skill_sources(&templates)?;
+        bom::require_unique_skill_sources(&templates).and_then(|()| bom::require_unambiguous_names(&templates))?;
     }
 
     Ok(EffectiveCatalogs { templates, agents, overlays, systems, warnings })

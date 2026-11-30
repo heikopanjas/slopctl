@@ -411,3 +411,62 @@ fn test_origin_of_needs_a_baseline()
 {
     assert!(TemplateSystems::default().origin_of(Path::new("rpp.toml")).is_none() == true);
 }
+
+#[test]
+fn test_apply_layers_settles_a_url_skill_by_its_discovered_name()
+{
+    // SPEC-06: the layer's URL yields 'review', which the baseline also ships; the layer wins by name.
+    let fixture = Fixture::new();
+    let url = "https://github.com/bogus/skills/tree/main";
+    let spec = fixture.layer("fake-layer", &format!("version: 5\nid: fake-layer\nskills:\n  - source: '{}'\n", url));
+    let dir = layer_cache_dir(&fixture.config_dir, "fake-layer");
+    let mut manifest = SourceManifest::read(&dir).unwrap().unwrap();
+    manifest.url_skills.insert(url.to_string(), vec!["review".to_string()]);
+    manifest.write(&dir).unwrap();
+
+    let (templates, _, systems) = fixture.apply(&[spec], false).unwrap();
+    assert_eq!(templates.skills.len(), 1);
+    assert_eq!(systems.origin_of(Path::new(&templates.skills[0].source)), Some("fake-layer"), "{:?}", templates.skills);
+}
+
+#[test]
+fn test_apply_layers_loads_baseline_url_skills_as_their_cached_copies()
+{
+    let fixture = Fixture::new();
+    let url = "https://github.com/bogus/skills/tree/main/remote";
+    let catalog = BASELINE.replace("skills:\n  - source: skills/review\nagents:", &format!("skills:\n  - source: skills/review\n  - source: '{}'\nagents:", url));
+    fs::write(fixture.config_dir.join("templates.yml"), catalog).unwrap();
+
+    // Not fetched: a strict load fails, a lenient one skips the skill with a warning.
+    let strict = fixture.apply(&[], false).unwrap_err().to_string();
+    assert_eq!(strict, format!("skill '{}' is not cached; run 'slopctl templates --update'", url));
+    let (templates, _, systems) = fixture.apply(&[], true).unwrap();
+    assert_eq!(templates.skills.len(), 1);
+    assert!(systems.warnings[0].starts_with(&format!("Skipping skill '{}'", url)) == true, "{:?}", systems.warnings);
+
+    let mut manifest = SourceManifest { uri: "/src".to_string(), fetched: "now".to_string(), ..Default::default() };
+    manifest.url_skills.insert(url.to_string(), vec!["remote".to_string()]);
+    manifest.write(&fixture.config_dir).unwrap();
+    let (templates, ..) = fixture.apply(&[], false).unwrap();
+    let sources: Vec<&str> = templates.skills.iter().map(|skill| skill.source.as_str()).collect();
+    assert_eq!(sources, vec!["skills/review", "skills/remote"], "the cache holds the URL skill under its discovered name (SPEC-05)");
+}
+
+#[test]
+fn test_apply_layers_checks_layer_skill_names_after_resolving_urls()
+{
+    // Regression (SPEC-06): both URLs end in 'skills', which the uniqueness check took for one name
+    // with two sources, although they yield the different skills 'alpha' and 'beta'.
+    let fixture = Fixture::new();
+    let (first, second) = ("https://github.com/bogus/x/tree/main/skills", "https://github.com/fake/y/tree/main/skills");
+    let spec = fixture.layer("fake-layer", &format!("version: 5\nid: fake-layer\nskills:\n  - source: '{}'\n  - source: '{}'\n", first, second));
+    let dir = layer_cache_dir(&fixture.config_dir, "fake-layer");
+    let mut manifest = SourceManifest::read(&dir).unwrap().unwrap();
+    manifest.url_skills.insert(first.to_string(), vec!["alpha".to_string()]);
+    manifest.url_skills.insert(second.to_string(), vec!["beta".to_string()]);
+    manifest.write(&dir).unwrap();
+
+    let (templates, ..) = fixture.apply(&[spec], false).unwrap();
+    let names: Vec<&str> = templates.skills.iter().map(SkillDefinition::derive_name).collect();
+    assert_eq!(names, vec!["review", "alpha", "beta"]);
+}

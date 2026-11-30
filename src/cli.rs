@@ -51,7 +51,7 @@ pub enum Commands
     /// Initialize agent instructions and skills for a project
     Init
     {
-        /// Programming language or framework (single value; use merge to add another)
+        /// Programming language or framework to install (repeat init to add another)
         #[arg(short, long)]
         lang: Option<String>,
 
@@ -63,7 +63,7 @@ pub enum Commands
         #[arg(short, long)]
         mission: Option<String>,
 
-        /// Force overwrite of local files without confirmation
+        /// Reinstall what is already installed, and replace files you modified, files slopctl did not install, and a customized AGENTS.md
         #[arg(short, long, default_value = "false")]
         force: bool,
 
@@ -85,6 +85,10 @@ pub enum Commands
         /// Verify local templates: YAML validity, file integrity, and source freshness
         #[arg(short = 'V', long, default_value = "false")]
         verify: bool,
+
+        /// With --verify, fail when the source cannot be reached instead of warning
+        #[arg(long, default_value = "false", requires = "verify")]
+        strict: bool,
 
         /// Path or URL to use as source (applies to --update and --verify)
         #[arg(short, long)]
@@ -108,6 +112,10 @@ pub enum Commands
         /// Verify local agent defaults: YAML validity and source freshness
         #[arg(short = 'V', long, default_value = "false")]
         verify: bool,
+
+        /// With --verify, fail when the source cannot be reached instead of warning
+        #[arg(long, default_value = "false", requires = "verify")]
+        strict: bool,
 
         /// Path or URL to use as source (applies to --update and --verify)
         #[arg(short, long)]
@@ -141,10 +149,14 @@ pub enum Commands
         #[arg(long, default_value = "false")]
         purge: bool,
 
-        /// Skip confirmation prompt and also delete installed files you modified.
-        /// With --purge: also deletes a customized AGENTS.md. Files slopctl did not install and files outside the workspace are never deleted.
+        /// Also delete installed files you modified; with --purge, also a customized AGENTS.md and
+        /// changelog files. Files slopctl did not install and files outside the workspace are never deleted.
         #[arg(short, long, default_value = "false")]
         force: bool,
+
+        /// Answer the confirmation prompt with yes
+        #[arg(short, long, default_value = "false")]
+        yes: bool,
 
         /// Preview what would be removed without making changes
         #[arg(short = 'n', long, default_value = "false")]
@@ -164,8 +176,8 @@ pub enum Commands
         #[arg(short, long, default_value = "false")]
         fix: bool,
 
-        /// Preview changes without applying them
-        #[arg(short = 'n', long, default_value = "false")]
+        /// Preview the fixes without applying them (requires --fix)
+        #[arg(short = 'n', long, default_value = "false", requires = "fix")]
         dry_run: bool,
 
         /// Print every checked file and its result
@@ -206,6 +218,14 @@ pub enum Commands
         #[arg(short = 'n', long, default_value = "false")]
         dry_run: bool,
 
+        /// Use the .partial file an interrupted merge left as the merge result
+        #[arg(long, default_value = "false", conflicts_with = "discard_partial")]
+        resume: bool,
+
+        /// Delete the .partial file an interrupted merge left and merge the file again
+        #[arg(long, default_value = "false")]
+        discard_partial: bool,
+
         /// Show token usage, list unchanged files, and print the outgoing/incoming chat messages for each merge
         #[arg(short, long, default_value = "false")]
         verbose: bool
@@ -225,7 +245,7 @@ pub enum Commands
         #[arg(short, long)]
         lang: Option<String>,
 
-        /// AI coding agent scope (defaults to detected agents)
+        /// AI coding agent scope (defaults to the installed agents; must be installed)
         #[arg(short, long)]
         agent: Option<String>,
 
@@ -252,6 +272,10 @@ pub enum Commands
         #[arg(short = 'V', long, default_value = "false")]
         verify: bool,
 
+        /// With --verify, fail when the source cannot be reached instead of warning
+        #[arg(long, default_value = "false", requires = "verify")]
+        strict: bool,
+
         /// Path or URL to use as source (applies to --update and --verify)
         #[arg(short, long)]
         from: Option<String>,
@@ -264,14 +288,15 @@ pub enum Commands
     Config
     {
         /// Configuration key to get (e.g., templates.uri)
+        #[arg(conflicts_with_all = ["set", "list", "delete"])]
         key: Option<String>,
 
         /// Set a configuration value: --set <key> <value>
-        #[arg(short, long, num_args = 2, value_names = ["KEY", "VALUE"])]
+        #[arg(short, long, num_args = 2, value_names = ["KEY", "VALUE"], action = clap::ArgAction::Set, conflicts_with_all = ["list", "delete"])]
         set: Vec<String>,
 
         /// List all configuration values
-        #[arg(short, long, default_value = "false")]
+        #[arg(short, long, default_value = "false", conflicts_with = "delete")]
         list: bool,
 
         /// Delete a configuration key

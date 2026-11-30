@@ -201,9 +201,13 @@ fn test_fetch_layers_skips_cached_layers_previews_dry_runs_and_reports_failures(
     config.save_workspace(&manager.workspace)?;
     let layer_dir = template_layer::layer_cache_dir(&manager.config_dir, "fake-layer");
 
-    manager.fetch_layers(true, true)?;
+    manager.fetch_layers(false, true)?;
     assert!(layer_dir.exists() == false, "a dry run fetches nothing");
+    // Regression (SPEC-29): init --dry-run went on with an unfetched layer and failed in the loader.
+    let init_preview = manager.fetch_layers(true, true);
+    assert!(init_preview.is_err_and(|e| e.to_string().contains("a dry run does not fetch it")) == true);
     manager.fetch_layers(true, false)?;
+    manager.fetch_layers(true, true)?;
     assert!(layer_dir.join("templates.yml").is_file() == true);
     fs::remove_file(source.path().join("templates.yml"))?;
     manager.fetch_layers(true, false)?;
@@ -264,7 +268,7 @@ fn test_fetch_catalog_reports_unusable_cache_locations() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_fetch_catalog_keeps_shipped_defaults_and_carries_over_missing_ones() -> anyhow::Result<()>
+fn test_fetch_catalog_keeps_the_baselines_defaults_and_takes_a_layers_own() -> anyhow::Result<()>
 {
     let source = tempfile::TempDir::new()?;
     write_catalog(source.path(), "")?;
@@ -275,9 +279,22 @@ fn test_fetch_catalog_keeps_shipped_defaults_and_carries_over_missing_ones() -> 
     fs::write(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "old")?;
     fs::write(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE), "kept")?;
 
-    fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&source.path().to_string_lossy()), &dest)?;
-    assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "shipped");
+    // Regression (SPEC-07): the baseline's own agent-defaults.yml replaced the one from agents.uri;
+    // refreshing the defaults catalogs is refresh_defaults' job.
+    let uri = source.path().to_string_lossy().into_owned();
+    fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&uri), &dest)?;
+    assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "old");
     assert_eq!(fs::read_to_string(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE))?, "kept");
+    let manifest = crate::template_layer::SourceManifest::read(&dest)?.ok_or_else(|| anyhow::anyhow!("no manifest"))?;
+    assert_eq!(manifest.ships, [crate::agent_defaults::AGENT_DEFAULTS_FILE], "the baseline records what it ships");
+    assert!(manifest.content_hash.is_some() == true, "a local source is hashed");
+
+    // A layer's own agent-defaults.yml replaces its cached one.
+    let templates = source.path().join("templates.yml");
+    fs::write(&templates, format!("id: team\n{}", fs::read_to_string(&templates)?))?;
+    let layer = CatalogSource { expected_id: Some("team"), ..CatalogSource::uri(&uri) };
+    fetch_catalog(&fetcher(&crate::test_support::offline_github()), &layer, &dest)?;
+    assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "shipped");
     Ok(())
 }
 
@@ -518,5 +535,47 @@ fn test_cache_url_skills_reports_invalid_urls_and_failed_downloads_and_copies() 
     fs::write(config_dir.path().join("skills"), "a file where the skills directory belongs")?;
     let online = fetcher(&crate::test_support::mock_github(&server));
     assert!(cache(&online, "https://github.com/user/repo").is_err() == true, "the skill cannot be copied");
+    Ok(())
+}
+
+#[test]
+fn test_cache_url_skills_refuses_a_name_the_catalog_already_has() -> anyhow::Result<()>
+{
+    // SPEC-06: the URL skill would overwrite the bundled skill of the same name.
+    let config_dir = tempfile::TempDir::new()?;
+    fs::create_dir_all(config_dir.path().join("skills/fake-skill"))?;
+    let mut server = mockito::Server::new();
+    let _tarball =
+        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
+    let manager = fetcher(&crate::test_support::mock_github(&server));
+
+    let result = cache_url_skills(&manager, config_dir.path(), &mut RepoTarballCache::new(), &config_with_url_skills(&["https://github.com/user/repo"]));
+    assert!(result.is_err_and(|e| e.to_string().contains("skill 'fake-skill' from https://github.com/user/repo has the same name as another skill")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_find_workspace_root_searches_upward_to_the_git_root_or_home() -> anyhow::Result<()>
+{
+    // Regression (SPEC-50): a command run in a subdirectory made that subdirectory a second workspace.
+    let dir = tempfile::TempDir::new()?;
+    let root = dir.path().join("home/repo");
+    let deep = root.join("src/module");
+    std::fs::create_dir_all(&deep)?;
+    let home = dir.path().join("home");
+
+    assert_eq!(find_workspace_root(&deep, &home), deep, "no workspace anywhere: the start directory");
+    std::fs::create_dir_all(root.join(".slopctl"))?;
+    assert_eq!(find_workspace_root(&deep, &home), root, "the nearest .slopctl/ above");
+    assert_eq!(find_workspace_root(&root, &home), root);
+
+    std::fs::create_dir_all(root.join("src/.git"))?;
+    assert_eq!(find_workspace_root(&deep, &home), deep, "the search stops at the git root");
+
+    let outside = dir.path().join("home/other");
+    std::fs::create_dir_all(&outside)?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    assert_eq!(find_workspace_root(&outside, &home), outside, "the search stops at home");
+    assert_eq!(find_workspace_root(&outside, Path::new("/nonexistent-home")), dir.path(), "without a stop it reaches the workspace above");
     Ok(())
 }

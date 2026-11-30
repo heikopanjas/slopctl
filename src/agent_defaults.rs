@@ -29,9 +29,8 @@ pub const AGENT_CATALOG_VERSION: u32 = 2;
 
 /// Cross-client skill directory per the agentskills.io specification.
 ///
-/// Scanned by Codex, Copilot, OpenCode, Mistral Vibe, Gemini CLI, and Cursor in
-/// addition to their native skill directories. Claude Code does **not** read
-/// this path — it only scans its own native skill directory.
+/// Agents with `reads_cross_client_skills: true` in `agent-defaults.yml` scan it in addition to
+/// their own skill directory. Native-only agents such as Claude Code do **not** read this path.
 pub const CROSS_CLIENT_SKILL_DIR: &str = "$workspace/.agents/skills";
 
 /// YAML representation of the agent defaults catalog
@@ -168,8 +167,11 @@ pub fn all_workspace_marker_dirs(catalog: &AgentCatalog, workspace: &Path) -> Ve
     catalog.agents.iter().flat_map(|entry| entry.markers.iter().map(|marker| workspace.join(marker))).collect()
 }
 
-/// Detect all agents installed in a workspace using a specific catalog
-pub fn detect_all_installed_agents_from_catalog(catalog: &AgentCatalog, workspace: &Path) -> Vec<String>
+/// Agents whose marker directory exists in the workspace
+///
+/// A marker is only a hint that the agent app ran here; it never makes an agent installed
+/// (SPEC-19). Only `status` uses this, to show detected agents that are not installed.
+pub fn detect_agents_by_markers(catalog: &AgentCatalog, workspace: &Path) -> Vec<String>
 {
     let mut found = Vec::new();
     for agent in &catalog.agents
@@ -254,15 +256,13 @@ pub fn resolve_placeholder_path(raw: &str, workspace: &Path) -> PathBuf
     }
 }
 
-/// Return the workspace skill directories of the agents detected in `workspace`, plus the cross-client directory
+/// Return the workspace skill directory of every agent in the catalog, plus the cross-client directory
+///
+/// `remove` searches these for skill files; marker directories play no part (SPEC-19), and
+/// the deletion gate keeps every untracked file found here.
 pub fn get_workspace_skill_search_dirs_from_catalog(catalog: &AgentCatalog, workspace: &Path) -> Vec<PathBuf>
 {
-    let mut dirs: Vec<PathBuf> = catalog
-        .agents
-        .iter()
-        .filter(|agent| agent.markers.iter().any(|marker| workspace.join(marker).exists()) == true)
-        .map(|agent| resolve_placeholder_path(&agent.skill_dir, workspace))
-        .collect();
+    let mut dirs: Vec<PathBuf> = catalog.agents.iter().map(|agent| resolve_placeholder_path(&agent.skill_dir, workspace)).collect();
 
     let cross_client = resolve_placeholder_path(CROSS_CLIENT_SKILL_DIR, workspace);
     if dirs.contains(&cross_client) == false

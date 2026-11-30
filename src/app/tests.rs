@@ -31,7 +31,7 @@ fn test_resolve_mission_content_missing_file()
 fn test_resolve_source_returns_default_when_no_args() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let source = resolve_source(&temp_manager(&dir), None);
+    let source = resolve_source(&temp_manager(&dir), None)?;
     assert!(source.uri.is_empty() == false);
     Ok(())
 }
@@ -40,9 +40,9 @@ fn test_resolve_source_returns_default_when_no_args() -> Result<()>
 fn test_resolve_source_returns_from_arg() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let source = resolve_source(&temp_manager(&dir), Some("/tmp/my-templates".to_string()));
+    let source = resolve_source(&temp_manager(&dir), Some("/tmp/my-templates".to_string()))?;
     assert_eq!(source.uri, "/tmp/my-templates");
-    assert!(source.git_ref.is_none() == true && source.path.is_none() == true && source.is_configured == false);
+    assert!(source.git_ref.is_none() == true && source.path.is_none() == true && source.origin == SourceOrigin::Given);
     Ok(())
 }
 
@@ -52,9 +52,9 @@ fn test_resolve_defaults_source_returns_the_default() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
     {
-        let source = resolve_defaults_source(&temp_manager(&dir), defaults, None);
+        let source = resolve_defaults_source(&temp_manager(&dir), defaults, None)?;
         assert_eq!(source.uri, defaults.default_uri);
-        assert!(source.is_configured == false);
+        assert_eq!(source.origin, SourceOrigin::Default);
     }
     Ok(())
 }
@@ -120,6 +120,13 @@ fn temp_manager(dir: &tempfile::TempDir) -> TemplateManager
     crate::test_support::manager_in(dir.path().join("cache"), dir.path())
 }
 
+/// Like [`temp_manager`], in a directory that is a slopctl workspace (it holds `.slopctl/`)
+fn workspace_manager(dir: &tempfile::TempDir) -> Result<TemplateManager>
+{
+    fs::create_dir_all(TemplateManager::slopctl_dir(dir.path()))?;
+    Ok(temp_manager(dir))
+}
+
 #[test]
 fn test_run_with_manager_parse_error_returns_clap_exit_code()
 {
@@ -157,6 +164,7 @@ fn test_run_with_manager_runs_command() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     let (ui, captured) = crate::test_support::capturing_ui();
 
+    workspace_manager(&dir)?;
     let code = run_with_manager(args(&["slopctl", "remove", "--purge", "--dry-run"]), &|ui| Ok(TemplateManager { ui, ..temp_manager(&dir) }), ui);
     assert_eq!(code, ExitCode::SUCCESS);
     assert_eq!(captured.out.text(), "→ No slopctl files found to purge\n", "the command writes to the sink it was given");
@@ -283,7 +291,7 @@ fn test_templates_update_verify_and_list_from_a_local_source() -> Result<()>
     assert!(manager.has_global_templates() == false, "a dry run downloads nothing");
     assert!(captured.out.take().ends_with(&format!("\n✓ {}\n", crate::ui::DRY_RUN_COMPLETE)) == true);
     run_args(&manager, &["templates", "--update", "--verify", "--list", "--from", &from])?;
-    assert!(manager.has_agent_defaults() == true && manager.has_model_defaults() == true);
+    assert!(manager.config_dir.join(AGENT_DEFAULTS_FILE).is_file() == true && manager.config_dir.join(MODEL_DEFAULTS_FILE).is_file() == true);
     let output = captured.out.take();
     assert!(output.contains("✓ Copied 4 template files\n") == true && output.contains("✓ All checks passed\n") == true, "{}", output);
     run_args(&manager, &["templates", "--verify", "--from", &dir.path().join("missing").to_string_lossy()])?;
@@ -314,7 +322,10 @@ fn test_templates_update_uses_configured_sources_fallbacks_and_bootstraps_defaul
     run_args(&manager, &["templates", "--update", "--dry-run"])?;
     run_args(&manager, &["templates", "--update"])?;
     assert!(manager.has_global_templates() == true);
-    assert!(manager.has_agent_defaults() == true && manager.has_model_defaults() == true, "both defaults are bootstrapped");
+    assert!(
+        manager.config_dir.join(AGENT_DEFAULTS_FILE).is_file() == true && manager.config_dir.join(MODEL_DEFAULTS_FILE).is_file() == true,
+        "both defaults are fetched"
+    );
     Ok(())
 }
 
@@ -326,9 +337,9 @@ fn test_templates_update_reports_sources_that_all_fail() -> Result<()>
     let missing = dir.path().join("missing").to_string_lossy().into_owned();
     assert!(run_args(&manager, &["templates", "--update", "--from", &missing]).is_err() == true, "no fallback is configured");
 
-    // The catalog downloads, but neither defaults catalog can be bootstrapped offline
+    // The catalog downloads, but neither defaults catalog can be fetched offline
     let source = catalog_source(false)?;
-    assert!(run_args(&manager, &["templates", "--update", "--from", &path_arg(&source)]).is_err_and(|e| e.to_string().contains("bootstrap")) == true);
+    assert!(run_args(&manager, &["templates", "--update", "--from", &path_arg(&source)]).is_err_and(|e| e.to_string().contains("agent-defaults.yml")) == true);
 
     fs::create_dir_all(manager.workspace.join(".slopctl"))?;
     fs::write(manager.workspace.join(".slopctl/config.yml"), "templates: [broken")?;
@@ -350,7 +361,9 @@ fn test_defaults_commands_update_verify_list_and_fall_back() -> Result<()>
         run_args(&manager, &[command, "--update", "--dry-run", "--from", &from])?;
         assert!(run_args(&manager, &[command, "--update", "--from", &missing]).is_err() == true, "no fallback is configured");
         run_args(&manager, &[command, "--update", "--verify", "--list", "--from", &from])?;
-        assert!(run_args(&manager, &[command, "--verify", "--from", &missing]).is_err() == true);
+        // Regression (SPEC-08): an unreachable source failed here but only warned in templates --verify.
+        run_args(&manager, &[command, "--verify", "--from", &missing])?;
+        assert!(run_args(&manager, &[command, "--verify", "--strict", "--from", &missing]).is_err() == true);
     }
 
     run_args(&manager, &["config", "--set", "agents.uri", &missing])?;
@@ -370,7 +383,9 @@ fn test_init_downloads_missing_templates_and_installs() -> Result<()>
     let mut manager = temp_manager(&dir);
     let source = catalog_source(true)?;
 
-    run_args(&manager, &["init", "--lang", "Rust++", "--dry-run"])?;
+    // Regression (SPEC-29): without a cache the dry run exited 0 with nothing to show.
+    let preview = run_args(&manager, &["init", "--lang", "Rust++", "--dry-run"]);
+    assert!(preview.is_err_and(|e| e.to_string().contains("No template cache to preview against")) == true);
     assert!(manager.has_global_templates() == false);
     assert!(run_args(&manager, &["init", "--agent", "bogus"]).is_err() == true, "the default source is offline");
 
@@ -425,6 +440,8 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     assert_eq!(captured.out.take(), "✓ Workspace is up to date (0 files checked)\n→ AGENTS.md is not refreshed by update; use 'slopctl merge' to update it\n");
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
     run_args(&manager, &["merge", "--dry-run"])?;
+    run_args(&manager, &["merge", "--dry-run", "--resume"])?;
+    run_args(&manager, &["merge", "--dry-run", "--discard-partial"])?;
     assert!(captured.out.take().contains("→ Dry run: previewing merge candidates\n") == true);
     run_args(&manager, &["merge", "--agent", "bogus"])?;
     assert!(run_args(&manager, &["merge", "--mission", "@/nonexistent/mission.md"]).is_err() == true);
@@ -432,6 +449,11 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     assert!(run_args(&manager, &["remove", "--all", "--lang", "Rust++"]).is_err_and(|e| e.to_string().contains("together with --all")) == true);
     run_args(&manager, &["remove", "--source", "baseline", "--dry-run"])?;
     run_args(&manager, &["remove", "--agent", "bogus", "--force"])?;
+    // Regression (SPEC-41): --force skipped the prompt, so nothing purged without deleting customizations.
+    let cli = Cli::try_parse_from(["slopctl", "remove", "--purge", "--yes"])?;
+    let mut never = crate::test_support::ScriptedPrompt::default();
+    run(cli, &manager, &mut never)?;
+    assert!(never.questions.is_empty() == true, "--yes answers the prompt itself");
     run_args(&manager, &["remove", "--purge", "--force"])?;
     Ok(())
 }
@@ -498,7 +520,7 @@ fn test_config_command_needs_a_global_dir_for_global_and_reports_broken_files() 
 fn test_remove_command_needs_a_target_and_accepts_each_kind() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let manager = temp_manager(&dir);
+    let manager = workspace_manager(&dir)?;
     assert!(run_args(&manager, &["remove"]).is_err_and(|e| e.to_string().contains("Must specify")) == true);
     assert!(run_args(&manager, &["remove", "--all", "--agent", "bogus"]).is_err_and(|e| e.to_string().contains("together with --all")) == true);
     for args in [vec!["remove", "--all", "--dry-run"], vec!["remove", "--agent", "bogus", "--dry-run"], vec!["remove", "--lang", "Rust++", "--dry-run"]]
@@ -512,11 +534,11 @@ fn test_remove_command_needs_a_target_and_accepts_each_kind() -> Result<()>
 fn test_template_source_display_names_ref_and_path() -> Result<()>
 {
     let source = SourceChoice {
-        uri:           "git@host:org/repo.git".into(),
-        git_ref:       Some("develop".into()),
-        path:          Some("templates".into()),
-        is_configured: true,
-        fallback:      None
+        uri:      "git@host:org/repo.git".into(),
+        git_ref:  Some("develop".into()),
+        path:     Some("templates".into()),
+        origin:   SourceOrigin::Configured,
+        fallback: None
     };
     assert_eq!(source.display(), "git@host:org/repo.git (path: templates, ref: develop)");
     Ok(())
@@ -526,7 +548,7 @@ fn test_template_source_display_names_ref_and_path() -> Result<()>
 fn test_update_command_refreshes_selected_skills() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let manager = temp_manager(&dir);
+    let manager = workspace_manager(&dir)?;
     let source = catalog_source(true)?;
     run_args(&manager, &["templates", "--update", "--from", &path_arg(&source)])?;
     assert!(run_args(&manager, &["update", "--skill", "ghost"]).is_err_and(|e| e.to_string().contains("No template match")) == true);
@@ -548,5 +570,152 @@ fn test_config_delete_reports_a_config_it_cannot_save() -> Result<()>
     let result = run_args(&manager, &["config", "--delete", "merge.provider"]);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o644))?;
     assert!(result.is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_a_broken_config_file_stops_every_source_resolution() -> Result<()>
+{
+    // Regression (SPEC-01): the parse error was swallowed and the default sources were used.
+    let dir = tempfile::TempDir::new()?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    std::fs::write(dir.path().join(".slopctl/config.yml"), "templates: [broken")?;
+    let manager = temp_manager(&dir);
+    let names_the_file = |e: anyhow::Error| e.to_string().starts_with("Invalid configuration file ") && e.to_string().contains("config.yml");
+
+    assert!(resolve_source(&manager, None).is_err_and(names_the_file) == true);
+    assert!(resolve_defaults_source(&manager, &AGENTS_COMMAND, None).is_err_and(names_the_file) == true);
+    assert!(refresh_defaults(&manager, &AGENTS_COMMAND, true).is_err_and(names_the_file) == true);
+    assert!(run_init(&manager, Some("Rust++"), None, None, false, false).is_err_and(names_the_file) == true, "init bootstrapping the templates");
+    Ok(())
+}
+
+#[test]
+fn test_templates_update_dry_run_reports_invalid_layers() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    std::fs::write(dir.path().join(".slopctl/config.yml"), "templates:\n  layers:\n    - id: 'Not An Id'\n      uri: /tmp/layer\n")?;
+    let actions = CatalogActions { update: true, list: false, verify: false, strict: false, dry_run: true };
+    assert!(run_templates(&temp_manager(&dir), actions, None).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_config_set_checks_values_before_storing_them() -> Result<()>
+{
+    // SPEC-02: values used to be stored unchecked and failed only later.
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    let global = dir.path().join("global");
+    manager.global_dir = Some(global.clone());
+    let set = |manager: &TemplateManager, key: &str, value: &str, global: bool| {
+        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, None), global)
+    };
+
+    // Regression (SPEC-07): agents and models sources could not be git URLs.
+    set(&manager, "agents.uri", "git@github.com:user/agents.git", false)?;
+    set(&manager, "agents.ref", "v2", false)?;
+
+    set(&manager, "templates.layers.fake-layer.uri", "/tmp/fake-layer", true)?;
+    let duplicate = set(&manager, "templates.layers.fake-layer.uri", "/tmp/other", false);
+    assert!(duplicate.is_err_and(|e| e.to_string().contains("already defined in the other configuration scope")) == true);
+    set(&manager, "templates.layers.bogus-layer.uri", "/tmp/bogus-layer", false)?;
+    assert!(set(&manager, "templates.layers.bogus-layer.uri", "/tmp/again", true).is_err() == true, "the other direction too");
+
+    // With a model catalog the provider must be one of its providers.
+    std::fs::create_dir_all(&manager.config_dir)?;
+    std::fs::write(
+        manager.config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE),
+        "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://127.0.0.1:1/api/chat\n    models_endpoint: http://127.0.0.1:1/api/tags\n    default_model: \
+         m\n"
+    )?;
+    let unknown = set(&manager, "merge.provider", "nope", false);
+    assert!(unknown.is_err_and(|e| e.to_string().contains("Unknown provider 'nope'. Providers in model-defaults.yml: ollama")) == true);
+    set(&manager, "merge.provider", "ollama", false)?;
+    Ok(())
+}
+
+#[test]
+fn test_config_list_marks_values_that_have_no_effect() -> Result<()>
+{
+    // SPEC-02: templates.ref counts only in the scope that sets templates.uri.
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    manager.global_dir = Some(dir.path().join("global"));
+    let set = |manager: &TemplateManager, key: &str, value: &str, global: bool| {
+        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, None), global)
+    };
+    set(&manager, "templates.uri", "https://example.invalid/templates.git", true)?;
+    set(&manager, "templates.ref", "main", false)?;
+    set(&manager, "agents.path", "defaults", false)?;
+    set(&manager, "mission", "Build it", false)?;
+    let captured = crate::test_support::capture(&mut manager);
+
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], true, None), false)?;
+
+    let out = captured.out.text();
+    assert!(out.contains("templates.ref = main [workspace] (inactive: templates.uri is set in another scope or not at all)") == true, "{}", out);
+    assert!(out.contains("agents.path = defaults [workspace] (inactive: agents.uri is set in another scope or not at all)") == true, "{}", out);
+    assert!(out.contains("mission = Build it [workspace]\n") == true, "a key without a source is never inactive: {}", out);
+    assert!(out.contains("templates.uri = https://example.invalid/templates.git [global]\n") == true, "{}", out);
+    Ok(())
+}
+
+#[test]
+fn test_workspace_commands_refuse_a_directory_that_is_no_workspace() -> Result<()>
+{
+    // Regression (SPEC-50): run outside a workspace, these worked on, or created, a .slopctl/ there.
+    let dir = tempfile::TempDir::new()?;
+    let manager = temp_manager(&dir);
+    for args in [vec!["update"], vec!["merge", "--dry-run"], vec!["remove", "--all", "--dry-run"], vec!["doctor"]]
+    {
+        assert!(run_args(&manager, &args).is_err_and(|e| e.to_string().contains("is not a slopctl workspace")) == true, "{:?}", args);
+    }
+    let mut status = temp_manager(&dir);
+    let captured = crate::test_support::capture(&mut status);
+    run_args(&status, &["status"])?;
+    assert!(captured.out.text().contains("No slopctl workspace here or above") == true, "status still runs and says so");
+    assert!(TemplateManager::slopctl_dir(dir.path()).exists() == false, "nothing created a workspace");
+
+    // An entry in the legacy global tracker still counts, so it can be migrated.
+    fs::create_dir_all(&manager.config_dir)?;
+    fs::write(crate::file_tracker::legacy_tracker_path(&manager.config_dir), "{}")?;
+    run_args(&manager, &["doctor"])?;
+    Ok(())
+}
+
+#[test]
+fn test_templates_update_refreshes_the_defaults_catalogs_by_precedence() -> Result<()>
+{
+    // Regression (SPEC-07): the defaults catalogs were only fetched when missing, and a baseline's
+    // own agent-defaults.yml replaced the one from agents.uri.
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    let captured = crate::test_support::capture(&mut manager);
+    let shipping = catalog_source(true)?;
+    run_args(&manager, &["templates", "--update", "--from", &path_arg(&shipping)])?;
+    let agents_manifest = || crate::template_layer::SourceManifest::read_file(&manager.config_dir.join(AGENTS_COMMAND.catalog.manifest));
+    assert_eq!(agents_manifest()?.map(|manifest| manifest.uri), Some(path_arg(&shipping)), "the baseline's own file is used and recorded");
+
+    // agents --update without config takes the baseline's file from the baseline's source.
+    run_args(&manager, &["agents", "--update"])?;
+    assert!(captured.out.take().contains("Using the agent defaults the template catalog ships") == true);
+
+    // A configured agents.uri wins over the baseline's own file.
+    let own = catalog_source(true)?;
+    fs::write(own.path().join(AGENT_DEFAULTS_FILE), AGENT_DEFAULTS.replace("version: 2", "version: 2\n# own"))?;
+    run_args(&manager, &["config", "--set", "agents.uri", &path_arg(&own)])?;
+    run_args(&manager, &["templates", "--update", "--from", &path_arg(&shipping)])?;
+    assert!(fs::read_to_string(manager.config_dir.join(AGENT_DEFAULTS_FILE))?.contains("# own") == true);
+
+    // A failing refresh keeps the cached copy with a warning.
+    run_args(&manager, &["config", "--set", "agents.uri", &dir.path().join("missing").to_string_lossy()])?;
+    run_args(&manager, &["templates", "--update", "--from", &path_arg(&shipping)])?;
+    assert!(captured.err.text().contains("keeping the cached copy") == true || captured.out.text().contains("keeping the cached copy") == true);
+    assert!(fs::read_to_string(manager.config_dir.join(AGENT_DEFAULTS_FILE))?.contains("# own") == true);
+
+    // --verify without --from compares with the recorded source.
+    run_args(&manager, &["templates", "--verify"])?;
     Ok(())
 }

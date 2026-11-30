@@ -1,16 +1,6 @@
 use super::*;
 
 #[test]
-fn test_is_github_url()
-{
-    assert!(is_github_url("https://github.com/user/repo") == true);
-    assert!(is_github_url("http://github.com/user/repo") == true);
-    assert!(is_github_url("https://gitlab.com/user/repo") == false);
-    assert!(is_github_url("user/repo") == false);
-    assert!(is_github_url("local-path/file.md") == false);
-}
-
-#[test]
 fn test_is_url()
 {
     assert!(is_url("https://example.com") == true);
@@ -299,25 +289,6 @@ fn test_download_github_file_requests_the_raw_url() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_fetch_repo_extracted_into_downloads_and_extracts_the_tarball() -> anyhow::Result<()>
-{
-    let mut server = mockito::Server::new();
-    let tarball = server
-        .mock("GET", "/repos/user/repo/tarball/main")
-        .match_header("accept", "application/vnd.github+json")
-        .with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n"))
-        .expect(1)
-        .create();
-    let staging = tempfile::TempDir::new()?;
-
-    let root = crate::test_support::mock_github(&server).fetch_repo_extracted_into("user", "repo", "main", staging.path())?;
-    assert_eq!(fs::read_to_string(root.join("fake-skill/SKILL.md"))?, "# Fake skill\n");
-    tarball.assert();
-    assert!(crate::test_support::offline_github().fetch_repo_extracted_into("user", "repo", "main", staging.path()).is_err() == true);
-    Ok(())
-}
-
-#[test]
 fn test_repo_tarball_cache_downloads_each_repository_once() -> anyhow::Result<()>
 {
     let mut server = mockito::Server::new();
@@ -529,4 +500,53 @@ fn build_test_github_tarball(skill_name: &str, skill_content: &[u8]) -> Vec<u8>
     builder.append_data(&mut header, &path, skill_content).expect("append skill to tarball");
     builder.finish().expect("finish tarball");
     builder.into_inner().expect("unwrap gzip encoder").finish().expect("finish gzip")
+}
+
+#[test]
+fn test_discover_skills_at_names_a_repository_root_skill_from_its_frontmatter() -> anyhow::Result<()>
+{
+    // SPEC-06: the extracted root is called owner-repo-<commit>, which must not become the skill's name.
+    let root = tempfile::TempDir::new()?;
+    let repo_root = root.path().join("user-repo-0123abc");
+    fs::create_dir_all(repo_root.join("nested"))?;
+    let url = parse_github_url("https://github.com/user/repo").ok_or_else(|| anyhow::anyhow!("valid URL"))?;
+    let ui = crate::test_support::silent_ui();
+    let discover = |content: &str| -> anyhow::Result<Vec<String>> {
+        fs::write(repo_root.join("SKILL.md"), content)?;
+        Ok(discover_skills_at(&repo_root, &url, "https://github.com/user/repo", &ui).into_iter().map(|(name, _)| name).collect())
+    };
+
+    assert_eq!(discover("---\nname: 'reviewer'\ndescription: x\n---\n# Reviewer\n")?, vec!["reviewer".to_string()]);
+    assert_eq!(discover("---\ndescription: x\n---\n")?, vec!["repo".to_string()], "without a name the repository names the skill");
+    assert_eq!(discover("# No frontmatter\n")?, vec!["repo".to_string()]);
+    assert_eq!(discover("---\nname:\n---\n")?, vec!["repo".to_string()], "an empty name does not count");
+    assert_eq!(discover("---\nname: \"quoted\"\n---\n")?, vec!["quoted".to_string()]);
+
+    let subdir = parse_github_url("https://github.com/user/repo/tree/main/nested").ok_or_else(|| anyhow::anyhow!("valid URL"))?;
+    fs::write(repo_root.join("nested/SKILL.md"), "---\nname: other\n---\n")?;
+    let names: Vec<String> = discover_skills_at(&repo_root, &subdir, "x", &ui).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, vec!["nested".to_string()], "a skill below the root keeps its directory name");
+    fs::remove_file(repo_root.join("SKILL.md"))?;
+    let names: Vec<String> = discover_skills_at(&repo_root, &url, "x", &ui).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, vec!["nested".to_string()], "a repository root without its own SKILL.md lists its skill directories");
+    Ok(())
+}
+
+#[test]
+fn test_latest_commit_reads_the_newest_commit_of_a_directory() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let github = crate::test_support::mock_github(&server);
+    let url = parse_github_url("https://github.com/user/repo/tree/main/templates").ok_or_else(|| anyhow::anyhow!("not a GitHub URL"))?;
+    let mut commits = |body: &str| server.mock("GET", "/repos/user/repo/commits?sha=main&path=templates&per_page=1").with_body(body).create();
+
+    let found = commits(r#"[{"sha": "abc123", "commit": {}}]"#);
+    assert_eq!(github.latest_commit(&url)?, "abc123");
+    found.remove();
+    let none = commits("[]");
+    assert!(github.latest_commit(&url).is_err_and(|e| e.to_string().contains("no commit on main touches 'templates'")) == true);
+    none.remove();
+    let _garbage = commits("not json");
+    assert!(github.latest_commit(&url).is_err() == true);
+    Ok(())
 }

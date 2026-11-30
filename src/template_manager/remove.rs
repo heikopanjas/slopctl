@@ -1,13 +1,18 @@
 //! Template remove command
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf}
 };
 
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
+use super::{
+    TemplateManager,
+    scope::{assign_skill_owners, catalog_skill_names, stale_skill_copies},
+    update::{apply_refresh, plan_refresh, report_dry_run}
+};
 use crate::{
     Result, agent_defaults,
     agent_defaults::resolve_placeholder_path,
@@ -15,9 +20,9 @@ use crate::{
     bom,
     bom::BillOfMaterials,
     file_tracker::{FileStatus, FileTracker, Owner},
-    template_engine::{self, AGENTS_MD},
+    template_engine::{self, AGENTS_MD, ResolvedFile, ResolvedFiles, TemplateEngine, UpdateOptions},
     ui::{Mark, Ui},
-    utils::{Prompt, collect_files_recursive, plural, remove_file_and_cleanup_parents}
+    utils::{Prompt, collect_files_recursive, normalize_path, plural, remove_file_and_cleanup_parents}
 };
 
 /// Files selected for purge plus the preservation decisions for user-owned content
@@ -129,16 +134,19 @@ struct Removal
     description: Vec<String>
 }
 
-/// Canonical paths of the listed files that exist
-fn existing_canonical(files: Option<&[PathBuf]>) -> impl Iterator<Item = PathBuf> + '_
+/// The listed workspace-relative files that exist, as normalized absolute paths
+///
+/// A bill of materials holds paths relative to the workspace (`./x`); they are joined with
+/// `workspace`, never resolved against the process's working directory (SPEC-43).
+fn existing_in_workspace<'a>(workspace: &'a Path, files: Option<&'a [PathBuf]>) -> impl Iterator<Item = PathBuf> + 'a
 {
-    files.into_iter().flatten().filter_map(|file| fs::canonicalize(file).ok())
+    files.into_iter().flatten().map(|file| workspace.join(file)).filter(|path| path.exists() == true).map(|path| normalize_path(&path))
 }
 
-/// The existing files every agent of a bill of materials provides, canonicalized
-fn all_bom_files(bom: &BillOfMaterials) -> Vec<PathBuf>
+/// The existing files every agent of a bill of materials provides, as normalized absolute paths
+fn all_bom_files(workspace: &Path, bom: &BillOfMaterials) -> Vec<PathBuf>
 {
-    bom.get_agent_names().iter().flat_map(|agent| existing_canonical(bom.get_agent_files(agent))).collect()
+    bom.get_agent_names().iter().flat_map(|agent| existing_in_workspace(workspace, bom.get_agent_files(agent)).collect::<Vec<_>>()).collect()
 }
 
 /// Prints the deletion preview shared by `remove` and `remove --source`: deleted, log-preserving and kept files
@@ -155,16 +163,25 @@ fn print_preview(ui: &Ui, files: &[PathBuf], changelog_kept: &[PathBuf], kept: &
     report_kept(ui, kept);
 }
 
-/// Asks `question` unless `force` is set; prints the cancel line when the answer is no
+/// Lists the candidates the run keeps, with the reason
+fn report_referenced(ui: &Ui, referenced: &[(PathBuf, String)])
+{
+    for (file, reason) in referenced
+    {
+        ui.item(Mark::Skip, &format!("{} (kept - {})", file.display(), reason));
+    }
+}
+
+/// Asks `question`; prints the cancel line when the answer is no
 ///
-/// Returns true when the removal should go ahead.
+/// `--force` never skips the question; `--yes` answers it through [`crate::utils::AssumeYes`]
+/// (SPEC-41). Returns true when the removal should go ahead.
 ///
 /// # Errors
 ///
 /// Returns an error if the question cannot be asked or answered
-fn confirm_or_cancel(prompt: &mut dyn Prompt, ui: &Ui, force: bool, question: &str) -> Result<bool>
+fn confirm_or_cancel(prompt: &mut dyn Prompt, ui: &Ui, question: &str) -> Result<bool>
 {
-    require!(force == false, Ok(true));
     let proceed = prompt.confirm(question)?;
     if proceed == false
     {
@@ -187,6 +204,27 @@ fn scan_skill_dirs(dir: &Path, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>
         let _ = collect_files_recursive(&skill, files);
         dirs.push(skill);
     }
+}
+
+/// Releases each owner on every tracker entry; true when any entry had one of them
+///
+/// The entries of files that are already gone and that only these owners had are dropped too, so
+/// no ownerless record of a removed language or agent stays behind (SPEC-42).
+fn release_owners(tracker: &mut FileTracker, owners: &[(Owner, String)]) -> bool
+{
+    let gone: Vec<PathBuf> = tracker
+        .absolute_entries()
+        .filter(|(path, meta)| path.exists() == false && owners.iter().any(|(kind, name)| meta.has_owner(*kind, name) == true) == true)
+        .map(|(path, _)| path)
+        .collect();
+    // Not `any`: every owner must be released, not only the first one found.
+    let released = owners.iter().filter(|(kind, name)| tracker.clear_owner(*kind, name) == true).count() > 0;
+    let ownerless: Vec<&PathBuf> = gone.iter().filter(|path| tracker.get_metadata(path).is_some_and(|meta| meta.is_unreferenced() == true) == true).collect();
+    for path in ownerless
+    {
+        tracker.remove_entry(path);
+    }
+    released
 }
 
 /// Deletes a file and drops its tracker entry; a failure is reported and keeps the entry
@@ -229,9 +267,9 @@ impl TemplateManager
     ///
     /// * `agent` - Optional agent name. If Some, removes files for that agent only.
     /// * `lang` - Optional language name. If Some, removes disk files for that language.
-    /// * `force` - If true, skip confirmation prompt
+    /// * `force` - If true, also delete installed files the user modified
     /// * `dry_run` - If true, only show what would be removed without actually removing
-    /// * `prompt` - Asks for confirmation unless `force` is set
+    /// * `prompt` - Asks for confirmation (`--yes` passes one that always agrees)
     ///
     /// # Errors
     ///
@@ -247,6 +285,17 @@ impl TemplateManager
             self.ui.warnings(&[mismatch.to_string()]);
         }
         let remove_all = agent.is_none() && lang.is_none();
+        // The owners this run releases: the named agent and language, or with --all every
+        // installed agent (languages keep their files and stay installed). Released in every
+        // outcome except a dry run or a declined prompt (SPEC-38).
+        let owners: Vec<(Owner, String)> = if remove_all == true
+        {
+            file_tracker.get_installed_agents().into_iter().map(|name| (Owner::Agent, name)).collect()
+        }
+        else
+        {
+            [(Owner::Lang, lang), (Owner::Agent, agent)].into_iter().filter_map(|(kind, name)| name.map(|name| (kind, name.to_string()))).collect()
+        };
 
         let mut removal = Removal::default();
         // Directories of the agent being removed; tracked files inside them go with the agent.
@@ -265,13 +314,56 @@ impl TemplateManager
             self.collect_language_files(&catalogs, &file_tracker, lang_name, &mut removal);
         }
 
-        let Removal { mut files, mut dirs, description } = removal;
+        // Skills follow the placement of the installed set after this removal (SPEC 10.2): catalog
+        // skills leave the candidate lists and are reconciled below; orphans keep the rules above.
+        let resolved_after = self.resolve_after_removal(&catalogs, &file_tracker, &owners);
+        let skill_candidates: BTreeMap<PathBuf, &ResolvedFile> = resolved_after
+            .as_ref()
+            .map(|resolved| resolved.files.iter().filter(|entry| entry.provenance.category == "skill").map(|entry| (normalize_path(&entry.target), entry)).collect())
+            .unwrap_or_default();
+        let known_skills = resolved_after.as_ref().map(|_| catalog_skill_names(&catalogs.templates)).unwrap_or_default();
+        let stale = stale_skill_copies(&file_tracker, &known_skills, &skill_candidates.keys().cloned().collect());
+
+        let Removal { files, dirs, description } = removal;
+        // Candidates come from the catalog, the tracker and directory scans; one spelling per file
+        // keeps a file from being listed twice (SPEC-43).
+        let mut files: Vec<PathBuf> = files.iter().map(|file| normalize_path(file)).collect();
+        let mut dirs: Vec<PathBuf> = dirs.iter().map(|dir| normalize_path(dir)).collect();
+        files.retain(|file| TemplateManager::extract_skill_name_from_path(file).is_none_or(|name| known_skills.contains(&name) == false));
         files.sort();
         files.dedup();
         // Preserve user-owned changelog files regardless of how they were collected:
         // their log history is not stale template state.
         let (changelog_kept, deletable) = split_changelog_preserved(files);
-        let (files_to_remove, kept) = split_user_owned(deletable, &file_tracker, force)?;
+        // Both steps check tracked files on disk; they share one error path.
+        let ((candidates, kept), skills) = split_user_owned(deletable, &file_tracker, force)
+            .and_then(|split| plan_refresh(&file_tracker, &self.workspace, &skill_candidates, &stale, force).map(|skills| (split, skills)))?;
+        // Decide now which candidates another language or agent still needs, so the preview, the
+        // confirmation and the run agree (SPEC-40). Files inside the removed agent's directories go
+        // with it, and --all removes every candidate. AGENTS.md, which an agent may name as its own
+        // file, is otherwise removed only by --purge.
+        let mut files_to_remove: Vec<PathBuf> = Vec::new();
+        let mut referenced: Vec<(PathBuf, String)> = Vec::new();
+        for file in candidates
+        {
+            let remaining = file_tracker.get_metadata(&file).map(|meta| meta.remaining_owners(&owners)).unwrap_or_default();
+            if remove_all == true || Self::path_belongs_to_agent(&file, &agent_dirs) == true
+            {
+                files_to_remove.push(file);
+            }
+            else if file.file_name().is_some_and(|name| name == AGENTS_MD) == true
+            {
+                referenced.push((file, "AGENTS.md is removed only by --purge".to_string()));
+            }
+            else if remaining.is_empty() == true
+            {
+                files_to_remove.push(file);
+            }
+            else
+            {
+                referenced.push((file, format!("still used by {}", remaining.join(", "))));
+            }
+        }
 
         dirs.sort_by(|left, right| right.components().count().cmp(&left.components().count()).then_with(|| left.cmp(right)));
         dirs.dedup();
@@ -279,9 +371,21 @@ impl TemplateManager
 
         let description = description.join(", ");
 
-        if files_to_remove.is_empty() == true && dirs.is_empty() == true && changelog_kept.is_empty() == true && kept.is_empty() == true
+        let skills_unchanged = skills.to_refresh.is_empty() == true && skills.stale.is_empty() == true && skills.skips.total() == 0;
+        if files_to_remove.is_empty() == true &&
+            dirs.is_empty() == true &&
+            changelog_kept.is_empty() == true &&
+            kept.is_empty() == true &&
+            referenced.is_empty() == true &&
+            skills_unchanged == true
         {
             self.ui.info(&format!("No files found for {} in current directory", description));
+            // Files deleted by hand must not leave their owner installed forever.
+            if dry_run == false && release_owners(&mut file_tracker, &owners) == true
+            {
+                file_tracker.save()?;
+                self.ui.ok(&format!("Released the tracker ownership of {}", description));
+            }
             return Ok(());
         }
 
@@ -290,56 +394,53 @@ impl TemplateManager
             self.ui.blank();
             self.ui.info(&format!("Files that would be deleted for {}:", description));
             print_preview(&self.ui, &files_to_remove, &changelog_kept, &kept);
+            report_referenced(&self.ui, &referenced);
             for dir in &dirs
             {
                 self.ui.item(Mark::Skip, &format!("{} (removed if empty)", dir.display()));
             }
-            self.ui.dry_run_complete();
+            skills.skips.print(&self.ui);
+            if skills_unchanged == true
+            {
+                self.ui.dry_run_complete();
+            }
+            else
+            {
+                report_dry_run(&self.ui, &skills.to_refresh, &skills.stale, &self.workspace);
+            }
             return Ok(());
         }
 
         self.ui.blank();
         self.ui.info(&format!("Files to be removed for {}:", description));
-        for file in &files_to_remove
+        for file in files_to_remove.iter().chain(skills.stale.iter().copied())
         {
             self.ui.line(&format!("  • {}", file.display().to_string().yellow()));
         }
+        for (target, _) in &skills.to_refresh
+        {
+            self.ui.line(&format!("  + {} (placed for the remaining agents and languages)", target.display().to_string().green()));
+        }
         report_kept(&self.ui, &kept);
+        report_referenced(&self.ui, &referenced);
+        skills.skips.print(&self.ui);
         self.ui.blank();
 
-        if confirm_or_cancel(prompt, &self.ui, force, &format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, &format!("{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
             return Ok(());
         }
 
-        let owners: Vec<(Owner, &str)> = [(Owner::Lang, lang), (Owner::Agent, agent)].into_iter().filter_map(|(kind, name)| name.map(|name| (kind, name))).collect();
         let mut removed_count = 0;
         for file in &files_to_remove
         {
-            for &(kind, name) in &owners
-            {
-                file_tracker.release_owner(file, kind, name);
-            }
-
-            // Tracked files that physically live inside the agent's directory tree are
-            // removed with that agent. Language skills (lang != LANG_NONE, agent == [])
-            // are installed into the native skill dir of native-only agents like Claude;
-            // the tracker records them as lang-owned, so is_unreferenced() stays false.
-            // Untracked and modified files never reach this point (split_user_owned).
-            let is_main_file = file.file_name().is_some_and(|name| name == AGENTS_MD);
-            let should_remove =
-                remove_all == true || Self::path_belongs_to_agent(file, &agent_dirs) == true || (is_main_file == false && file_tracker.is_unreferenced(file) == true);
-
-            if should_remove == false
-            {
-                self.ui.info(&format!("Kept {} (still referenced)", file.display().to_string().yellow()));
-            }
-            else if delete_tracked_file(&self.ui, file, &mut file_tracker) == true
+            if delete_tracked_file(&self.ui, file, &mut file_tracker) == true
             {
                 self.ui.ok(&format!("Removed {}", file.display()));
                 removed_count += 1;
             }
         }
+        report_referenced(&self.ui, &referenced);
 
         for file in &changelog_kept
         {
@@ -348,29 +449,46 @@ impl TemplateManager
 
         // Main AGENTS.md stays on disk during normal remove operations, so release
         // ownership there explicitly even when it was not in the deletion candidate list.
-        for &(kind, name) in &owners
-        {
-            file_tracker.clear_owner(kind, name);
-        }
-
-        file_tracker.save()?;
+        release_owners(&mut file_tracker, &owners);
+        assign_skill_owners(&mut file_tracker, &skill_candidates.values().copied().collect::<Vec<_>>());
+        apply_refresh(&self.ui, &mut file_tracker, &self.workspace, catalogs.templates.version, &skills.to_refresh, &skills.stale)?;
         remove_empty_dirs(&self.ui, &dirs);
 
         self.ui.blank();
         self.ui.ok(&format!("Removed {} file{} for {}", removed_count, plural(removed_count, "", "s"), description));
         if kept.is_empty() == false
         {
-            self.ui.info(&format!("Kept {} file{} that are not slopctl's to delete", kept.len(), plural(kept.len(), "", "s")));
+            self.ui.info(&format!("Kept {} file{} {} not slopctl's to delete", kept.len(), plural(kept.len(), "", "s"), plural(kept.len(), "that is", "that are")));
         }
 
         Ok(())
     }
 
+    /// Resolves the workspace for the installed set left after releasing `owners`, from the local cache
+    ///
+    /// `None` when there is no template cache, or resolution fails (reported); skills are then left
+    /// as they are and the next `update` reconciles them.
+    fn resolve_after_removal(&self, catalogs: &EffectiveCatalogs, tracker: &FileTracker, owners: &[(Owner, String)]) -> Option<ResolvedFiles>
+    {
+        require!(self.has_global_templates() == true, None);
+        let config = &catalogs.templates;
+        let remaining = |kind: Owner, known: &dyn Fn(&str) -> bool| -> Vec<String> {
+            tracker.installed_owners(kind).into_iter().filter(|name| known(name) == true && owners.iter().any(|(k, n)| *k == kind && n == name) == false).collect()
+        };
+        let languages = remaining(Owner::Lang, &|name| config.languages.contains_key(name));
+        let agents = remaining(Owner::Agent, &|name| config.agents.contains_key(name));
+        let options = UpdateOptions { installed_languages: &languages, installed_agents: &agents, local_cache_only: true, ..Default::default() };
+        TemplateEngine::new(self)
+            .resolve_all_files_with(&options, catalogs)
+            .inspect_err(|e| self.ui.warn(&format!("Skills were not reconciled: {}; run 'slopctl update' once the template cache is complete", e)))
+            .ok()
+    }
+
     /// Collects the files of one agent and returns the agent's workspace directories
     ///
     /// Sources are the Bill of Materials, tracked files owned by this agent alone, the agent's
-    /// workspace skill directory, and tracked skill files inside the agent's directories. The
-    /// last cross-client agent also takes the cross-client skills that no language owns.
+    /// workspace skill directory, and tracked skill files inside the agent's directories. Copies of
+    /// catalog skills are dropped from these candidates later; reconciliation decides them.
     fn collect_agent_files(&self, catalogs: &EffectiveCatalogs, tracker: &FileTracker, agent_name: &str, removal: &mut Removal) -> Vec<PathBuf>
     {
         let current_dir = &self.workspace;
@@ -378,7 +496,7 @@ impl TemplateManager
         let agent_dirs = self.agent_workspace_dirs(agent_catalog, agent_name);
 
         let bom = BillOfMaterials::from_template_config(&catalogs.templates);
-        removal.files.extend(existing_canonical(bom.get_agent_files(agent_name)));
+        removal.files.extend(existing_in_workspace(current_dir, bom.get_agent_files(agent_name)));
 
         // Tracked files owned by this agent alone. Ownership is authoritative and catalog-free, so
         // this also covers agents removed from templates.yml after installation. Shared entries
@@ -408,30 +526,6 @@ impl TemplateManager
             removal.files.push(path);
         }
 
-        // The last cross-client agent takes the orphaned skills in .agents/skills/; while another
-        // one is installed, the directory stays.
-        if agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == true
-        {
-            let other_cross_client: Vec<String> = agent_defaults::detect_all_installed_agents_from_catalog(agent_catalog, current_dir)
-                .into_iter()
-                .filter(|other| *other != agent_name)
-                .filter(|other| agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, other) == true)
-                .collect();
-            if other_cross_client.is_empty() == true
-            {
-                let cross_client_dir = resolve_placeholder_path(agent_defaults::CROSS_CLIENT_SKILL_DIR, current_dir);
-                let mut skill_files = Vec::new();
-                scan_skill_dirs(&cross_client_dir, &mut removal.dirs, &mut skill_files);
-                // Language skills survive agent removal. Untracked files are collected too; the
-                // user-file gate keeps them.
-                removal.files.extend(skill_files.into_iter().filter(|file| tracker.get_metadata(file).is_none_or(|meta| meta.lang.is_empty()) == true));
-            }
-            else
-            {
-                self.ui.info(&format!("Keeping {} (still in use by: {})", agent_defaults::CROSS_CLIENT_SKILL_DIR, other_cross_client.join(", ").yellow()));
-            }
-        }
-
         removal.description.push(format!("agent '{}'", agent_name.yellow()));
         removal.dirs.extend(agent_defaults::get_workspace_marker_dirs_from_catalog(agent_catalog, agent_name, current_dir));
         agent_dirs
@@ -442,7 +536,7 @@ impl TemplateManager
     {
         let current_dir = &self.workspace;
         let agent_catalog = &catalogs.agents;
-        removal.files.extend(all_bom_files(&BillOfMaterials::from_template_config(&catalogs.templates)));
+        removal.files.extend(all_bom_files(current_dir, &BillOfMaterials::from_template_config(&catalogs.templates)));
         removal.files.extend(tracked_existing(tracker, "agent"));
         self.scan_all_skill_dirs(catalogs, &mut removal.dirs, &mut removal.files);
         for path in tracked_existing(tracker, "skill")
@@ -520,9 +614,9 @@ impl TemplateManager
     /// # Arguments
     ///
     /// * `source` - Template system id, as recorded in the tracker
-    /// * `force` - Skip the confirmation prompt
+    /// * `force` - Also delete installed files the user modified
     /// * `dry_run` - Preview what would be removed without making changes
-    /// * `prompt` - Asks for confirmation unless `force` is set
+    /// * `prompt` - Asks for confirmation (`--yes` passes one that always agrees)
     ///
     /// # Errors
     ///
@@ -556,7 +650,7 @@ impl TemplateManager
             self.ui.dry_run_complete();
             return Ok(());
         }
-        if confirm_or_cancel(prompt, &self.ui, force, &format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, &format!("\n{} Proceed with removal? [y/N]: ", "?".yellow()))? == false
         {
             return Ok(());
         }
@@ -581,9 +675,9 @@ impl TemplateManager
     ///
     /// # Arguments
     ///
-    /// * `force` - Skip confirmation prompt; also deletes a customized AGENTS.md
+    /// * `force` - Also delete modified files, a customized AGENTS.md and changelog files
     /// * `dry_run` - Preview what would be removed without making changes
-    /// * `prompt` - Asks for confirmation unless `force` is set
+    /// * `prompt` - Asks for confirmation (`--yes` passes one that always agrees)
     ///
     /// # Errors
     ///
@@ -601,6 +695,12 @@ impl TemplateManager
         if files_to_purge.is_empty() == true && agents_md_skipped == false && changelog_skipped.is_empty() == true && kept.is_empty() == true
         {
             self.ui.info("No slopctl files found to purge");
+            // Entries of files deleted by hand would otherwise keep their owners installed (SPEC-38).
+            if dry_run == false && file_tracker.release_all() == true
+            {
+                file_tracker.save()?;
+                self.ui.ok("Dropped the tracker entries of files that are already gone");
+            }
             return Ok(());
         }
 
@@ -629,7 +729,7 @@ impl TemplateManager
             return Ok(());
         }
 
-        if confirm_or_cancel(prompt, &self.ui, force, &format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
+        if confirm_or_cancel(prompt, &self.ui, &format!("{} Are you sure you want to purge all slopctl files? (y/N): ", "?".yellow()))? == false
         {
             return Ok(());
         }
@@ -639,6 +739,8 @@ impl TemplateManager
             .inspect(|file| self.ui.info(&format!("Removing {}", file.display().to_string().yellow())))
             .filter(|file| delete_tracked_file(&self.ui, file, &mut file_tracker) == true)
             .count();
+        // Kept files stay recorded without owners, so nothing counts as installed afterwards.
+        file_tracker.release_all();
         file_tracker.save()?;
 
         remove_empty_dirs(&self.ui, &agent_defaults::all_workspace_marker_dirs(&catalogs.agents, current_dir));
@@ -685,7 +787,7 @@ impl TemplateManager
     {
         let current_dir = &self.workspace;
         // BoM files are canonicalized so they dedup against tracker entries.
-        let mut files_to_purge = all_bom_files(&BillOfMaterials::from_template_config(&catalogs.templates));
+        let mut files_to_purge = all_bom_files(current_dir, &BillOfMaterials::from_template_config(&catalogs.templates));
 
         // Every tracked file of the workspace (catches top-level skills and files from older slopctl versions)
         files_to_purge.extend(file_tracker.absolute_entries().map(|(path, _)| path).filter(|path| path.exists() == true));
@@ -693,17 +795,21 @@ impl TemplateManager
         // Workspace skill directories catch untracked, manually placed skills.
         self.scan_all_skill_dirs(catalogs, &mut Vec::new(), &mut files_to_purge);
 
+        // One spelling per file, whatever source found it (SPEC-43).
+        let mut files_to_purge: Vec<PathBuf> = files_to_purge.iter().map(|file| normalize_path(file)).collect();
         files_to_purge.sort();
         files_to_purge.dedup();
 
-        // A customized AGENTS.md stays unless forced; an uncustomized one is purged even when untracked.
+        // A customized AGENTS.md stays unless forced; with --force the user-file gate below still keeps an untracked one.
         let agents_md_path = current_dir.join(AGENTS_MD);
         let mut agents_md_skipped = false;
         if agents_md_path.exists() == true
         {
             let agents_md_canonical = crate::utils::normalize_path(&agents_md_path);
             files_to_purge.retain(|file| crate::utils::normalize_path(file) != agents_md_canonical);
-            agents_md_skipped = template_engine::is_file_customized(&agents_md_path)? == true && force == false;
+            // Customized means changed since slopctl wrote it, or never written by slopctl (SPEC-15); a
+            // file that cannot be read counts as customized.
+            agents_md_skipped = file_tracker.check_modification(&agents_md_path).unwrap_or(FileStatus::Modified) != FileStatus::Unmodified && force == false;
             if agents_md_skipped == false
             {
                 files_to_purge.push(agents_md_path.clone());

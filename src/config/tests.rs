@@ -135,7 +135,8 @@ fn test_config_valid_keys()
     let keys = Config::valid_keys();
     assert_eq!(keys, vec![
         "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "templates.layers.<id>.uri", "templates.layers.<id>.ref",
-        "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri", "merge.provider", "merge.model"
+        "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "models.uri", "models.fallbackUri", "models.ref",
+        "models.path", "merge.provider", "merge.model", "mission"
     ]);
 }
 
@@ -510,8 +511,8 @@ fn test_baseline_source_takes_ref_and_path_from_the_uri_scope() -> Result<()>
     global.set("templates.ref", "develop")?;
     let effective = EffectiveConfig { workspace: Config::default(), global };
     assert_eq!(
-        effective.baseline_source(),
-        Some(BaselineSource {
+        effective.configured_source("templates"),
+        Some(ConfiguredSource {
             uri:     "git@example.com:bogus/templates.git".to_string(),
             git_ref: Some("develop".to_string()),
             path:    Some("templates".to_string())
@@ -521,7 +522,7 @@ fn test_baseline_source_takes_ref_and_path_from_the_uri_scope() -> Result<()>
     let mut workspace = Config::default();
     workspace.set("templates.uri", "/tmp/fake")?;
     let effective = EffectiveConfig { workspace, global: effective.global };
-    assert_eq!(effective.baseline_source(), Some(BaselineSource { uri: "/tmp/fake".to_string(), git_ref: None, path: None }));
+    assert_eq!(effective.configured_source("templates"), Some(ConfiguredSource { uri: "/tmp/fake".to_string(), git_ref: None, path: None }));
     Ok(())
 }
 
@@ -634,5 +635,17 @@ fn test_configured_layers_reads_global_and_workspace_config() -> Result<()>
 
     let workspace_only = EffectiveConfig::configured_layers(None, ws.path())?;
     assert_eq!(workspace_only.len(), 1, "without a global config dir only workspace layers apply");
+    Ok(())
+}
+
+#[test]
+fn test_config_files_reject_unknown_keys() -> anyhow::Result<()>
+{
+    // SPEC-02: a typo used to be ignored silently.
+    let dir = tempfile::TempDir::new()?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    std::fs::write(dir.path().join(".slopctl/config.yml"), "templates:\n  urii: https://example.invalid\n")?;
+    let error = Config::load_workspace(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("unknown field `urii`") == true && error.contains("config.yml") == true, "{}", error);
     Ok(())
 }

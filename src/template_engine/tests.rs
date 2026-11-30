@@ -199,7 +199,6 @@ fn test_install_skills_local_to_cross_client_dir() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
     let workspace_dir = tempfile::TempDir::new()?;
-    let temp_dir = tempfile::TempDir::new()?;
 
     let skill_source = workspace_dir.path().join("test-skill");
     fs::create_dir_all(&skill_source)?;
@@ -207,19 +206,11 @@ fn test_install_skills_local_to_cross_client_dir() -> anyhow::Result<()>
 
     let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
-    let catalog = crate::agent_defaults::AgentCatalog::default();
-    let mut run = Resolution {
-        agent_catalog:    &catalog,
-        agent:            None,
-        requested:        None,
-        temp_path:        temp_dir.path(),
-        local_cache_only: false,
-        files:            Vec::new()
-    };
+    let mut run = Resolution { requested: None, local_cache_only: false, files: Vec::new() };
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("test-skill".to_string(), source_str)];
-    engine.install_skills(&mut run, &skills_input, &skill_base_dir, LANG_NONE, AGENT_ALL)?;
+    engine.install_skills(&mut run, &skills_input, &skill_base_dir, &Provenance::new(LANG_NONE, AGENT_ALL, "skill"))?;
     let files_to_copy = run.files;
 
     assert_eq!(files_to_copy.len(), 1);
@@ -232,7 +223,6 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
     let workspace_dir = tempfile::TempDir::new()?;
-    let temp_dir = tempfile::TempDir::new()?;
 
     let skill_source = workspace_dir.path().join("my-skill");
     fs::create_dir_all(skill_source.join("scripts"))?;
@@ -241,19 +231,11 @@ fn test_install_skills_local_with_subdirectories() -> anyhow::Result<()>
 
     let engine = TemplateEngine::new(&crate::test_support::manager(config_dir.path()));
     let skill_base_dir = workspace_dir.path().join(".agents/skills");
-    let catalog = crate::agent_defaults::AgentCatalog::default();
-    let mut run = Resolution {
-        agent_catalog:    &catalog,
-        agent:            None,
-        requested:        None,
-        temp_path:        temp_dir.path(),
-        local_cache_only: false,
-        files:            Vec::new()
-    };
+    let mut run = Resolution { requested: None, local_cache_only: false, files: Vec::new() };
 
     let source_str = skill_source.to_string_lossy().to_string();
     let skills_input = [("my-skill".to_string(), source_str)];
-    engine.install_skills(&mut run, &skills_input, &skill_base_dir, LANG_NONE, AGENT_ALL)?;
+    engine.install_skills(&mut run, &skills_input, &skill_base_dir, &Provenance::new(LANG_NONE, AGENT_ALL, "skill"))?;
     let files_to_copy = run.files;
 
     assert_eq!(files_to_copy.len(), 2);
@@ -466,12 +448,12 @@ fn test_lang_skills_with_installed_native_agent_route_to_native_dir() -> anyhow:
     let workspace = tempfile::TempDir::new()?;
     let config_dir = tempfile::TempDir::new()?;
 
-    fs::create_dir_all(workspace.path().join(".bogus"))?;
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &[])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None), ("fake", true, None)])?;
 
     let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
-    let options = UpdateOptions { lang: Some("Rust++"), ..Default::default() };
+    let installed = ["bogus".to_string()];
+    let options = UpdateOptions { lang: Some("Rust++"), installed_agents: &installed, ..Default::default() };
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
@@ -485,18 +467,37 @@ fn test_lang_skills_with_installed_native_agent_route_to_native_dir() -> anyhow:
 }
 
 #[test]
-fn test_lang_skills_with_mixed_agents_route_to_both_dirs() -> anyhow::Result<()>
+fn test_lang_skills_ignore_agents_that_are_only_detected_by_markers() -> anyhow::Result<()>
 {
     let workspace = tempfile::TempDir::new()?;
     let config_dir = tempfile::TempDir::new()?;
 
     fs::create_dir_all(workspace.path().join(".bogus"))?;
-    fs::create_dir_all(workspace.path().join(".fake"))?;
+    setup_skill_routing_config(config_dir.path(), "rpp-skill", &[])?;
+    write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None)])?;
+
+    let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
+    let resolved = resolve_with_catalogs(&engine, &UpdateOptions { lang: Some("Rust++"), ..Default::default() })?;
+
+    let skill_targets: Vec<String> =
+        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    assert_eq!(skill_targets.len(), 1);
+    assert!(skill_targets[0].contains(".agents/skills") == true, "a marker directory does not make an agent installed (SPEC-19)");
+    Ok(())
+}
+
+#[test]
+fn test_lang_skills_with_mixed_agents_route_to_both_dirs() -> anyhow::Result<()>
+{
+    let workspace = tempfile::TempDir::new()?;
+    let config_dir = tempfile::TempDir::new()?;
+
     setup_skill_routing_config(config_dir.path(), "rpp-skill", &[])?;
     write_synthetic_agent_defaults(config_dir.path(), &[("bogus", false, None), ("fake", true, None)])?;
 
     let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
-    let options = UpdateOptions { lang: Some("Rust++"), ..Default::default() };
+    let installed = ["bogus".to_string(), "fake".to_string()];
+    let options = UpdateOptions { lang: Some("Rust++"), installed_agents: &installed, ..Default::default() };
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 

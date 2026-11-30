@@ -4,6 +4,285 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, dry runs, versions and directories)
+
+- last batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-29: `init --dry-run` without a template cache, or with a layer
+  that is not fetched, fails with a hint to run `templates --update`
+  instead of exiting 0 without a preview (decision with user: no fetching
+  in a dry run); the catalog version is checked by the strict loader for
+  every command; `update` creates missing agent directories; a local
+  template source missing from the cache is an error in full runs too
+- every P2 issue of the spec is resolved; roadmap 2.6 is empty
+- breaking: `init --dry-run` without a cache exits non-zero; `init` and
+  `update` fail when the cache lacks a referenced file
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, catalog sources and verify)
+
+- fifth batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-07: `agents.uri` and `models.uri` take git URLs, with new
+  `agents.ref`/`agents.path` and `models.ref`/`models.path` keys (decision
+  with user); the source precedence is `--from`, the configured uri, the
+  file the baseline ships, then the default; `templates --update` now
+  refreshes both catalogs instead of only fetching missing ones (decision
+  with user), and a baseline's own copy no longer overrides `agents.uri`
+- SPEC-08: an unreachable source is a warning in every `--verify`, and the
+  new `--strict` flag makes it fail (decision with user); every fetch
+  records its source, and `--verify` without `--from` compares with it;
+  local sources are compared by a hash over every file and GitHub tree
+  URLs by the newest commit of the catalog folder (decision with user), so
+  a changed skill file is noticed
+- breaking: `agents --verify` and `models --verify` pass when the source
+  is unreachable unless `--strict` is given; a cache fetched before this
+  version counts as stale until the next `templates --update`
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, flags, paths and workspace root)
+
+- fourth batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-49: paths are normalized lexically, so a target linked to
+  AGENTS.md (e.g. CLAUDE.md) is no longer keyed as AGENTS.md, which let
+  update and merge write over it; no command writes through a symbolic
+  link at a target, under any flag
+- SPEC-41: `remove --yes` answers the confirmation, `--force` only widens
+  what is deleted and still asks (decision with user: a strict split);
+  `init --force` replaces untracked files like `update --force` (decision
+  with user); SPEC-28 is resolved with it
+- SPEC-50: the workspace is the nearest directory with `.slopctl/`, up to
+  the git root or home; `init` in a subdirectory uses it (decision with
+  user); `update`, `merge`, `remove` and `doctor` refuse to run outside a
+  workspace; `status` runs and says none was found (decision with user)
+- breaking: `remove --force` asks unless `--yes` is given; workspace
+  commands fail outside a workspace
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, merge and doctor fixes)
+
+- third batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-37: `merge` refreshes unedited copies with a plain copy and no LLM
+  (decision with user) and records the SHA of a file that matches its
+  template again; a failed or truncated merge exits non-zero after the
+  tracker is saved; new flags `--resume` and `--discard-partial` handle a
+  leftover `.partial` (decision with user)
+- SPEC-44: `doctor --fix` restores a missing file from the template cache
+  and prunes its entry only when the catalog no longer provides it
+  (decision with user); a missing AGENTS.md is left to `merge`; hints
+  point to `update --force` and `merge`; `--dry-run` requires `--fix`; the
+  marker fix keeps line endings and records the SHA; new checks for
+  unowned orphans, keys outside the workspace, untracked files at catalog
+  targets, a backed-up tracker, unfetched or stale layers, installed
+  languages and agents the catalog lost, and detected agents
+- SPEC-45: `doctor --smart` checks AGENTS.md before the provider, fails on
+  a truncated reply, and takes a fenced json block or the first complete
+  array of objects (decision with user: a stricter parser, no schema)
+- breaking: `doctor --dry-run` without `--fix` is a usage error; `merge`
+  exits non-zero when a merge failed
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, validation and tracker format)
+
+- second batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-02: config files reject unknown keys (decision with user: a hard
+  error); `config --set` checks values (no git source for `agents.*` and
+  `models.*`, a layer id in one scope only, a known `merge.provider` once
+  the model catalog exists); `config --list` marks inactive
+  `templates.ref`/`templates.path`
+- SPEC-04: `templates.yml` rejects unknown keys in every section, agent
+  sections through a strict `AgentSection`; a name that is both a shared
+  group and a language is a load error and a `templates --verify` issue
+- SPEC-13: the tracker is written sorted as `format: 2` with `files`; the
+  old bare map still loads; a malformed entry is skipped with a warning,
+  a newer format is refused; `none` and `all` cannot name a language or
+  agent
+- breaking: a config or catalog file with a stray or misspelled key fails
+  to load until it is fixed
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, small P2 fixes)
+
+- first batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-03: `config` modes (key, `--set`, `--list`, `--delete`) are
+  mutually exclusive, and `--set` is accepted once
+- SPEC-28: `init --lang` and `--force` help texts describe what they do;
+  unifying `--force` stays with SPEC-41
+- SPEC-35: `update` reports untracked files at catalog targets as "exists
+  but not installed by slopctl", not as local modifications
+- SPEC-42: `remove` drops the entries of missing files only the removed
+  owners had
+- SPEC-43: `remove` and `--purge` normalize every path before deduplicating;
+  catalog paths were resolved against the process working directory, so
+  in tests they were never found and in a workspace behind a symlink they
+  were listed twice
+- SPEC-09: `templates --list` lists each skill once, under its list, marks
+  installed ones, and shows orphaned skills in their own section
+- SPEC-47: model-catalog errors point to `slopctl models --update`
+- SPEC-51: stale comments and README lines fixed (placement, Vibe as a
+  cross-client reader, no `merge --list-models`)
+- SPEC-33 was already resolved; a test now covers it
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, remaining P1 issues)
+
+- track 2.5 of the roadmap; part of the unreleased 25.0.0
+- SPEC-01: a configuration file that exists but does not parse stops
+  `templates`, `agents`, `models` and `merge` with an error naming the
+  file; before, it was ignored and the defaults were used
+- SPEC-14: files are recorded right after each write or deletion, and the
+  tracker is saved even when a step fails (`apply_refresh` with
+  `refresh_files`, and `init`), so a failed run leaves no untracked files
+- SPEC-34: `update` rejects two different sources for one target with
+  both sources and owners, instead of letting the last one win
+- SPEC-40: `remove` decides before its preview which files other owners
+  still need; the preview and the confirmation list them as kept with the
+  owners, and the run deletes exactly the rest
+- SPEC-12 closed as superseded (decision with user): no command decides
+  by "no owners" since tracks 2.1 to 2.4; no tracker schema change
+- removed the unused `FileTracker::release_owner` and
+  `FileTracker::is_unreferenced`
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, AGENTS.md from the installed state)
+
+- track 2.4 of the roadmap; part of the unreleased 25.0.0
+- SPEC-16: AGENTS.md is assembled from every installed language and
+  agent plus the run's own; a second `init --lang` or a forced
+  `init --agent` no longer drops a language's section
+- new workspace config key `mission`: `init --mission` and
+  `merge --mission` store it (not in a dry run), later runs use it
+  (decision with user: config.yml rather than the tracker)
+- SPEC-15: whether AGENTS.md is customized comes from the tracker, as
+  for every file; `init` regenerates an unedited one and keeps an edited
+  one with a `merge` hint (decision with user: no LLM call from init);
+  `status` shows from template, customized or not installed by slopctl;
+  `remove --purge` follows the same rule
+- `is_file_customized` replaced by the line-based `has_template_marker`,
+  used by `doctor` only; assembly drops a CRLF marker line too
+- SPEC-36: `merge` covers every installed language, like `update`
+  (`effective_language_scope`); `merge --lang` must be installed
+- SPEC-17: partial update decides changelog protection on the selected
+  targets, skill files included; a missing changelog file can be created
+- finding, not changed: with the starter catalog Rust cannot share a
+  workspace with Swift, C or C++, as their `.editorconfig` differ
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, URL skills from the cache)
+
+- track 2.3 of the roadmap; part of the unreleased 25.0.0
+- SPEC-05: URL skills of the baseline, like those of layers, are loaded
+  as their cached copies (`template_layer::resolve_url_skills`, from the
+  manifest's `url_skills`); `init`, `update` and `merge` never download
+  skills, so `init` no longer installs a newer revision than the cache
+- a URL skill the cache does not hold fails strict loads with a
+  `slopctl templates --update` hint and is skipped with a warning by
+  lenient loads (`remove`, `status`)
+- SPEC-06: layer skill names are checked after the rewrite, so two URLs
+  ending in the same path component no longer clash; caching a URL skill
+  whose name already exists in the cache fails the fetch; a repository
+  root `SKILL.md` is named from its frontmatter, not the tarball directory
+- SPEC-26: partial update matches skills by name only
+- removed the engine's skill download path, `cached_skill_dir` and
+  `GitHub::fetch_repo_extracted_into`; `templates --list` still labels
+  URL skills `(GitHub)`, from the manifests
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, skill placement as reconciliation)
+
+- track 2.2 of the roadmap; part of 25.0.0, which is not released yet
+  (decision with user: no separate MAJOR bump)
+- new `src/placement.rs`: placement is a pure function of the catalog
+  and the installed languages and agents; resolution places skills from
+  it, which replaces per-run routing and hydration (SPEC-24)
+- `init`, `remove` and bare `update` reconcile the tracked copies of
+  every catalog skill against the placement after the command: missing
+  copies are created, unedited copies no longer placed are deleted,
+  modified ones are kept unless `--force`, untracked files are never
+  touched; narrowed runs reconcile against the full placement too
+- skill owners are informational: requiring languages and agent plus
+  the installed agents reading the directory, replaced on every
+  reconciliation (`FileTracker::assign_owners`); no more owner stamping
+  from command flags (SPEC-20) or deletion by location (SPEC-21, SPEC-23)
+- `init` preflight never fails on a skill copy: owner expansion is no
+  conflict, and an untracked differing copy is kept with a report
+  (`PlannedFileActionKind::SkipUntracked`, `--force` replaces it)
+- `remove --all` removes every agent and reconciles: language and
+  top-level skills end up in `.agents/skills` (decision with user)
+- SPEC-27: an agent skill named like a shared skill overrides it for that
+  agent; `templates --verify` explains variants instead of warning
+- a customized AGENTS.md that `init` keeps still records the language
+  and agent it installs (`FileTracker::add_owners`), so they count as
+  installed without stamped skill owners
+- `remove` shows skill copies it places or deletes in its preview and
+  confirmation; without a template cache it leaves skills alone
+- upgrade note: an agent an older version stamped onto skill copies stays
+  installed until `remove --agent` releases it
+- the deferred items of roadmap 2.2 are done except a `doctor` check for
+  ownerless entries of non-skill files, which stays on the roadmap
+- version: stays 25.0.0
+
+### 2026-11-30 (v25.0.0, installed means owning a tracker entry)
+
+- SPEC-19 resolved: a marker directory (e.g. `.claude/` created by the
+  agent app) no longer makes an agent installed anywhere; installed
+  means owning a tracker entry, and only `init` installs an agent
+- `update` and `merge` scope over the installed agents; skill placement
+  covers the installed agents plus `--agent`; `remove`'s last
+  cross-client reader check reads the tracker, and its skill-directory
+  search covers every catalog agent
+- `--agent` must be installed for bare and partial `update` and for
+  `merge`, with a `slopctl init --agent` hint; partial update no longer
+  installs an agent by refreshing one of its files
+- SPEC-46 resolved: `status` reads installed agents from the tracker and
+  lists marker-only agents as "Detected, not installed"; `status -v`
+  lists only tracked files; `templates --list` marks installed agents
+  from the tracker
+- removed `update`'s per-agent creation gate (`may_create_missing`,
+  `RefreshBucket::SkipAgent` and its skip report), which can no longer
+  trigger; `Owner::require_installed` replaces
+  `FileTracker::require_installed` so `merge` can check a list
+- breaking: a workspace that relied on a marker directory loses that
+  agent's skill placement and update scope until `slopctl init --agent`
+  installs it; stale-skill pruning in `update` then removes unedited
+  tracked copies in that agent's skill directory
+- rationale: track 2.1 of the roadmap, one definition of installed; it
+  is complete with this change
+- version bump: 24.0.2 to 25.0.0 (MAJOR - requires user action for
+  marker-only agents, partial update and merge reject uninstalled agents)
+
+### 2026-11-30 (v24.0.2, remove releases owners in every mode)
+
+- SPEC-38 resolved: `remove --all` releases every installed agent, so
+  AGENTS.md no longer keeps agent owners and `init --agent` works again
+  afterwards; languages keep their files and stay installed
+- `remove --agent`/`--lang` release the owner also when no files are
+  left ("No files found"), so a language or agent whose files were
+  deleted by hand no longer stays installed forever
+- `remove --purge` drops the tracker entries of missing files and keeps
+  the files it preserved without owners (`FileTracker::release_all`),
+  also when there was nothing left to purge
+- early returns save the tracker only when something changed; dry runs
+  and a declined prompt release nothing
+- `FileTracker::clear_owner` returns whether it released anything; it
+  and `release_owners` count with `filter` because `any` would stop at
+  the first match and leave later owners in place
+- rationale: track 2.1 of the roadmap, one definition of installed
+- version bump: 24.0.1 to 24.0.2 (PATCH - bug fix)
+
+### 2026-11-30 (v24.0.1, update --lang requires an installed language)
+
+- SPEC-31 resolved: `update --lang L` and `update --file`/`--skill
+  --lang L` fail when L is not installed, with a hint to run
+  `slopctl init --lang L`; before, they installed L's files and
+  recorded L as owner without its AGENTS.md fragment
+- new `FileTracker::require_installed(Owner, name)` holds the check and
+  the message; `update --agent` uses it too, with unchanged wording
+- update tests that used `update --lang` as an installer now record
+  Rust++ as installed first (`install_rpp`), and `break_tracker`
+  replaces a tracker the setup already wrote
+- rationale: track 2.1 of the roadmap, one definition of installed;
+  init installs, update only refreshes
+- version bump: 24.0.0 to 24.0.1 (PATCH - bug fix)
+
 ### 2026-11-30 (v24.0.0, roadmap tidied after shipped items)
 
 - `docs/ROADMAP.md` drops track 1 (all seven refactoring phases merged

@@ -284,9 +284,13 @@ impl RecordInstallation for crate::file_tracker::FileTracker
 }
 
 /// Makes a workspace's tracker unreadable by putting a directory where `tracker.yml` belongs
+///
+/// A tracker the test's setup already wrote is replaced.
 pub(crate) fn break_tracker(workspace: &std::path::Path)
 {
-    std::fs::create_dir_all(workspace.join(crate::file_tracker::SLOPCTL_DIR).join("tracker.yml")).expect("create the tracker blocker");
+    let tracker = workspace.join(crate::file_tracker::SLOPCTL_DIR).join("tracker.yml");
+    let _ = std::fs::remove_file(&tracker);
+    std::fs::create_dir_all(&tracker).expect("create the tracker blocker");
 }
 
 /// Writes a minimal valid catalog to `config_dir`: language `Rust++`, agent `bogus`, and an AGENTS.md template

@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::Read,
     path::{Path, PathBuf}
@@ -38,6 +38,29 @@ impl Owner
             | Self::Lang => LANG_NONE,
             | Self::Agent => AGENT_ALL
         }
+    }
+
+    /// Fails unless `name` is among the `installed` owners of this kind
+    ///
+    /// Installed means owning at least one tracker entry (`FileTracker::installed_owners`).
+    /// `init` is the only command that installs a language or agent; commands that only
+    /// refresh or narrow scope call this so they never install one (`docs/SPEC.md`, 10.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the `slopctl init` call that installs it
+    pub fn require_installed(self, installed: &[String], name: &str) -> anyhow::Result<()>
+    {
+        let (noun, flag) = match self
+        {
+            | Self::Lang => ("Language", "--lang"),
+            | Self::Agent => ("Agent", "--agent")
+        };
+        require!(
+            installed.iter().any(|owner| owner == name) == true,
+            Err(anyhow::anyhow!("{} '{}' is not installed in this workspace.\nUse 'slopctl init {} {}' to install it.", noun, name, flag, name))
+        );
+        Ok(())
     }
 }
 
@@ -147,6 +170,16 @@ impl FileMetadata
         self.ref_count = self.lang.len() + self.agent.len();
     }
 
+    /// The owners left once `released` are released, languages first
+    pub fn remaining_owners(&self, released: &[(Owner, String)]) -> Vec<String>
+    {
+        Owner::ALL
+            .iter()
+            .flat_map(|kind| self.owners(*kind).iter().filter(move |owner| released.iter().any(|(k, n)| k == kind && n == *owner) == false))
+            .cloned()
+            .collect()
+    }
+
     /// Returns true when this entry has `name` among its owners of `kind`.
     pub fn has_owner(&self, kind: Owner, name: &str) -> bool
     {
@@ -221,6 +254,68 @@ impl FileStatus
     }
 }
 
+/// Format of the tracker file `save` writes: `format: 2` with the entries under `files` (SPEC-13)
+///
+/// Format 1 is the bare map of entries older versions wrote; it is read and rewritten as format 2.
+const TRACKER_FORMAT: u64 = 2;
+
+/// The tracker file as `save` writes it
+#[derive(Serialize)]
+struct TrackerFile<'a>
+{
+    format: u64,
+    files:  &'a BTreeMap<String, FileMetadata>
+}
+
+/// Parses a tracker file of any supported format
+///
+/// The outer `Result` fails for a file a newer slopctl wrote, which must not be overwritten. The
+/// inner one fails when the file is not a map of entries at all; the caller then backs it up. A
+/// single entry that does not parse is skipped with a warning instead of discarding the file.
+///
+/// # Errors
+///
+/// Returns an error when the file declares a format newer than [`TRACKER_FORMAT`]
+fn parse_tracker(contents: &str, warnings: &mut Vec<String>) -> anyhow::Result<std::result::Result<BTreeMap<String, FileMetadata>, String>>
+{
+    let document: serde_yaml::Value = match serde_yaml::from_str(contents)
+    {
+        | Ok(document) => document,
+        | Err(e) => return Ok(Err(e.to_string()))
+    };
+    // A format that is not a number counts as unknown, i.e. newer.
+    let format = document.get("format").map(|format| format.as_u64().unwrap_or(u64::MAX));
+    if let Some(newer) = format.filter(|format| *format > TRACKER_FORMAT)
+    {
+        return Err(anyhow::anyhow!("the tracker was written by a newer slopctl (format {}); update slopctl", newer));
+    }
+    let files = match format
+    {
+        | Some(_) => document.get("files").cloned().unwrap_or(serde_yaml::Value::Null),
+        | None => document
+    };
+    let entries = match files
+    {
+        | serde_yaml::Value::Null => return Ok(Ok(BTreeMap::new())),
+        | serde_yaml::Value::Mapping(entries) => entries,
+        | _ => return Ok(Err("expected a map of file entries".to_string()))
+    };
+    let mut metadata = BTreeMap::new();
+    for (key, value) in entries
+    {
+        let key = key.as_str().map(str::to_string).unwrap_or_else(|| format!("{:?}", key));
+        match serde_yaml::from_value::<FileMetadata>(value)
+        {
+            | Ok(meta) =>
+            {
+                metadata.insert(key, meta);
+            }
+            | Err(e) => warnings.push(format!("Skipping tracker entry '{}': {}", key, e))
+        }
+    }
+    Ok(Ok(metadata))
+}
+
 /// Name of the workspace-local slopctl directory
 pub const SLOPCTL_DIR: &str = ".slopctl";
 
@@ -241,7 +336,8 @@ pub struct FileTracker
 {
     workspace:     PathBuf,
     metadata_path: PathBuf,
-    metadata:      HashMap<String, FileMetadata>,
+    /// Sorted by key, so a saved tracker diffs cleanly (SPEC-13)
+    metadata:      BTreeMap<String, FileMetadata>,
     /// The tracker file on disk could not be parsed; `save` backs it up before overwriting
     unparseable:   Cell<bool>,
     /// Problems found while loading, one message each; [`Self::open`] shows them
@@ -268,8 +364,8 @@ impl FileTracker
         }
 
         // Slow path: canonicalize both sides to resolve symlinks, short names, etc.
-        let absolute = crate::utils::normalize_path(file_path);
-        let workspace_canon = crate::utils::normalize_path(&self.workspace);
+        let absolute = crate::utils::canonical_path(file_path);
+        let workspace_canon = crate::utils::canonical_path(&self.workspace);
 
         if let Ok(relative) = absolute.strip_prefix(&workspace_canon)
         {
@@ -304,10 +400,10 @@ impl FileTracker
 
         let mut unparseable = false;
         let mut warnings = Vec::new();
-        let mut metadata: HashMap<String, FileMetadata> = if metadata_path.exists() == true
+        let mut metadata: BTreeMap<String, FileMetadata> = if metadata_path.exists() == true
         {
             let contents = fs::read_to_string(&metadata_path)?;
-            match serde_yaml::from_str(&contents)
+            match parse_tracker(&contents, &mut warnings)?
             {
                 | Ok(metadata) => metadata,
                 | Err(e) =>
@@ -320,13 +416,13 @@ impl FileTracker
                         TRACKER_BACKUP_EXTENSION
                     ));
                     unparseable = true;
-                    HashMap::new()
+                    BTreeMap::new()
                 }
             }
         }
         else
         {
-            HashMap::new()
+            BTreeMap::new()
         };
         for meta in metadata.values_mut()
         {
@@ -402,6 +498,25 @@ impl FileTracker
             metadata.owners_mut(kind).extend_from_slice(provenance.owners(kind));
         }
         metadata.normalize_ownership();
+    }
+
+    /// Replaces the recorded SHA of a tracked file after slopctl rewrote it in place; untracked files are ignored
+    ///
+    /// The file stays unmerged (no template SHA), so commands treat the rewritten content as what
+    /// slopctl installed.
+    pub fn set_installed_sha(&mut self, file_path: &Path, sha: String)
+    {
+        let key = self.to_relative_key(file_path);
+        self.metadata.entry(key).and_modify(|metadata| {
+            metadata.original_sha = sha;
+            metadata.template_sha = None;
+        });
+    }
+
+    /// Where [`Self::save`] moves an unreadable tracker of `workspace` (`.slopctl/tracker.yml.bak`)
+    pub fn backup_path(workspace: &Path) -> PathBuf
+    {
+        workspace.join(SLOPCTL_DIR).join(format!("{}.{}", TRACKER_FILE, TRACKER_BACKUP_EXTENSION))
     }
 
     /// Check the modification status of a file
@@ -513,25 +628,69 @@ impl FileTracker
         self.metadata.iter().filter(|(_path_str, meta)| meta.category == category).map(|(path_str, meta)| (PathBuf::from(path_str), meta)).collect()
     }
 
-    /// Release an owner from every tracked entry.
+    /// Release an owner from every tracked entry; true when any entry had it.
     ///
     /// Removing a language or agent must release its ownership tracker-wide, not only on files
     /// queued for deletion, so `installed_owners()` stays truthful even for entries whose files
     /// were deleted manually or live outside the removal sweep. Native-only agents also own shared
     /// cross-client copies that are never queued for deletion.
-    pub fn clear_owner(&mut self, kind: Owner, name: &str)
+    pub fn clear_owner(&mut self, kind: Owner, name: &str) -> bool
     {
-        for meta in self.metadata.values_mut()
+        // Not `any`: it stops at the first match and would leave the owner on later entries.
+        self.metadata.values_mut().map(|meta| meta.release_owner(kind, name)).filter(|released| *released == true).count() > 0
+    }
+
+    /// Drops the entries of files that are gone and releases every owner of the rest; true when anything changed
+    ///
+    /// After `remove --purge` nothing counts as installed, while the files the purge kept (a
+    /// customized AGENTS.md, changelog files, modified copies) stay recorded as slopctl's (SPEC-38).
+    pub fn release_all(&mut self) -> bool
+    {
+        let before = self.metadata.len();
+        let workspace = &self.workspace;
+        self.metadata.retain(|key, _| workspace.join(key).exists() == true);
+        let mut changed = self.metadata.len() != before;
+        for kind in Owner::ALL
         {
-            meta.release_owner(kind, name);
+            for name in self.installed_owners(kind)
+            {
+                changed |= self.clear_owner(kind, &name);
+            }
+        }
+        changed
+    }
+
+    /// Adds the owners of `provenance` to a tracked file without touching its hashes
+    ///
+    /// `init` uses this for a customized AGENTS.md it keeps, so the language and agent it installs
+    /// still count as installed (SPEC 10.1). Untracked files are ignored: nothing registers them.
+    pub fn add_owners(&mut self, file_path: &Path, provenance: &Provenance)
+    {
+        let relative_key = self.to_relative_key(file_path);
+        if let Some(meta) = self.metadata.get_mut(&relative_key)
+        {
+            for kind in Owner::ALL
+            {
+                meta.owners_mut(kind).extend_from_slice(provenance.owners(kind));
+            }
+            meta.normalize_ownership();
         }
     }
 
-    /// Release an owner from a tracked file; true when it was an owner.
-    pub fn release_owner(&mut self, file_path: &Path, kind: Owner, name: &str) -> bool
+    /// Replaces the owners of a tracked file with those of `provenance`; true when they changed
+    ///
+    /// Skill copies record who needs them (SPEC 10.2); that changes with the installed set, so
+    /// reconciliation replaces the owners instead of adding to them. Untracked files are ignored.
+    pub fn assign_owners(&mut self, file_path: &Path, provenance: &Provenance) -> bool
     {
         let relative_key = self.to_relative_key(file_path);
-        self.metadata.get_mut(&relative_key).is_some_and(|meta| meta.release_owner(kind, name))
+        self.metadata.get_mut(&relative_key).is_some_and(|meta| {
+            let before = (meta.lang.clone(), meta.agent.clone());
+            meta.lang = provenance.lang.clone();
+            meta.agent = provenance.agent.clone();
+            meta.normalize_ownership();
+            (meta.lang.clone(), meta.agent.clone()) != before
+        })
     }
 
     /// Returns true when a path lies outside the workspace (a file an older slopctl installed into the home directory)
@@ -543,12 +702,6 @@ impl FileTracker
         Path::new(&self.to_relative_key(file_path)).is_absolute()
     }
 
-    /// Returns true when a tracked file has no remaining owners.
-    pub fn is_unreferenced(&self, file_path: &Path) -> bool
-    {
-        self.get_metadata(file_path).map(|meta| meta.is_unreferenced()).unwrap_or(true)
-    }
-
     /// Save metadata to disk
     ///
     /// Creates the `.slopctl/` directory if it does not exist.
@@ -558,11 +711,10 @@ impl FileTracker
 
         if self.unparseable.replace(false) == true && self.metadata_path.exists() == true
         {
-            let backup = self.metadata_path.with_extension(format!("yml.{}", TRACKER_BACKUP_EXTENSION));
-            fs::rename(&self.metadata_path, &backup)?;
+            fs::rename(&self.metadata_path, Self::backup_path(&self.workspace))?;
         }
 
-        crate::utils::write_yaml(&self.metadata_path, &self.metadata)?;
+        crate::utils::write_yaml(&self.metadata_path, &TrackerFile { format: TRACKER_FORMAT, files: &self.metadata })?;
         Ok(())
     }
 
@@ -592,7 +744,7 @@ impl FileTracker
 
         let contents = fs::read_to_string(global_tracker_path)?;
         let global_entries: HashMap<String, LegacyMetadata> = serde_json::from_str(&contents).unwrap_or_else(|_| HashMap::new());
-        let (migrated, remaining) = partition_legacy(global_entries, &crate::utils::normalize_path(&self.workspace));
+        let (migrated, remaining) = partition_legacy(global_entries, &crate::utils::canonical_path(&self.workspace));
         let count = migrated.len();
         self.metadata.extend(migrated);
 

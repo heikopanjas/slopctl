@@ -88,7 +88,7 @@ impl Provider
     fn default_model<'a>(&self, catalog: &'a ModelCatalog) -> Result<&'a str>
     {
         model_defaults::get_default_model_from_catalog(catalog, self.name())
-            .ok_or_else(|| anyhow::anyhow!("no default model configured for provider '{}'; run slopctl templates --update", self.name()))
+            .ok_or_else(|| anyhow::anyhow!("no default model configured for provider '{}'; run slopctl models --update", self.name()))
     }
 
     /// Returns the base API endpoint URL for chat completions from a specific catalog
@@ -99,7 +99,7 @@ impl Provider
     fn endpoint<'a>(&self, catalog: &'a ModelCatalog) -> Result<&'a str>
     {
         model_defaults::get_endpoint_from_catalog(catalog, self.name())
-            .ok_or_else(|| anyhow::anyhow!("no endpoint configured for provider '{}'; run slopctl templates --update", self.name()))
+            .ok_or_else(|| anyhow::anyhow!("no endpoint configured for provider '{}'; run slopctl models --update", self.name()))
     }
 }
 
@@ -138,6 +138,15 @@ pub struct ChatResponse
     pub output_tokens: Option<u64>,
     /// Why the model stopped generating (e.g. "end_turn", "stop", "max_tokens", "length")
     pub stop_reason:   Option<String>
+}
+
+impl ChatResponse
+{
+    /// True when the reply was cut off at the token limit
+    pub fn is_truncated(&self) -> bool
+    {
+        self.stop_reason.as_deref().is_some_and(|reason| matches!(reason, "max_tokens" | "length"))
+    }
 }
 
 /// Client for making LLM API calls

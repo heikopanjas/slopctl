@@ -173,7 +173,7 @@ fn test_record_installation_merges_unique_owners_and_ref_count() -> anyhow::Resu
 }
 
 #[test]
-fn test_release_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Result<()>
+fn test_clear_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
@@ -184,14 +184,18 @@ fn test_release_owner_decrements_ref_count_and_keeps_other_owner() -> anyhow::Re
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     tracker.record_installation(&shared_file, "sha1".into(), 5, "Rust++".into(), "fake".into(), "skill".into());
 
-    assert!(tracker.release_owner(&shared_file, Owner::Agent, "fake") == true);
+    let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
+    assert_eq!(metadata.remaining_owners(&[(Owner::Agent, "fake".to_string())]), vec!["Rust++".to_string()]);
+    assert_eq!(metadata.remaining_owners(&[(Owner::Lang, "Rust++".to_string()), (Owner::Agent, "fake".to_string())]), Vec::<String>::new());
+
+    assert!(tracker.clear_owner(Owner::Agent, "fake") == true);
     let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
     assert_eq!(metadata.lang, vec!["Rust++".to_string()]);
     assert!(metadata.agent.is_empty() == true);
     assert_eq!(metadata.ref_count, 1);
     assert!(metadata.is_unreferenced() == false);
 
-    assert!(tracker.release_owner(&shared_file, Owner::Lang, "Rust++") == true);
+    assert!(tracker.clear_owner(Owner::Lang, "Rust++") == true);
     let metadata = tracker.get_metadata(&shared_file).ok_or_else(|| anyhow::anyhow!("missing metadata"))?;
     assert!(metadata.lang.is_empty() == true);
     assert!(metadata.agent.is_empty() == true);
@@ -681,7 +685,7 @@ fn test_save_reports_unwritable_tracker_locations() -> anyhow::Result<()>
     let tracker = FileTracker {
         workspace:     blocked_file.clone(),
         metadata_path: blocked_file.join(SLOPCTL_DIR).join(TRACKER_FILE),
-        metadata:      HashMap::new(),
+        metadata:      BTreeMap::new(),
         unparseable:   Cell::new(false),
         warnings:      Vec::new(),
         now:           crate::test_support::fixed_now
@@ -831,4 +835,72 @@ fn test_partition_legacy_keeps_entries_of_other_workspaces()
     let mut kept: Vec<&String> = remaining.keys().collect();
     kept.sort();
     assert_eq!(kept, ["/elsewhere/.rpp.toml", "/other/.rpp.toml", "/ws/unowned.md"], "other workspaces, paths outside it and unowned entries stay");
+}
+
+#[test]
+fn test_add_owners_extends_tracked_files_and_ignores_untracked_ones() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path();
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    let agents_md = workspace.join("AGENTS.md");
+    tracker.record_installation(&agents_md, "sha".into(), 5, "Rust++".into(), AGENT_ALL.into(), "main".into());
+
+    tracker.add_owners(&agents_md, &Provenance::new(LANG_NONE, "bogus", "main"));
+    tracker.add_owners(&workspace.join("mine.md"), &Provenance::new(LANG_NONE, "bogus", "main"));
+
+    let metadata = tracker.get_metadata(&agents_md).expect("AGENTS.md is tracked");
+    assert_eq!((metadata.lang.clone(), metadata.agent.clone(), metadata.original_sha.as_str()), (vec!["Rust++".to_string()], vec!["bogus".to_string()], "sha"));
+    assert!(tracker.get_metadata(&workspace.join("mine.md")).is_none() == true, "nothing registers an untracked file");
+    Ok(())
+}
+
+#[test]
+fn test_tracker_is_saved_sorted_with_a_format_and_reads_the_old_layout() -> anyhow::Result<()>
+{
+    // SPEC-13: unordered, unversioned trackers produced noisy diffs.
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path();
+    fs::create_dir_all(workspace.join(SLOPCTL_DIR))?;
+    let entry = "  original_sha: sha\n  template_version: 5\n  installed_date: 2026-01-01T00:00:00+00:00\n  lang: [Rust++]\n  category: language\n";
+    fs::write(workspace.join(SLOPCTL_DIR).join(TRACKER_FILE), format!("zeta.md:\n{entry}alpha.md:\n{entry}"))?;
+
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_entries().len(), 2, "the format 1 layout still loads");
+    tracker.save()?;
+
+    let saved = fs::read_to_string(workspace.join(SLOPCTL_DIR).join(TRACKER_FILE))?;
+    assert!(saved.starts_with("format: 2\nfiles:\n  alpha.md:") == true, "{}", saved);
+    assert!(saved.find("alpha.md") < saved.find("zeta.md"));
+    assert_eq!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_entries().len(), 2, "format 2 loads");
+    Ok(())
+}
+
+#[test]
+fn test_tracker_skips_a_malformed_entry_and_refuses_a_newer_format() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let workspace = temp_dir.path();
+    let tracker_file = workspace.join(SLOPCTL_DIR).join(TRACKER_FILE);
+    fs::create_dir_all(workspace.join(SLOPCTL_DIR))?;
+    let entry = "    original_sha: sha\n    template_version: 5\n    installed_date: 2026-01-01T00:00:00+00:00\n    lang: [Rust++]\n    category: language\n";
+
+    // SPEC-13: one bad entry used to discard the whole file.
+    fs::write(&tracker_file, format!("format: 2\nfiles:\n  good.md:\n{entry}  bad.md:\n    original_sha: [not, a, string]\n  7:\n{entry}"))?;
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_entries().len(), 2, "the good entry and the one with a numeric key load");
+    assert!(tracker.warnings.iter().any(|warning| warning.starts_with("Skipping tracker entry 'bad.md': ")) == true, "{:?}", tracker.warnings);
+    assert!(tracker.unparseable.get() == false, "the file is not backed up for one bad entry");
+
+    fs::write(&tracker_file, "format: 2\n")?;
+    assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_entries().is_empty() == true, "no files yet");
+    fs::write(&tracker_file, "format: 2\nfiles: [a, b]\n")?;
+    assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.unparseable.get() == true, "files that are no map make the file unreadable");
+
+    fs::write(&tracker_file, "format: 3\nfiles: {}\n")?;
+    let newer = FileTracker::new(workspace, crate::test_support::fixed_now);
+    assert!(newer.is_err_and(|e| e.to_string().contains("written by a newer slopctl (format 3)")) == true);
+    fs::write(&tracker_file, "format: two\n")?;
+    assert!(FileTracker::new(workspace, crate::test_support::fixed_now).is_err() == true, "a format that is no number counts as newer");
+    Ok(())
 }

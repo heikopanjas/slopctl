@@ -51,6 +51,7 @@ fn test_update_partial_refreshes_language_file() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     let result = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false);
 
     result?;
@@ -92,6 +93,7 @@ fn test_update_partial_customized_without_force_errors() -> anyhow::Result<()>
     fs::write(&target, "custom = true\n")?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     let blocked = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false);
     let forced = if blocked.is_err() == true
     {
@@ -118,6 +120,7 @@ fn test_update_partial_unknown_selector_errors() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     let result = manager.update_partial(&["nope.toml".to_string()], &["ghost".to_string()], Some("Rust++"), None, false, false);
 
     assert!(result.is_err() == true);
@@ -136,6 +139,7 @@ fn test_update_partial_dry_run_writes_nothing() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     let result = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, true);
 
     result?;
@@ -341,6 +345,7 @@ fn test_update_full_refreshes_unmodified_files() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     manager.update_full(Some("Rust++"), None, false, false)?;
     let target = workspace.path().join(".rpp.toml");
     assert_eq!(fs::read_to_string(&target)?, "max_width = 120\n");
@@ -361,6 +366,7 @@ fn test_update_full_reports_a_directory_at_a_target() -> anyhow::Result<()>
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     fs::create_dir_all(workspace.path().join(".rpp.toml"))?;
 
     let result = manager.update_full(Some("Rust++"), None, false, false);
@@ -378,6 +384,7 @@ fn test_update_full_reports_an_unreadable_target() -> anyhow::Result<()>
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     manager.update_full(Some("Rust++"), None, false, false)?;
     let target = workspace.path().join(".rpp.toml");
     fs::set_permissions(&target, fs::Permissions::from_mode(0o000))?;
@@ -396,6 +403,7 @@ fn test_update_full_skips_modified_file_without_error() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
@@ -417,6 +425,7 @@ fn test_update_full_force_overwrites_modified_file() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
@@ -437,6 +446,7 @@ fn test_update_full_restores_deleted_file() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     manager.update_full(Some("Rust++"), None, false, false)?;
 
     let target = workspace.path().join(".rpp.toml");
@@ -480,6 +490,7 @@ fn test_update_full_dry_run_writes_nothing() -> anyhow::Result<()>
     setup_config(config_dir.path())?;
 
     let mut manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     let captured = crate::test_support::capture(&mut manager);
     let result = manager.update_full(Some("Rust++"), None, false, true);
 
@@ -505,6 +516,7 @@ fn test_update_full_makes_no_network_requests() -> anyhow::Result<()>
     let mut server = mockito::Server::new();
     let no_network = server.mock("GET", mockito::Matcher::Any).expect(0).create();
     let mut manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     manager.github = crate::test_support::mock_github(&server);
     let result = manager.update_full(Some("Rust++"), None, false, false);
     result?;
@@ -521,7 +533,19 @@ fn fixture() -> anyhow::Result<(tempfile::TempDir, tempfile::TempDir, TemplateMa
     let workspace = tempfile::TempDir::new()?;
     setup_config(config_dir.path())?;
     let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    install_rpp(workspace.path())?;
     Ok((config_dir, workspace, manager))
+}
+
+/// Records `Rust++` as installed the way `init` leaves it: an AGENTS.md entry owned by the language
+///
+/// Only `init` installs a language (SPEC-31), and `update` never touches AGENTS.md, so this
+/// entry makes `--lang Rust++` a valid scope without writing any file the tests inspect.
+fn install_rpp(workspace: &Path) -> anyhow::Result<()>
+{
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    tracker.record_installation(&workspace.join("AGENTS.md"), "sha".into(), 5, "Rust++".into(), crate::file_tracker::AGENT_ALL.into(), "main".into());
+    tracker.save()
 }
 
 /// Installs the `Rust++` language file `.rpp.toml` and returns its path
@@ -555,6 +579,25 @@ fn test_update_commands_report_broken_catalogs_and_trackers() -> anyhow::Result<
 
     fs::write(config_dir.path().join("templates.yml"), "version: [broken")?;
     assert!(manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_commands_never_install_a_language_or_agent() -> anyhow::Result<()>
+{
+    let config_dir = tempfile::TempDir::new()?;
+    let workspace = tempfile::TempDir::new()?;
+    setup_config(config_dir.path())?;
+    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
+    let lang_hint = "Language 'Rust++' is not installed in this workspace.\nUse 'slopctl init --lang Rust++' to install it.";
+
+    let full = manager.update_full(Some("Rust++"), None, false, false);
+    assert!(full.is_err_and(|e| e.to_string() == lang_hint) == true, "a catalog language that is not installed is rejected (SPEC-31)");
+    let partial = manager.update_partial(&[".rpp.toml".to_string()], &[], Some("Rust++"), None, false, false);
+    assert!(partial.is_err_and(|e| e.to_string() == lang_hint) == true, "partial update rejects it the same way");
+    let agent = manager.update_full(None, Some("bogus"), false, false);
+    assert!(agent.is_err_and(|e| e.to_string() == "Agent 'bogus' is not installed in this workspace.\nUse 'slopctl init --agent bogus' to install it.") == true);
+    assert!(workspace.path().join(".rpp.toml").exists() == false, "no language file is written");
     Ok(())
 }
 
@@ -743,7 +786,7 @@ fn test_update_full_does_not_create_files_for_agents_that_were_never_installed()
     manager.update_full(None, None, false, false)?;
     assert!(workspace.path().join("BOGUS.md").exists() == false, "a marker directory is not an install record");
 
-    // A tracked file is restored even when no installed agent owns it.
+    // A tracked entry without owners does not install the agent either (SPEC-19, SPEC-42).
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     tracker.record_installation(
         &workspace.path().join("BOGUS.md"),
@@ -753,6 +796,12 @@ fn test_update_full_does_not_create_files_for_agents_that_were_never_installed()
         crate::file_tracker::AGENT_ALL.into(),
         "agent".into()
     );
+    tracker.save()?;
+    manager.update_full(None, None, false, false)?;
+    assert!(workspace.path().join("BOGUS.md").exists() == false, "only an installed agent's files are in scope");
+
+    // Once bogus owns an entry, its missing files are created.
+    tracker.record_installation(&workspace.path().join("BOGUS.md"), "sha".into(), 5, crate::file_tracker::LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.save()?;
     manager.update_full(None, None, false, false)?;
     assert_eq!(fs::read_to_string(workspace.path().join("BOGUS.md"))?, "# Bogus\n");
