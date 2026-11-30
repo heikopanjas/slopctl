@@ -3610,7 +3610,8 @@ fn test_remove_reconciles_skills_and_keeps_modified_and_untracked_copies() -> an
     let mut manager = fixture.manager();
     let captured = crate::test_support::capture(&mut manager);
     manager.remove(Some("bogus"), None, false, true, &mut crate::test_support::ScriptedPrompt::default())?;
-    let preview = captured.out.take();
+    // Paths are compared with forward slashes on every platform.
+    let preview = captured.out.take().replace('\\', "/");
     assert!(preview.contains(".agents/skills/rpp-coding-conventions/SKILL.md (would be created)") == true, "{}", preview);
     assert!(preview.contains(".bogus/skills/rpp-coding-conventions/SKILL.md (would be removed as stale)") == true, "{}", preview);
 
@@ -3640,7 +3641,8 @@ fn test_init_reports_skill_copies_it_moves_replaces_or_keeps() -> anyhow::Result
     let mut manager = fixture.manager();
     let captured = crate::test_support::capture(&mut manager);
     manager.init(&UpdateOptions { agent: Some("bogus"), dry_run: true, ..Default::default() })?;
-    let preview = captured.out.take();
+    // Paths are compared with forward slashes on every platform.
+    let preview = captured.out.take().replace('\\', "/");
     assert!(preview.contains(".agents/skills/rpp-coding-conventions/SKILL.md (would be removed - no longer placed)") == true, "{}", preview);
     assert!(preview.contains("semantic-versioning/SKILL.md (skipped - not installed by slopctl; use --force to replace it)") == true, "{}", preview);
     assert!(
@@ -3657,7 +3659,10 @@ fn test_init_reports_skill_copies_it_moves_replaces_or_keeps() -> anyhow::Result
 
     fs::write(fixture.config_dir.path().join("skills/rpp-coding-conventions/SKILL.md"), "# rpp v3\n")?;
     manager.init(&UpdateOptions { agent: Some("fake"), dry_run: true, ..Default::default() })?;
-    assert!(captured.out.take().contains(".bogus/skills/rpp-coding-conventions/SKILL.md (would be overwritten)") == true, "an unedited copy of an older template");
+    assert!(
+        captured.out.take().replace('\\', "/").contains(".bogus/skills/rpp-coding-conventions/SKILL.md (would be overwritten)") == true,
+        "an unedited copy of an older template"
+    );
     fixture.init_force(Some("bogus"), None)?;
     assert_eq!(fs::read_to_string(&untracked)?, "---\nname: semantic-versioning\n---\n# semantic-versioning\n", "--force replaces the untracked copy");
     Ok(())
@@ -3884,12 +3889,13 @@ fn test_remove_previews_exactly_what_it_deletes() -> anyhow::Result<()>
     let captured = crate::test_support::capture(&mut manager);
 
     manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
-    let preview = captured.out.take();
+    // Paths are compared with forward slashes on every platform.
+    let preview = captured.out.take().replace('\\', "/");
     assert!(preview.contains(kept) == true, "{}", preview);
     assert!(preview.lines().any(|line| line.ends_with("/.gitignore") == true) == false, "not listed as deleted: {}", preview);
 
     manager.remove(None, Some("Rust++"), false, false, &mut crate::test_support::ScriptedPrompt::answering(&[true]))?;
-    let run = captured.out.take();
+    let run = captured.out.take().replace('\\', "/");
     assert!(run.contains(kept) == true, "the confirmation lists it as kept: {}", run);
     assert!(workspace.join(".gitignore").is_file() == true);
     assert!(workspace.join(".rpp.toml").exists() == false);

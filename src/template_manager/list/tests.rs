@@ -93,7 +93,8 @@ fn test_status_takes_installed_agents_from_the_tracker_and_shows_markers_as_hint
     let captured = crate::test_support::capture(&mut manager);
     manager.status(true)?;
 
-    let out = captured.out.text();
+    // Paths are compared with forward slashes on every platform.
+    let out = captured.out.text().replace('\\', "/");
     assert!(out.contains("Installed agents: fake\n") == true, "got: {}", out);
     assert!(out.contains("Detected, not installed: bogus (use 'slopctl init --agent <agent>' to install)") == true, "got: {}", out);
     assert!(out.contains(".fake/instructions.md") == true && out.contains(".bogus/instructions.md") == false, "only tracked files are managed: {}", out);
