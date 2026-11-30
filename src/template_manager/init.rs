@@ -10,7 +10,7 @@ use owo_colors::OwoColorize;
 
 use super::{
     TemplateManager,
-    scope::{assign_skill_owners, candidates_of, catalog_skill_names, stale_skill_copies, target_set},
+    scope::{assign_skill_owners, catalog_skill_names, stale_skill_copies, target_set},
     update::{RefreshPlan, apply_refresh, plan_refresh}
 };
 use crate::{
@@ -246,8 +246,10 @@ impl TemplateManager
         }
 
         // Preflight ruled out targets in the way, so the writes below fail only in a read-only
-        // workspace; they share one error path.
-        self.handle_main_template(ctx, options, skip_agents_md, &mut file_tracker)
+        // workspace; they share one error path. Each file is recorded right after it is written, and
+        // a failed write still saves the tracker, so it matches the disk (SPEC-14).
+        let written = self
+            .handle_main_template(ctx, options, skip_agents_md, &mut file_tracker)
             .and_then(|()| {
                 resolved
                     .directories
@@ -257,11 +259,13 @@ impl TemplateManager
                     })
                     .map_err(anyhow::Error::from)
             })
-            .and_then(|()| self.copy_files_with_tracking(&resolved.files, &preflight, &mut file_tracker, ctx.template_version))
-            .and_then(|()| {
-                assign_skill_owners(&mut file_tracker, &candidates_of(std::slice::from_ref(&resolved)));
-                apply_refresh(&self.ui, &mut file_tracker, &self.workspace, ctx.template_version, &[], &reconcile.stale)
-            })?;
+            .and_then(|()| self.copy_files_with_tracking(&resolved.files, &preflight, &mut file_tracker, ctx.template_version));
+        if let Err(error) = written
+        {
+            return file_tracker.save().and(Err(error));
+        }
+        assign_skill_owners(&mut file_tracker, &resolved.files.iter().collect::<Vec<_>>());
+        apply_refresh(&self.ui, &mut file_tracker, &self.workspace, ctx.template_version, &[], &reconcile.stale)?;
         reconcile.skips.print(&self.ui);
 
         self.ui.ok("Templates updated successfully");

@@ -137,10 +137,56 @@ pub(super) fn target_set(sets: &[ResolvedFiles]) -> BTreeSet<PathBuf>
     sets.iter().flat_map(|set| set.files.iter().map(|entry| normalize_path(&entry.target))).collect()
 }
 
-/// The resolved entries keyed by normalized target; a later set's entry wins for a shared target
-pub(super) fn candidates_of(sets: &[ResolvedFiles]) -> BTreeMap<PathBuf, &ResolvedFile>
+/// The resolved entries of a workspace scope keyed by normalized target
+///
+/// The sets of a scope resolve shared files more than once; identical sources collapse into one
+/// entry, but two different sources for one target are a conflict, as in `init`'s preflight (SPEC-34).
+///
+/// # Errors
+///
+/// Returns an error naming both sources and their owners when two sets write one target differently
+pub(super) fn candidates_of(sets: &[ResolvedFiles]) -> Result<BTreeMap<PathBuf, &ResolvedFile>>
 {
-    sets.iter().flat_map(|set| set.files.iter().map(|entry| (normalize_path(&entry.target), entry))).collect()
+    let mut candidates: BTreeMap<PathBuf, &ResolvedFile> = BTreeMap::new();
+    for entry in sets.iter().flat_map(|set| &set.files)
+    {
+        let target = normalize_path(&entry.target);
+        match candidates.get(&target)
+        {
+            | Some(existing) if existing.source != entry.source =>
+            {
+                return Err(anyhow::anyhow!(
+                    "duplicate target '{}': '{}' ({}) and '{}' ({}) both write to the same file",
+                    target.display(),
+                    existing.source.display(),
+                    owner_names(existing),
+                    entry.source.display(),
+                    owner_names(entry)
+                ));
+            }
+            | Some(_) =>
+            {}
+            | None =>
+            {
+                candidates.insert(target, entry);
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+/// The languages and agents an entry is resolved for, or `workspace` when it has none
+fn owner_names(entry: &ResolvedFile) -> String
+{
+    let names: Vec<&str> = entry.provenance.lang.iter().chain(&entry.provenance.agent).map(String::as_str).collect();
+    if names.is_empty() == true
+    {
+        "workspace".to_string()
+    }
+    else
+    {
+        names.join(", ")
+    }
 }
 
 /// Every skill name the catalog knows, in any skill list
@@ -173,13 +219,13 @@ pub(super) fn stale_skill_copies(tracker: &FileTracker, names: &BTreeSet<String>
     stale
 }
 
-/// Records the placement owners on every tracked skill copy among `candidates`; true when any changed
-pub(super) fn assign_skill_owners(tracker: &mut FileTracker, candidates: &BTreeMap<PathBuf, &ResolvedFile>) -> bool
+/// Records the placement owners on every tracked skill copy among `entries`; true when any changed
+pub(super) fn assign_skill_owners(tracker: &mut FileTracker, entries: &[&ResolvedFile]) -> bool
 {
-    candidates
+    entries
         .iter()
-        .filter(|(_, entry)| entry.provenance.category == "skill")
-        .map(|(target, entry)| tracker.assign_owners(target, &entry.provenance))
+        .filter(|entry| entry.provenance.category == "skill")
+        .map(|entry| tracker.assign_owners(&entry.target, &entry.provenance))
         .filter(|changed| *changed == true)
         .count() >
         0

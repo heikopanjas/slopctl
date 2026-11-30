@@ -100,7 +100,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | `merge.provider`, `merge.model` | LLM provider and model for `merge` and `doctor --smart`. |
 | `mission` | Mission statement for AGENTS.md. Read from the workspace configuration only; `init` and `merge` store a given `--mission` there (since v25.0.0, [SPEC-16](#spec-16)). |
 
-`Config::set` rejects unknown keys (`config.rs:363`). The YAML loader does not reject unknown fields, and no value is validated.
+`Config::set` rejects unknown keys (`config.rs:363`). The YAML loader does not reject unknown fields, and no value is validated. A configuration file that exists but does not parse is an error in every command, naming the file (since v25.0.0, [SPEC-01](#spec-01)).
 
 ### 3.3 Precedence
 
@@ -115,6 +115,8 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 > **Problem.** Source resolution and provider resolution call `EffectiveConfig::load(..).ok()` (`main.rs:66`, `:86`, `:216`, `merge.rs:429`). A config file with a YAML error is ignored. `templates --update` then fetches the default catalog, and `merge` falls back to whichever API key is in the environment. The user gets no hint.
 >
 > **Proposal.** A config file that exists but does not parse MUST be a hard error in every command, naming the file and the parse error.
+>
+> **Resolved in v25.0.0.** `Config::load_from` names the file in its parse error, and `TemplateManager::effective_config` returns that error instead of `None`; `templates`, `agents`, `models` and `merge` stop with it. `test_a_broken_config_file_stops_every_source_resolution`, `test_resolve_provider_reports_a_broken_config_file`.
 
 > <a id="spec-02"></a>**SPEC-02** · P2 · config
 >
@@ -319,6 +321,8 @@ Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `
 > **Problem.** `ref_count == 0` has two unrelated meanings. Integration and section files (`UPDATES.md`, workspace-target mission files) are installed with no owners because they belong to the workspace as a whole. Until v23.3.6 registered files also had no owners, so sweeps treated shared infrastructure and user files the same. Registration is gone ([SPEC-11](#spec-11)), but "no owners" still cannot tell a workspace-wide file from one that nothing needs. `--all` and `--agent` never collect `integration` or `command` entries; only `--purge` removes them.
 >
 > **Proposal.** Make the owner explicit. Add a `workspace` owner for files installed for every workspace (integration, sections, top-level skills). `ref_count == 0` then means only "nothing needs this file", and `remove` can rely on it.
+>
+> **Closed in v25.0.0 as superseded** (decision with user). Since tracks 2.1 to 2.4 no command decides by "no owners": skill copies follow the placement and their owners are informational ([section 10.2](#102-skill-placement-as-reconciliation)), `remove --lang`/`--agent` collect only files their owner owns, and `update` resolves integration and section files in every scope. "No owners" only marks registration leftovers when the tracker loads. No `workspace` owner was added; a `doctor` check for ownerless entries stays on the roadmap.
 
 > <a id="spec-13"></a>**SPEC-13** · P2 · tracker format
 >
@@ -364,6 +368,8 @@ Until v23.3.6 `try_migrate_tracker` also ran `FileTracker::adopt_untracked_files
 > Since v23.3.5 `remove` drops a tracker entry only after the file was deleted.
 >
 > **Proposal.** Write a file, then record it. Delete a file, then unrecord it. Save the tracker after each step, or keep a journal and save once in a `Drop` guard. A failed run then leaves a tracker that matches the disk.
+>
+> **Resolved in v25.0.0.** `init` and every refresh (`apply_refresh`, used by `update`, `init` and `remove`) record each file right after writing or deleting it and save the tracker even when a step fails. `test_a_failed_init_still_records_what_it_wrote`.
 
 ---
 
@@ -735,7 +741,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 **Bare update** (`update_full`, `partial_update.rs:282`):
 1. Require the cache, migrate the legacy tracker, load the strict catalogs.
 2. `resolve_workspace_sets`: every installed language (or `--lang`) crossed with every installed agent (or `--agent`).
-3. Collect candidates keyed by normalized target. Last one wins ([SPEC-34](#spec-34)).
+3. Collect candidates keyed by normalized target (`candidates_of`). Identical sources collapse; two different sources for one target are an error naming both and their owners (since v25.0.0, [SPEC-34](#spec-34)).
 4. Compute stale skill copies against the whole workspace ([SPEC-22](#spec-22)).
 5. Classify each candidate:
    - Missing: create it. Only installed agents are resolved, so every candidate belongs to something `init` installed (until v25.0.0 an agent-category file needed an installed owner, a gate that marker-detected scope made necessary).
@@ -781,6 +787,8 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 > **Problem.** Bare update keys candidates in a `BTreeMap` where the last insert wins (`partial_update.rs:307-314`). Two installed languages that provide different sources for one target never conflict; the one resolved last silently wins. `init` rejects the same situation.
 >
 > **Proposal.** Run the same duplicate-target check `init` runs. Identical sources merge owners; different sources are an error that names both owners.
+>
+> **Resolved in v25.0.0.** `candidates_of` (bare and partial `update`) collapses identical sources and rejects different ones with both sources and owners, `workspace` for files without owners. `test_update_rejects_two_languages_writing_one_target_differently`.
 
 > <a id="spec-35"></a>**SPEC-35** · P2 · update
 >
@@ -903,6 +911,8 @@ Copies of catalog skills are never candidates in these three modes: `remove` rec
 > **Problem.** The dry-run list and the confirmation prompt show every candidate as "will be deleted". The real run keeps some as "still referenced" (`remove.rs:513`), because owner release is not simulated.
 >
 > **Proposal.** Compute the final plan (deletions, kept files with reason, owner releases) once, then print it for dry run and confirmation, then execute exactly that plan.
+>
+> **Resolved in v25.0.0.** `remove` decides before its preview which candidates stay (`FileMetadata::remaining_owners` after the released owners, AGENTS.md only by `--purge`), lists them as "kept - still used by ..." in the dry run and the confirmation, and deletes exactly the rest. `test_remove_previews_exactly_what_it_deletes`.
 
 > <a id="spec-42"></a>**SPEC-42** · P2 · remove
 >
@@ -1146,7 +1156,7 @@ slopctl installs nothing outside the workspace since v24.0.0 ([SPEC-25](#spec-25
 ### 10.5 Safety guarantees
 
 - Dry runs write nothing ([SPEC-48](#spec-48), done).
-- Write, then record. Delete, then unrecord ([SPEC-14](#spec-14)).
+- Write, then record. Delete, then unrecord. The tracker is saved even when a step fails ([SPEC-14](#spec-14), done).
 - Untracked files are never deleted ([SPEC-39](#spec-39), done).
 - Nothing registers user files implicitly ([SPEC-11](#spec-11), done).
 - `--yes` answers prompts; `--force` replaces customized files ([SPEC-41](#spec-41)).
@@ -1165,10 +1175,10 @@ All issues are open unless marked resolved.
 | [SPEC-22](#spec-22) | P0 | update | `update --agent X` deletes other agents' same-named skills | **resolved in v23.3.7** |
 | [SPEC-25](#spec-25) | P0 | `$userprofile` | workspace `remove` deletes global skills | **resolved**: deletion in v23.3.8, routing closed in v24.0.0 by removing `$userprofile` |
 | [SPEC-39](#spec-39) | P0 | remove | deletes untracked and modified user files | **resolved in v23.3.5** |
-| [SPEC-01](#spec-01) | P1 | config | malformed config silently ignored | hard error |
+| [SPEC-01](#spec-01) | P1 | config | malformed config silently ignored | **resolved in v25.0.0** |
 | [SPEC-05](#spec-05) | P1 | URL skills | `init` downloads live, `update` reads cache by wrong name | **resolved in v25.0.0** |
-| [SPEC-12](#spec-12) | P1 | ownership | `ref_count 0` means shared and unknown | `workspace` owner, `user` origin |
-| [SPEC-14](#spec-14) | P1 | atomicity | tracker saved once; unrecord before delete | write then record |
+| [SPEC-12](#spec-12) | P1 | ownership | `ref_count 0` means shared and unknown | **closed in v25.0.0 (superseded)** |
+| [SPEC-14](#spec-14) | P1 | atomicity | tracker saved once; unrecord before delete | **resolved in v25.0.0** |
 | [SPEC-15](#spec-15) | P1 | AGENTS.md | three definitions of customized; CRLF marker | **resolved in v25.0.0** |
 | [SPEC-16](#spec-16) | P1 | AGENTS.md | assembled from flags only; languages and mission lost | **resolved in v25.0.0** |
 | [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | **resolved in v25.0.0** |
@@ -1181,10 +1191,10 @@ All issues are open unless marked resolved.
 | [SPEC-26](#spec-26) | P1 | update | `--skill` matches through unrelated URL skills | **resolved in v25.0.0** |
 | [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | **resolved in v24.0.1** |
 | [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
-| [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | duplicate-target check |
+| [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | **resolved in v25.0.0** |
 | [SPEC-36](#spec-36) | P1 | merge | no language fallback | **resolved in v25.0.0** |
 | [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | **resolved in v24.0.2** |
-| [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | compute plan once |
+| [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | **resolved in v25.0.0** |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | validate |

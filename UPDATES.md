@@ -4,6 +4,26 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, remaining P1 issues)
+
+- track 2.5 of the roadmap; part of the unreleased 25.0.0
+- SPEC-01: a configuration file that exists but does not parse stops
+  `templates`, `agents`, `models` and `merge` with an error naming the
+  file; before, it was ignored and the defaults were used
+- SPEC-14: files are recorded right after each write or deletion, and the
+  tracker is saved even when a step fails (`apply_refresh` with
+  `refresh_files`, and `init`), so a failed run leaves no untracked files
+- SPEC-34: `update` rejects two different sources for one target with
+  both sources and owners, instead of letting the last one win
+- SPEC-40: `remove` decides before its preview which files other owners
+  still need; the preview and the confirmation list them as kept with the
+  owners, and the run deletes exactly the rest
+- SPEC-12 closed as superseded (decision with user): no command decides
+  by "no owners" since tracks 2.1 to 2.4; no tracker schema change
+- removed the unused `FileTracker::release_owner` and
+  `FileTracker::is_unreferenced`
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, AGENTS.md from the installed state)
 
 - track 2.4 of the roadmap; part of the unreleased 25.0.0

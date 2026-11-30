@@ -58,20 +58,20 @@ impl SourceChoice
 ///
 /// Priority: CLI `from` argument > effective config `templates.uri` (with `templates.ref` and
 /// `templates.path` from the same scope) > default URL. The fallback is `templates.fallbackUri`.
-fn resolve_source(manager: &TemplateManager, from: Option<String>) -> SourceChoice
+fn resolve_source(manager: &TemplateManager, from: Option<String>) -> Result<SourceChoice>
 {
-    let effective = manager.effective_config();
-    let fallback = effective.as_ref().and_then(|c| c.get("templates.fallbackUri"));
+    let effective = manager.effective_config()?;
+    let fallback = effective.get("templates.fallbackUri");
 
     if let Some(uri) = from
     {
-        return SourceChoice { uri, git_ref: None, path: None, is_configured: false, fallback };
+        return Ok(SourceChoice { uri, git_ref: None, path: None, is_configured: false, fallback });
     }
-    match effective.as_ref().and_then(EffectiveConfig::baseline_source)
+    Ok(match effective.baseline_source()
     {
         | Some(baseline) => SourceChoice { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path, is_configured: true, fallback },
         | None => SourceChoice { uri: DEFAULT_SOURCE_URL.to_string(), git_ref: None, path: None, is_configured: false, fallback }
-    }
+    })
 }
 
 /// Downloads or copies templates with automatic fallback
@@ -116,18 +116,18 @@ fn with_fallback(manager: &TemplateManager, source: &SourceChoice, what: &str, p
 /// Resolves a defaults catalog source: CLI `from` > config `<command>.uri` > default URL
 ///
 /// The fallback is `<command>.fallbackUri`.
-fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand, from: Option<String>) -> SourceChoice
+fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand, from: Option<String>) -> Result<SourceChoice>
 {
-    let effective = manager.effective_config();
-    let configured = effective.as_ref().and_then(|c| c.get(&format!("{}.uri", defaults.command)));
-    let fallback = effective.as_ref().and_then(|c| c.get(&format!("{}.fallbackUri", defaults.command)));
+    let effective = manager.effective_config()?;
+    let configured = effective.get(&format!("{}.uri", defaults.command));
+    let fallback = effective.get(&format!("{}.fallbackUri", defaults.command));
     let (uri, is_configured) = match (from, configured)
     {
         | (Some(uri), _) => (uri, false),
         | (None, Some(uri)) => (uri, true),
         | (None, None) => (defaults.default_uri.to_string(), false)
     };
-    SourceChoice { uri, git_ref: None, path: None, is_configured, fallback }
+    Ok(SourceChoice { uri, git_ref: None, path: None, is_configured, fallback })
 }
 
 /// Installs a defaults catalog from its source, retrying with the fallback when the source fails
@@ -152,10 +152,10 @@ fn bootstrap_defaults_if_missing(manager: &TemplateManager, defaults: &DefaultsC
 {
     require!((defaults.installed)(manager) == false, Ok(()));
 
-    let effective = manager.effective_config();
+    let effective = manager.effective_config()?;
     let mut candidates: Vec<String> = ["uri", "fallbackUri"]
         .into_iter()
-        .filter_map(|key| effective.as_ref().and_then(|c| c.get(&format!("{}.{}", defaults.command, key))))
+        .filter_map(|key| effective.get(&format!("{}.{}", defaults.command, key)))
         .chain([defaults.default_uri.to_string()])
         .collect();
     let mut seen = std::collections::HashSet::new();
@@ -226,8 +226,8 @@ fn run_defaults_command(
     manager: &TemplateManager, defaults: &DefaultsCommand, update: bool, list: bool, verify: bool, from: Option<String>, dry_run: bool
 ) -> Result<()>
 {
-    require_catalog_action(&manager.ui, defaults.command, update, list, verify, from.as_ref())?;
-    let source = resolve_defaults_source(manager, defaults, from);
+    let source =
+        require_catalog_action(&manager.ui, defaults.command, update, list, verify, from.as_ref()).and_then(|()| resolve_defaults_source(manager, defaults, from))?;
 
     if update == true
     {
@@ -562,7 +562,7 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
             return Ok(());
         }
 
-        let source = resolve_source(manager, None);
+        let source = resolve_source(manager, None)?;
         if source.is_configured == true
         {
             manager.ui.info("Using configured source");
@@ -597,8 +597,7 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
 /// Returns an error if a usage check or a requested step fails
 fn run_templates(manager: &TemplateManager, update: bool, list: bool, verify: bool, from: Option<String>, dry_run: bool) -> Result<()>
 {
-    require_catalog_action(&manager.ui, "templates", update, list, verify, from.as_ref())?;
-    let source = resolve_source(manager, from);
+    let source = require_catalog_action(&manager.ui, "templates", update, list, verify, from.as_ref()).and_then(|()| resolve_source(manager, from))?;
 
     if update == true
     {

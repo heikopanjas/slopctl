@@ -212,7 +212,8 @@ impl Config
     {
         require!(path.exists() == true, Ok(Self::default()));
 
-        crate::utils::read_yaml(path)
+        // A file that exists but does not parse is an error in every command, never ignored (SPEC-01).
+        crate::utils::read_yaml(path).map_err(|e| anyhow::anyhow!("Invalid configuration file {}: {}", path.display(), e))
     }
 
     fn save_to(&self, path: &Path) -> Result<()>
