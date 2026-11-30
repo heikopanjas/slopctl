@@ -4,6 +4,19 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v24.0.0, roadmap tidied after shipped items)
+
+- `docs/ROADMAP.md` drops track 1 (all seven refactoring phases merged
+  by v23.6.0) and item 3.1 (installs into the home directory removed in
+  v24.0.0); its header and shipped-work line name v24.0.0
+- track and item numbers stay fixed when an item is removed, so
+  references such as roadmap 3.1 in this log and in AGENTS.md keep
+  pointing at the right item; AGENTS.md records this rule and no longer
+  lists refactor phases as roadmap content
+- rationale: the roadmap holds open work only, and both items had
+  shipped; the next track is 2.1, one definition of installed
+- no version bump: documentation only, and v24.0.0 is not released yet
+
 ### 2026-11-26 22:00 (v24.0.0, no installs into the home directory)
 
 - removed the `$userprofile` placeholder: a `$userprofile` target in
