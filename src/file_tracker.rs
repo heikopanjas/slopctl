@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::Read,
     path::{Path, PathBuf}
@@ -254,6 +254,68 @@ impl FileStatus
     }
 }
 
+/// Format of the tracker file `save` writes: `format: 2` with the entries under `files` (SPEC-13)
+///
+/// Format 1 is the bare map of entries older versions wrote; it is read and rewritten as format 2.
+const TRACKER_FORMAT: u64 = 2;
+
+/// The tracker file as `save` writes it
+#[derive(Serialize)]
+struct TrackerFile<'a>
+{
+    format: u64,
+    files:  &'a BTreeMap<String, FileMetadata>
+}
+
+/// Parses a tracker file of any supported format
+///
+/// The outer `Result` fails for a file a newer slopctl wrote, which must not be overwritten. The
+/// inner one fails when the file is not a map of entries at all; the caller then backs it up. A
+/// single entry that does not parse is skipped with a warning instead of discarding the file.
+///
+/// # Errors
+///
+/// Returns an error when the file declares a format newer than [`TRACKER_FORMAT`]
+fn parse_tracker(contents: &str, warnings: &mut Vec<String>) -> anyhow::Result<std::result::Result<BTreeMap<String, FileMetadata>, String>>
+{
+    let document: serde_yaml::Value = match serde_yaml::from_str(contents)
+    {
+        | Ok(document) => document,
+        | Err(e) => return Ok(Err(e.to_string()))
+    };
+    // A format that is not a number counts as unknown, i.e. newer.
+    let format = document.get("format").map(|format| format.as_u64().unwrap_or(u64::MAX));
+    if let Some(newer) = format.filter(|format| *format > TRACKER_FORMAT)
+    {
+        return Err(anyhow::anyhow!("the tracker was written by a newer slopctl (format {}); update slopctl", newer));
+    }
+    let files = match format
+    {
+        | Some(_) => document.get("files").cloned().unwrap_or(serde_yaml::Value::Null),
+        | None => document
+    };
+    let entries = match files
+    {
+        | serde_yaml::Value::Null => return Ok(Ok(BTreeMap::new())),
+        | serde_yaml::Value::Mapping(entries) => entries,
+        | _ => return Ok(Err("expected a map of file entries".to_string()))
+    };
+    let mut metadata = BTreeMap::new();
+    for (key, value) in entries
+    {
+        let key = key.as_str().map(str::to_string).unwrap_or_else(|| format!("{:?}", key));
+        match serde_yaml::from_value::<FileMetadata>(value)
+        {
+            | Ok(meta) =>
+            {
+                metadata.insert(key, meta);
+            }
+            | Err(e) => warnings.push(format!("Skipping tracker entry '{}': {}", key, e))
+        }
+    }
+    Ok(Ok(metadata))
+}
+
 /// Name of the workspace-local slopctl directory
 pub const SLOPCTL_DIR: &str = ".slopctl";
 
@@ -274,7 +336,8 @@ pub struct FileTracker
 {
     workspace:     PathBuf,
     metadata_path: PathBuf,
-    metadata:      HashMap<String, FileMetadata>,
+    /// Sorted by key, so a saved tracker diffs cleanly (SPEC-13)
+    metadata:      BTreeMap<String, FileMetadata>,
     /// The tracker file on disk could not be parsed; `save` backs it up before overwriting
     unparseable:   Cell<bool>,
     /// Problems found while loading, one message each; [`Self::open`] shows them
@@ -337,10 +400,10 @@ impl FileTracker
 
         let mut unparseable = false;
         let mut warnings = Vec::new();
-        let mut metadata: HashMap<String, FileMetadata> = if metadata_path.exists() == true
+        let mut metadata: BTreeMap<String, FileMetadata> = if metadata_path.exists() == true
         {
             let contents = fs::read_to_string(&metadata_path)?;
-            match serde_yaml::from_str(&contents)
+            match parse_tracker(&contents, &mut warnings)?
             {
                 | Ok(metadata) => metadata,
                 | Err(e) =>
@@ -353,13 +416,13 @@ impl FileTracker
                         TRACKER_BACKUP_EXTENSION
                     ));
                     unparseable = true;
-                    HashMap::new()
+                    BTreeMap::new()
                 }
             }
         }
         else
         {
-            HashMap::new()
+            BTreeMap::new()
         };
         for meta in metadata.values_mut()
         {
@@ -633,7 +696,7 @@ impl FileTracker
             fs::rename(&self.metadata_path, &backup)?;
         }
 
-        crate::utils::write_yaml(&self.metadata_path, &self.metadata)?;
+        crate::utils::write_yaml(&self.metadata_path, &TrackerFile { format: TRACKER_FORMAT, files: &self.metadata })?;
         Ok(())
     }
 

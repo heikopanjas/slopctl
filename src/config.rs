@@ -42,6 +42,7 @@ impl fmt::Display for ConfigScope
 /// Uses dotted keys following the convention `<command>.<parameter>`,
 /// e.g. `templates.uri`, `merge.provider`.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config
 {
     #[serde(default)]
@@ -63,6 +64,7 @@ pub struct Config
 /// `https://github.com/owner/repo/tree/branch/templates`) or a local
 /// filesystem path (e.g. `/path/to/templates` or `~/work/templates`).
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TemplatesConfig
 {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +87,7 @@ pub struct TemplatesConfig
 /// `uri` accepts everything `templates.uri` does (local path, GitHub tree URL) plus git URLs.
 /// `ref` and `path` select a branch/tag and a subdirectory; `ref` applies to git URLs only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LayerSpec
 {
     pub id:      String,
@@ -131,6 +134,7 @@ fn parse_layer_key(key: &str) -> Option<(&str, Option<&str>)>
 ///
 /// `uri` and `fallback_uri` may be either a remote URL or a local filesystem path.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CatalogSourceConfig
 {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,6 +145,7 @@ pub struct CatalogSourceConfig
 
 /// Merge-related configuration for AI-assisted merging
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MergeConfig
 {
     /// LLM provider name (openai, anthropic, ollama, mistral)
@@ -255,6 +260,33 @@ impl Config
         }
 
         *self.scalar_mut(key)? = Some(value.to_string());
+        Ok(())
+    }
+
+    /// Checks a value before `config --set` stores it in this scope (SPEC-02)
+    ///
+    /// `agents.*` and `models.*` sources take a local path or a GitHub tree URL; git sources are
+    /// supported for `templates.uri` and layers only. A layer id must not be defined in the
+    /// `other_scope` configuration, where it would make every command fail on the duplicate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error describing why the value is refused
+    pub fn check_value(key: &str, value: &str, other_scope: &Config) -> Result<()>
+    {
+        let catalog_source = ["agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri"].contains(&key);
+        require!(
+            catalog_source == false || crate::git::is_git_url(value) == false,
+            Err(anyhow::anyhow!("{} takes a local path or a GitHub tree URL; git sources are supported for templates.uri and template layers", key))
+        );
+        let duplicate = parse_layer_key(key).filter(|(id, _)| other_scope.templates.layers.iter().any(|layer| layer.id == *id) == true);
+        require!(
+            duplicate.is_none() == true,
+            Err(anyhow::anyhow!(
+                "Template layer '{}' is already defined in the other configuration scope; layer ids must be unique",
+                duplicate.map(|(id, _)| id).unwrap_or_default()
+            ))
+        );
         Ok(())
     }
 
@@ -497,6 +529,21 @@ impl EffectiveConfig
     }
 
     /// Merged list of all set keys with their origin scope (deterministic order)
+    /// Listed keys whose value has no effect (SPEC-02)
+    ///
+    /// `templates.ref` and `templates.path` count only in the scope that sets `templates.uri`
+    /// (see [`Self::baseline_source`]); listed from any other scope, or without a `templates.uri`,
+    /// they are inactive.
+    pub fn inactive_keys(&self) -> Vec<String>
+    {
+        let uri_scope = self.get_with_origin("templates.uri").map(|(_, scope)| scope);
+        self.list_with_origin()
+            .into_iter()
+            .filter(|(key, (_, scope))| ["templates.ref", "templates.path"].contains(&key.as_str()) == true && Some(*scope) != uri_scope)
+            .map(|(key, _)| key)
+            .collect()
+    }
+
     pub fn list_with_origin(&self) -> BTreeMap<String, (String, ConfigScope)>
     {
         let mut map = BTreeMap::new();

@@ -577,3 +577,59 @@ fn test_templates_update_dry_run_reports_invalid_layers() -> Result<()>
     assert!(run_templates(&temp_manager(&dir), true, false, false, None, true).is_err() == true);
     Ok(())
 }
+
+#[test]
+fn test_config_set_checks_values_before_storing_them() -> Result<()>
+{
+    // SPEC-02: values used to be stored unchecked and failed only later.
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    let global = dir.path().join("global");
+    manager.global_dir = Some(global.clone());
+    let set = |manager: &TemplateManager, key: &str, value: &str, global: bool| {
+        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, None), global)
+    };
+
+    let git = set(&manager, "agents.uri", "git@github.com:user/agents.git", false);
+    assert!(git.is_err_and(|e| e.to_string().contains("takes a local path or a GitHub tree URL")) == true);
+
+    set(&manager, "templates.layers.fake-layer.uri", "/tmp/fake-layer", true)?;
+    let duplicate = set(&manager, "templates.layers.fake-layer.uri", "/tmp/other", false);
+    assert!(duplicate.is_err_and(|e| e.to_string().contains("already defined in the other configuration scope")) == true);
+    set(&manager, "templates.layers.bogus-layer.uri", "/tmp/bogus-layer", false)?;
+    assert!(set(&manager, "templates.layers.bogus-layer.uri", "/tmp/again", true).is_err() == true, "the other direction too");
+
+    // With a model catalog the provider must be one of its providers.
+    std::fs::create_dir_all(&manager.config_dir)?;
+    std::fs::write(
+        manager.config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE),
+        "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://127.0.0.1:1/api/chat\n    models_endpoint: http://127.0.0.1:1/api/tags\n    default_model: \
+         m\n"
+    )?;
+    let unknown = set(&manager, "merge.provider", "nope", false);
+    assert!(unknown.is_err_and(|e| e.to_string().contains("Unknown provider 'nope'. Providers in model-defaults.yml: ollama")) == true);
+    set(&manager, "merge.provider", "ollama", false)?;
+    Ok(())
+}
+
+#[test]
+fn test_config_list_marks_values_that_have_no_effect() -> Result<()>
+{
+    // SPEC-02: templates.ref counts only in the scope that sets templates.uri.
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    manager.global_dir = Some(dir.path().join("global"));
+    let set = |manager: &TemplateManager, key: &str, value: &str, global: bool| {
+        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, None), global)
+    };
+    set(&manager, "templates.uri", "https://example.invalid/templates.git", true)?;
+    set(&manager, "templates.ref", "main", false)?;
+    let captured = crate::test_support::capture(&mut manager);
+
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], true, None), false)?;
+
+    let out = captured.out.text();
+    assert!(out.contains("templates.ref = main [workspace] (inactive: templates.uri is set in another scope or not at all)") == true, "{}", out);
+    assert!(out.contains("templates.uri = https://example.invalid/templates.git [global]\n") == true, "{}", out);
+    Ok(())
+}
