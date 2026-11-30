@@ -662,75 +662,6 @@ fn test_purge_force_queues_modified_changelog_marker_file() -> anyhow::Result<()
 }
 
 #[test]
-fn test_remove_cross_client_agent_keeps_cross_client_skills_only_while_another_reader_is_installed() -> anyhow::Result<()>
-{
-    // fake and foobar both read .agents/skills; foobar's marker exists in both runs.
-    let run = |foobar_installed: bool| -> anyhow::Result<bool> {
-        let data_dir = tempfile::TempDir::new()?;
-        let workspace = tempfile::TempDir::new()?;
-        write_synthetic_agent_defaults(data_dir.path(), &[("fake", true, None, None), ("foobar", true, None, Some("$workspace/.agents/skills"))])?;
-        fs::create_dir_all(workspace.path().join(".foobar"))?;
-        let skill_file = workspace.path().join(".agents/skills/git-workflow/SKILL.md");
-        fs::create_dir_all(skill_file.with_file_name(""))?;
-        fs::write(&skill_file, "# Git Workflow")?;
-
-        let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-        tracker.record_installation(&skill_file, FileTracker::calculate_sha256(&skill_file)?, 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
-        tracker.record_installation(&workspace.path().join(".fake/instructions.md"), "sha".into(), 5, LANG_NONE.into(), "fake".into(), "agent".into());
-        if foobar_installed == true
-        {
-            tracker.record_installation(&workspace.path().join("FOOBAR.md"), "sha".into(), 5, LANG_NONE.into(), "foobar".into(), "agent".into());
-        }
-        tracker.save()?;
-
-        let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-        manager.remove(Some("fake"), None, true, false, &mut crate::test_support::ScriptedPrompt::default())?;
-        Ok(skill_file.exists())
-    };
-
-    assert!(run(true)? == true, "the cross-client skill stays while another installed agent reads it");
-    assert!(run(false)? == false, "a marker directory alone does not keep it (SPEC-19)");
-    Ok(())
-}
-
-#[test]
-fn test_remove_cross_client_agent_cleans_cross_client_skills_when_last_agent() -> anyhow::Result<()>
-{
-    let data_dir = tempfile::TempDir::new()?;
-    let workspace = tempfile::TempDir::new()?;
-
-    write_synthetic_agent_defaults(data_dir.path(), &[("fake", true, None, None), ("foobar", true, None, Some("$workspace/.agents/skills"))])?;
-    fs::create_dir_all(workspace.path().join(".fake"))?;
-
-    // Agent/top-level skill (lang: none → must be deleted when last agent removed)
-    let skill_dir = workspace.path().join(".agents/skills/git-workflow");
-    fs::create_dir_all(&skill_dir)?;
-    let skill_file = skill_dir.join("SKILL.md");
-    fs::write(&skill_file, "# Git Workflow")?;
-
-    // Language skill (lang: CppScript → must survive even when last agent is removed)
-    let lang_skill_dir = workspace.path().join(".agents/skills/cpp-conventions");
-    fs::create_dir_all(&lang_skill_dir)?;
-    let lang_skill_file = lang_skill_dir.join("SKILL.md");
-    fs::write(&lang_skill_file, "# CppScript Conventions")?;
-
-    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&skill_file, "sha1".into(), 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
-    tracker.record_installation(&lang_skill_file, "sha2".into(), 5, "CppScript".into(), AGENT_ALL.into(), "skill".into());
-    tracker.save()?;
-
-    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("fake"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
-
-    assert!(result.is_ok() == true);
-    // Agent/top-level skill must be deleted — it has no language owner
-    assert!(skill_file.exists() == false, "agent-owned skill must be deleted when last cross-client agent is removed");
-    // Language skill must survive — it belongs to CppScript, not to the agent
-    assert!(lang_skill_file.exists() == true, "language skill must not be deleted when removing an agent");
-    Ok(())
-}
-
-#[test]
 fn test_remove_agent_cleans_up_empty_marker_dir() -> anyhow::Result<()>
 {
     let data_dir = tempfile::TempDir::new()?;
@@ -825,47 +756,6 @@ fn setup_workspace_with_agent_and_lang()
 }
 
 // ── Regression: bug 1 ────────────────────────────────────────────────────
-
-#[test]
-fn test_remove_agent_preserves_language_skills_in_cross_client_dir() -> anyhow::Result<()>
-{
-    let data_dir = tempfile::TempDir::new()?;
-    let workspace = tempfile::TempDir::new()?;
-
-    // fake is the only cross-client agent installed
-    write_synthetic_agent_defaults(data_dir.path(), &[("fake", true, None, None)])?;
-    fs::create_dir_all(workspace.path().join(".fake"))?;
-
-    // Agent-specific top-level skill (lang: none → should be deleted)
-    let agent_skill_dir = workspace.path().join(".agents/skills/git-workflow");
-    fs::create_dir_all(&agent_skill_dir)?;
-    let agent_skill_file = agent_skill_dir.join("SKILL.md");
-    fs::write(&agent_skill_file, "# Git Workflow")?;
-
-    // Language skill (lang: CppScript → must survive agent removal)
-    let lang_skill_dir = workspace.path().join(".agents/skills/cpp-conventions");
-    fs::create_dir_all(&lang_skill_dir)?;
-    let lang_skill_file = lang_skill_dir.join("SKILL.md");
-    fs::write(&lang_skill_file, "# CppScript Conventions")?;
-
-    // Record both skills in tracker with the correct lang field
-    let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(&agent_skill_file, "sha1".into(), 5, LANG_NONE.into(), AGENT_ALL.into(), "skill".into());
-    tracker.record_installation(&lang_skill_file, "sha2".into(), 5, "CppScript".into(), AGENT_ALL.into(), "skill".into());
-    tracker.save()?;
-
-    let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.remove(Some("fake"), None, true, false, &mut crate::test_support::ScriptedPrompt::default());
-
-    assert!(result.is_ok() == true);
-    // Agent/top-level skill must be gone — it belongs to no language
-    assert!(agent_skill_file.exists() == false, "agent-owned skill must be deleted");
-    // Language skill must survive — it belongs to CppScript, not to the agent
-    assert!(lang_skill_file.exists() == true, "language skill must not be deleted by remove --agent");
-    Ok(())
-}
-
-// ── Regression: bug 2 ────────────────────────────────────────────────────
 
 #[test]
 fn test_remove_lang_clears_installed_language_from_tracker() -> anyhow::Result<()>
@@ -1003,9 +893,9 @@ fn test_remove_agent_does_not_disturb_lang_artifacts() -> anyhow::Result<()>
 
     assert!(result.is_ok() == true);
 
-    // Agent artifacts must be gone
+    // Agent artifacts must be gone; skills are not decided by location (without a catalog they stay)
     assert!(agent_file.exists() == false, "agent instruction file must be deleted");
-    assert!(agent_skill_file.exists() == false, "agent/top-level skill must be deleted");
+    assert!(agent_skill_file.exists() == true, "a skill copy is never deleted for lying in the agent's reach (SPEC 10.2)");
 
     // Language artifacts must survive
     assert!(lang_file.exists() == true, "language file must not be deleted by remove --agent");

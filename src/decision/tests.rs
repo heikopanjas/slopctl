@@ -78,7 +78,32 @@ fn test_plan_install_covers_every_status_and_flag()
     ];
     for ((status, current, identical, adds, force), expected) in expand(rows)
     {
-        assert_eq!(plan_install(&file(status, current, identical, adds), force), expected, "{:?}", (status, current, identical, adds, force));
+        assert_eq!(plan_install(&file(status, current, identical, adds), force, false), expected, "{:?}", (status, current, identical, adds, force));
+    }
+}
+
+#[test]
+fn test_plan_install_for_skills_never_conflicts_on_owners_or_untracked_copies()
+{
+    use PlannedFileActionKind::{Copy, RefreshTracker, SkipModified, SkipUntracked};
+    // Skill owners only record who needs a copy (SPEC 10.2), so `adds_new_owners` never matters.
+    let rows: &[Row<std::result::Result<PlannedFileActionKind, InstallConflict>>] = &[
+        // (status, current, identical, adds_new_owners, force) -> decision
+        (NotTracked, ANY, YES, ANY, ANY, Ok(RefreshTracker)),
+        (NotTracked, ANY, NO, ANY, YES, Ok(Copy)),
+        (NotTracked, ANY, NO, ANY, NO, Ok(SkipUntracked)),
+        (Unmodified, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
+        (Unmodified, NO, ANY, ANY, ANY, Ok(Copy)),
+        (Merged, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
+        (Merged, NO, ANY, ANY, YES, Ok(Copy)),
+        (Merged, NO, ANY, ANY, NO, Ok(SkipModified)),
+        (Modified, ANY, ANY, ANY, YES, Ok(Copy)),
+        (Modified, ANY, ANY, ANY, NO, Ok(SkipModified)),
+        (Deleted, ANY, ANY, ANY, ANY, Ok(Copy))
+    ];
+    for ((status, current, identical, adds, force), expected) in expand(rows)
+    {
+        assert_eq!(plan_install(&file(status, current, identical, adds), force, true), expected, "{:?}", (status, current, identical, adds, force));
     }
 }
 
@@ -87,9 +112,16 @@ fn test_plan_install_handles_missing_directory_and_changelog_targets()
 {
     for force in [false, true]
     {
-        assert_eq!(plan_install(&TargetState::Missing, force), Ok(PlannedFileActionKind::Copy));
-        assert_eq!(plan_install(&TargetState::Directory, force), Err(InstallConflict::Directory));
-        assert_eq!(plan_install(&TargetState::ChangelogProtected, force), Ok(PlannedFileActionKind::SkipChangelog), "--force never overrides changelog protection");
+        for skill in [false, true]
+        {
+            assert_eq!(plan_install(&TargetState::Missing, force, skill), Ok(PlannedFileActionKind::Copy));
+            assert_eq!(plan_install(&TargetState::Directory, force, skill), Err(InstallConflict::Directory));
+            assert_eq!(
+                plan_install(&TargetState::ChangelogProtected, force, skill),
+                Ok(PlannedFileActionKind::SkipChangelog),
+                "--force never overrides changelog protection"
+            );
+        }
     }
 }
 

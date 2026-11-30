@@ -72,7 +72,9 @@ pub(crate) enum PlannedFileActionKind
     /// Keep the locally modified file; `merge` is the update path
     SkipModified,
     /// Keep the changelog-marker file; `merge` is the only refresh path
-    SkipChangelog
+    SkipChangelog,
+    /// Keep an untracked skill file that differs from the template; `--force` replaces it
+    SkipUntracked
 }
 
 /// Why `init` cannot install a file; any conflict fails the whole preflight
@@ -120,10 +122,14 @@ impl InstallConflict
 /// as an install, because then "slopctl installed this" is true. Already-owned modified files never
 /// block an install; they are kept unless `force` is set.
 ///
+/// A `skill` copy is placed by reconciliation (SPEC 10.2): its owners only record who needs it, so
+/// gaining owners never conflicts, and an untracked copy that differs is kept with a report
+/// instead of failing the install, or replaced with `force`.
+///
 /// # Errors
 ///
 /// Returns the conflict that makes the target uninstallable
-pub(crate) fn plan_install(state: &TargetState, force: bool) -> std::result::Result<PlannedFileActionKind, InstallConflict>
+pub(crate) fn plan_install(state: &TargetState, force: bool, skill: bool) -> std::result::Result<PlannedFileActionKind, InstallConflict>
 {
     let facts = match state
     {
@@ -132,14 +138,17 @@ pub(crate) fn plan_install(state: &TargetState, force: bool) -> std::result::Res
         | TargetState::ChangelogProtected => return Ok(PlannedFileActionKind::SkipChangelog),
         | TargetState::File(facts) => facts
     };
+    let adds_new_owners = facts.adds_new_owners == true && skill == false;
     match facts.status
     {
         | FileStatus::Unmodified | FileStatus::Merged if facts.current == true => Ok(PlannedFileActionKind::RefreshTracker),
         | FileStatus::NotTracked if facts.identical == true => Ok(PlannedFileActionKind::RefreshTracker),
-        | FileStatus::NotTracked => Err(InstallConflict::Untracked),
-        | FileStatus::Unmodified if facts.adds_new_owners == true => Err(InstallConflict::OwnedElsewhere),
+        | FileStatus::NotTracked if skill == false => Err(InstallConflict::Untracked),
+        | FileStatus::NotTracked if force == true => Ok(PlannedFileActionKind::Copy),
+        | FileStatus::NotTracked => Ok(PlannedFileActionKind::SkipUntracked),
+        | FileStatus::Unmodified if adds_new_owners == true => Err(InstallConflict::OwnedElsewhere),
         | FileStatus::Unmodified | FileStatus::Deleted => Ok(PlannedFileActionKind::Copy),
-        | FileStatus::Modified | FileStatus::Merged if facts.adds_new_owners == true => Err(InstallConflict::LocalChanges),
+        | FileStatus::Modified | FileStatus::Merged if adds_new_owners == true => Err(InstallConflict::LocalChanges),
         | FileStatus::Modified | FileStatus::Merged if force == true => Ok(PlannedFileActionKind::Copy),
         | FileStatus::Modified | FileStatus::Merged => Ok(PlannedFileActionKind::SkipModified)
     }

@@ -52,6 +52,14 @@ impl ResolvedFile
     }
 }
 
+/// The installed names plus the requested one, without duplicates
+fn with_requested(installed: &[String], requested: Option<&str>) -> Vec<String>
+{
+    let mut names = installed.to_vec();
+    names.extend(requested.filter(|name| installed.iter().any(|installed| installed == name) == false).map(str::to_string));
+    names
+}
+
 /// All files, fragments, and directories resolved from templates.yml for a given set of options
 ///
 /// Produced by `TemplateEngine::resolve_all_files()` and consumed by both `update()` (init)
@@ -267,15 +275,7 @@ impl TemplateEngine
         let temp_path = temp_dir.path();
         let local_cache_only = options.local_cache_only;
         let partial_files = options.partial.map(|partial| partial.files);
-        let mut run = Resolution {
-            agent_catalog,
-            agent: options.agent,
-            installed_agents: options.installed_agents,
-            requested: options.partial.map(|partial| partial.skills),
-            temp_path,
-            local_cache_only,
-            files: Vec::new()
-        };
+        let mut run = Resolution { requested: options.partial.map(|partial| partial.skills), temp_path, local_cache_only, files: Vec::new() };
         // A partial refresh reports a file missing from the cache; a full run installs what the cache has.
         let require_cached = options.partial.is_some() == true && local_cache_only == true;
 
@@ -348,43 +348,14 @@ impl TemplateEngine
             directories_to_create.retain(|dir| seen.insert(dir.clone()) == true);
         }
 
-        // A known agent has a skill directory and a templates entry (`require_known_agent` above).
-        let agent_skill_dir =
-            options.agent.and_then(|agent| agent_defaults::get_skill_dir_from_catalog(agent_catalog, agent)).map(|dir| self.resolve(dir)).unwrap_or_default();
-        if let Some(agent_name) = options.agent
+        // Skills follow the placement of the installed set after this run: the installed languages
+        // and agents plus the run's own (SPEC 10.2). Placement replaces per-run routing and hydration.
+        let languages = with_requested(options.installed_languages, options.lang);
+        let agents = with_requested(options.installed_agents, options.agent);
+        for placed in crate::placement::placement(config, agent_catalog, &crate::placement::Installed { languages: &languages, agents: &agents }, workspace)
         {
-            let agent_skills = config.agents.get(agent_name).map(|agent| agent.skills.as_slice()).unwrap_or_default();
-            for (dir, group) in self.group_skills_by_target(&run, agent_skills, &agent_skill_dir)
-            {
-                let pairs: Vec<(String, String)> = group.iter().flat_map(|skill| self.skill_pairs(skill, run.requested)).collect();
-                self.install_skills(&mut run, &pairs, &dir, LANG_NONE, agent_name)?;
-            }
-        }
-
-        let non_agent_skill_dirs = self.non_agent_skill_target_dirs(&run);
-        if let Some(lang) = options.lang
-        {
-            // Skill resolution fails only where file resolution above already failed (unknown language, include cycle).
-            let lang_skills = bom::resolve_language_skills(lang, config).unwrap_or_default();
-            self.install_non_agent_skills(&mut run, &lang_skills, &non_agent_skill_dirs, lang, AGENT_ALL)?;
-        }
-
-        // Top-level skills are owned by the run's language and agent; a partial refresh leaves them unowned.
-        let (top_lang, top_agent) = match options.partial
-        {
-            | Some(_) => (LANG_NONE, AGENT_ALL),
-            | None => (options.lang.unwrap_or(LANG_NONE), options.agent.unwrap_or(AGENT_ALL))
-        };
-        self.install_non_agent_skills(&mut run, &config.skills, &non_agent_skill_dirs, top_lang, top_agent)?;
-
-        // When adding a native-only agent after language install, hydrate language skills from
-        // templates into the agent's native skill dir (placement, not a copy of .agents/skills/).
-        if options.partial.is_none() == true &&
-            options.lang.is_none() == true &&
-            let Some(agent_name) = options.agent &&
-            agent_defaults::reads_cross_client_skills_from_catalog(agent_catalog, agent_name) == false
-        {
-            self.hydrate_language_skills_for_native_agent(&mut run, &agent_skill_dir, config, options.installed_languages)?;
+            let pairs = self.skill_pairs(&placed.skill, run.requested);
+            self.install_skills(&mut run, &pairs, &placed.dir, &placed.owners)?;
         }
 
         let ctx = TemplateContext { source: main_source, target: main_target, fragments, template_version: config.version };

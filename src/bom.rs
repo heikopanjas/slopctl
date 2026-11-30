@@ -399,8 +399,8 @@ pub struct SkillSourceConflict
     pub name:           String,
     /// `(location, source)` pairs, e.g. `("languages.Rust++", "skills/x")`, one per distinct source
     pub definitions:    Vec<(String, String)>,
-    /// True when only agent skill lists disagree with the rest; agent skills install into the
-    /// agent's own directory, so such a variant does not always collide on disk
+    /// True when only agent skill lists disagree with the rest; an agent's variant goes into its own
+    /// directory and replaces the shared copy for that agent (SPEC-27)
     pub agent_variants: bool
 }
 

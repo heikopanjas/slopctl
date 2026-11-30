@@ -1,18 +1,21 @@
 //! Partial update command: refresh individual template files or skills
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf}
 };
 
 use owo_colors::OwoColorize;
 
-use super::{TemplateManager, scope::target_set};
+use super::{
+    TemplateManager,
+    scope::{assign_skill_owners, candidates_of, catalog_skill_names, stale_skill_copies, target_set}
+};
 use crate::{
     Result,
     decision::{self, RefreshBucket, TargetState},
     file_tracker::{FileStatus, FileTracker},
-    template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles},
+    template_engine::{self, PartialSelectors, ResolvedFile},
     ui::{Mark, Ui},
     utils::{display_path, normalize_path, plural}
 };
@@ -140,8 +143,9 @@ impl TemplateManager
             ));
         }
 
+        // Copies of the selected skills that the full placement no longer contains are stale (SPEC 10.2).
         let desired = target_set(&self.resolve_workspace_sets(&catalogs, &tracker, None, None, None)?);
-        let stale = collect_stale_skill_files(&tracker, workspace, skills, &selected, &desired, agent.is_some() == true || lang.is_some() == true);
+        let stale = stale_skill_copies(&tracker, &skills.iter().cloned().collect(), &desired);
 
         // Guard customized or untracked targets unless forced.
         let mut blocked: Vec<String> = Vec::new();
@@ -173,6 +177,7 @@ impl TemplateManager
         }
 
         self.ui.info("Refreshing selected templates");
+        assign_skill_owners(&mut tracker, &selected);
         apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale)?;
         self.ui.ok("Refresh complete.");
         Ok(())
@@ -222,52 +227,12 @@ impl TemplateManager
         let workspace_sets = self.resolve_workspace_sets(&catalogs, &tracker, None, None, None)?;
         let candidates = candidates_of(narrowed_sets.as_ref().unwrap_or(&workspace_sets));
 
-        // Prune tracked files of still-resolved skills that were removed upstream.
-        // Skills that left the catalog entirely are untouched; 'remove' owns that case.
-        // Staleness is judged against the whole workspace, never a narrowed scope.
-        let desired = target_set(&workspace_sets);
-        let resolved_skill_names: Vec<String> =
-            candidates.keys().filter_map(|target| TemplateManager::extract_skill_name_from_path(target)).collect::<BTreeSet<String>>().into_iter().collect();
-        let stale = collect_stale_skill_files(&tracker, workspace, &resolved_skill_names, &candidates, &desired, narrowed);
-
-        // Classify: refresh unmodified/missing/deleted targets, skip modified or
-        // untracked ones (kept with a report; --force overwrites), drop up-to-date copies.
-        let mut to_refresh: Vec<(&PathBuf, &ResolvedFile)> = Vec::new();
-        let mut skips = SkipReport::default();
-        let mut up_to_date = 0usize;
-        let mut origin_switches: Vec<String> = Vec::new();
-        for (target, entry) in &candidates
-        {
-            let state =
-                FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(&tracker, target, &source_sha, &entry.provenance))?;
-            let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
-            if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
-            {
-                origin_switches.extend(describe_origin_switch(&tracker, target, entry, workspace));
-            }
-            match bucket
-            {
-                | RefreshBucket::Refresh => to_refresh.push((target, entry)),
-                | RefreshBucket::UpToDate => up_to_date += 1,
-                | RefreshBucket::SkipModified => skips.modified.push(display_path(target, workspace)),
-                | RefreshBucket::SkipMerged => skips.merged.push(display_path(target, workspace)),
-                | RefreshBucket::SkipChangelog => skips.changelog.push(display_path(target, workspace))
-            }
-        }
-
-        // Modified stale files are kept unless forced; user edits are not slopctl's to delete.
-        let mut stale_to_remove: Vec<&PathBuf> = Vec::new();
-        for target in &stale
-        {
-            if force == false && tracker.check_modification(target)?.has_local_changes() == true
-            {
-                skips.modified.push(display_path(target, workspace));
-            }
-            else
-            {
-                stale_to_remove.push(target);
-            }
-        }
+        // Skills are reconciled against the complete placement, whatever the narrowing: copies of
+        // catalog skills it no longer contains are stale (SPEC 10.2). Orphans of skills that left
+        // the catalog are untouched; 'remove' owns that case.
+        let stale = stale_skill_copies(&tracker, &catalog_skill_names(config), &target_set(&workspace_sets));
+        let owners_changed = assign_skill_owners(&mut tracker, &candidates);
+        let RefreshPlan { to_refresh, stale: stale_to_remove, skips, up_to_date, origin_switches } = plan_refresh(&tracker, workspace, &candidates, &stale, force)?;
 
         for switch in &origin_switches
         {
@@ -280,7 +245,15 @@ impl TemplateManager
             self.ui.ok(&format!("Workspace is up to date ({} file{} checked)", checked, plural(checked, "", "s")));
             skips.print(&self.ui);
             self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
-            return Ok(());
+            // Only the owners of skill copies changed: record them, unless this is a dry run.
+            return if owners_changed == true && dry_run == false
+            {
+                tracker.save()
+            }
+            else
+            {
+                Ok(())
+            };
         }
 
         if dry_run == true
@@ -300,15 +273,9 @@ impl TemplateManager
     }
 }
 
-/// The resolved entries keyed by normalized target; a later set's entry wins for a shared target
-fn candidates_of(sets: &[ResolvedFiles]) -> BTreeMap<PathBuf, &ResolvedFile>
-{
-    sets.iter().flat_map(|set| set.files.iter().map(|entry| (normalize_path(&entry.target), entry))).collect()
-}
-
 /// Files a full update left alone, by reason
 #[derive(Default)]
-struct SkipReport
+pub(super) struct SkipReport
 {
     /// Locally modified or untracked files (`--force` overwrites)
     modified:  Vec<String>,
@@ -321,13 +288,13 @@ struct SkipReport
 impl SkipReport
 {
     /// Number of skipped files
-    fn total(&self) -> usize
+    pub(super) fn total(&self) -> usize
     {
         self.modified.len() + self.merged.len() + self.changelog.len()
     }
 
     /// Prints one line per skipped file
-    fn print(&self, ui: &Ui)
+    pub(super) fn print(&self, ui: &Ui)
     {
         for path in &self.modified
         {
@@ -344,8 +311,74 @@ impl SkipReport
     }
 }
 
+/// What a refresh writes, deletes and leaves alone
+pub(super) struct RefreshPlan<'a>
+{
+    /// Targets to write from their template
+    pub(super) to_refresh:      Vec<(&'a PathBuf, &'a ResolvedFile)>,
+    /// Stale tracked files to delete
+    pub(super) stale:           Vec<&'a PathBuf>,
+    /// Files left alone, by reason
+    pub(super) skips:           SkipReport,
+    /// Targets already installed from the current template
+    pub(super) up_to_date:      usize,
+    /// Messages about files whose template system changed
+    pub(super) origin_switches: Vec<String>
+}
+
+/// Classifies every candidate and stale file of a refresh
+///
+/// Unmodified, missing and deleted targets are refreshed; modified, merged, untracked and
+/// changelog files are skipped with a report (`--force` overwrites all but changelog files).
+/// Modified stale files are kept unless forced: user edits are not slopctl's to delete.
+///
+/// # Errors
+///
+/// Returns an error if a source or target cannot be hashed, or a directory is in the way
+pub(super) fn plan_refresh<'a>(
+    tracker: &FileTracker, workspace: &Path, candidates: &'a BTreeMap<PathBuf, &'a ResolvedFile>, stale: &'a [PathBuf], force: bool
+) -> Result<RefreshPlan<'a>>
+{
+    let mut plan = RefreshPlan {
+        to_refresh:      Vec::new(),
+        stale:           Vec::new(),
+        skips:           SkipReport::default(),
+        up_to_date:      0,
+        origin_switches: Vec::new()
+    };
+    for (target, entry) in candidates
+    {
+        let state = FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(tracker, target, &source_sha, &entry.provenance))?;
+        let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
+        if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
+        {
+            plan.origin_switches.extend(describe_origin_switch(tracker, target, entry, workspace));
+        }
+        match bucket
+        {
+            | RefreshBucket::Refresh => plan.to_refresh.push((target, *entry)),
+            | RefreshBucket::UpToDate => plan.up_to_date += 1,
+            | RefreshBucket::SkipModified => plan.skips.modified.push(display_path(target, workspace)),
+            | RefreshBucket::SkipMerged => plan.skips.merged.push(display_path(target, workspace)),
+            | RefreshBucket::SkipChangelog => plan.skips.changelog.push(display_path(target, workspace))
+        }
+    }
+    for target in stale
+    {
+        if force == false && tracker.check_modification(target)?.has_local_changes() == true
+        {
+            plan.skips.modified.push(display_path(target, workspace));
+        }
+        else
+        {
+            plan.stale.push(target);
+        }
+    }
+    Ok(plan)
+}
+
 /// Prints what a refresh would write and delete, without touching the workspace
-fn report_dry_run(ui: &Ui, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf], workspace: &Path)
+pub(super) fn report_dry_run(ui: &Ui, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf], workspace: &Path)
 {
     ui.info("Files that would be refreshed:");
     for (target, _) in to_refresh
@@ -373,7 +406,9 @@ fn report_dry_run(ui: &Ui, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&P
 ///
 /// Returns an error if a target cannot be written or hashed, a stale file cannot be deleted, or
 /// the tracker cannot be saved
-fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]) -> Result<()>
+pub(super) fn apply_refresh(
+    ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]
+) -> Result<()>
 {
     for (target, entry) in to_refresh
     {
@@ -392,54 +427,6 @@ fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: 
         ui.item(Mark::Ok, &format!("{} (removed stale)", display_path(target, workspace).red()));
     }
     tracker.save()
-}
-
-/// Collects tracked skill files of the requested skills that no longer have a template source
-///
-/// A file is stale only when neither the selected set nor the complete workspace resolution
-/// (`desired`) produces it. Comparing against the selected set alone treated other agents'
-/// copies of a same-named skill as stale whenever `--agent` narrowed the scope (SPEC-22).
-/// When `narrowed`, pruning is further limited to the skill directories the selected set
-/// writes to, so a narrowed run never deletes outside its own scope. Files outside the
-/// workspace (left by slopctl versions that still installed into the home directory) are never pruned;
-/// other projects may use them (SPEC-25).
-fn collect_stale_skill_files(
-    tracker: &FileTracker, workspace: &Path, requested_skills: &[String], selected: &BTreeMap<PathBuf, &ResolvedFile>, desired: &BTreeSet<PathBuf>, narrowed: bool
-) -> Vec<PathBuf>
-{
-    if requested_skills.is_empty() == true
-    {
-        return Vec::new();
-    }
-
-    let requested: HashSet<&str> = requested_skills.iter().map(|s| s.as_str()).collect();
-    let is_requested = |target: &Path| TemplateManager::extract_skill_name_from_path(target).is_some_and(|name| requested.contains(name.as_str()));
-    let selected_roots: BTreeSet<PathBuf> =
-        selected.keys().filter(|target| is_requested(target) == true).filter_map(|target| TemplateManager::skill_root_from_path(target)).collect();
-
-    let mut stale: Vec<PathBuf> = tracker
-        .get_entries_by_category("skill")
-        .into_iter()
-        .filter_map(|(relative_path, _meta)| {
-            let absolute = normalize_path(&workspace.join(relative_path));
-            let in_scope = narrowed == false || TemplateManager::skill_root_from_path(&absolute).is_some_and(|root| selected_roots.contains(&root));
-            if is_requested(&absolute) == true &&
-                selected.contains_key(&absolute) == false &&
-                desired.contains(&absolute) == false &&
-                in_scope == true &&
-                tracker.is_outside_workspace(&absolute) == false
-            {
-                Some(absolute)
-            }
-            else
-            {
-                None
-            }
-        })
-        .collect();
-    stale.sort();
-    stale.dedup();
-    stale
 }
 
 /// Describes a tracked file whose providing template system changed since it was installed

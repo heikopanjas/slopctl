@@ -21,22 +21,6 @@ with severity, analysis and fix direction; [section 10](SPEC.md#10-target-model)
 describes the model they converge on. Resolved issues stay in the spec and
 are not listed here.
 
-### 2.2 Skill placement as reconciliation (SPEC 10.2)
-
-Placement becomes a pure function of catalog, installed languages and
-installed agents; copies are reconciled against it after every change to
-the installed set. MAJOR version, because skill ownership in the tracker
-changes meaning.
-
-- SPEC-20 (P1) top-level skill owners taken from flags
-- SPEC-21 (P1) native copies have no agent owner; deletion by location
-- SPEC-23 (P1) cross-client-only agent wipes `.agents/skills`
-- SPEC-24 (P1) hydration covers one case and fails on a dropped language
-- SPEC-27 (P2) same-name agent skill variants duplicate
-- deferred since v22.5.0 and covered by this track: per-target-directory
-  skill ownership, symmetric init hydration when a cross-client agent joins
-  a native-only workspace, and a `doctor` check for orphaned owners
-
 ### 2.3 URL skills and identity
 
 - SPEC-05 (P1) `init` downloads URL skills live while `update` reads the
@@ -66,6 +50,10 @@ SPEC-02, 03, 04, 07, 08, 09, 13, 28, 29, 33, 35, 37, 41, 42, 43, 44, 45,
 47, 49, 50, 51. See the issue register for each; SPEC-41 (`--yes` versus
 `--force`) and SPEC-50 (workspace root discovery) change the CLI and need a
 MINOR bump.
+
+Deferred since v22.5.0: a `doctor` check for tracker entries whose owners
+are not installed. Reconciliation rewrites the owners of skill copies since
+v25.0.0, so the check is left for agent, language and integration files.
 
 ## 3. Feature decisions
 
@@ -106,5 +94,6 @@ See [UPDATES.md](../UPDATES.md) for the full, newest-first history of
 released changes. The most recent roadmap items to ship were the seven
 refactoring phases of [REFACTOR-PLAN.md](REFACTOR-PLAN.md) (former track 1,
 v23.4.10 to v23.6.0) and the removal of installs into the home directory
-(item 3.1, v24.0.0), and item 2.1, one definition of installed (SPEC-31,
-SPEC-38, SPEC-19 and SPEC-46, v24.0.1 to v25.0.0).
+(item 3.1, v24.0.0), item 2.1, one definition of installed (SPEC-31,
+SPEC-38, SPEC-19 and SPEC-46, v24.0.1 to v25.0.0), and item 2.2, skill
+placement as reconciliation (SPEC-20, 21, 23, 24 and 27, v25.0.0).
