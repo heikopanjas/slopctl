@@ -4,6 +4,26 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, URL skills from the cache)
+
+- track 2.3 of the roadmap; part of the unreleased 25.0.0
+- SPEC-05: URL skills of the baseline, like those of layers, are loaded
+  as their cached copies (`template_layer::resolve_url_skills`, from the
+  manifest's `url_skills`); `init`, `update` and `merge` never download
+  skills, so `init` no longer installs a newer revision than the cache
+- a URL skill the cache does not hold fails strict loads with a
+  `slopctl templates --update` hint and is skipped with a warning by
+  lenient loads (`remove`, `status`)
+- SPEC-06: layer skill names are checked after the rewrite, so two URLs
+  ending in the same path component no longer clash; caching a URL skill
+  whose name already exists in the cache fails the fetch; a repository
+  root `SKILL.md` is named from its frontmatter, not the tarball directory
+- SPEC-26: partial update matches skills by name only
+- removed the engine's skill download path, `cached_skill_dir` and
+  `GitHub::fetch_repo_extracted_into`; `templates --list` still labels
+  URL skills `(GitHub)`, from the manifests
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, skill placement as reconciliation)
 
 - track 2.2 of the roadmap; part of 25.0.0, which is not released yet

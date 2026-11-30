@@ -520,3 +520,19 @@ fn test_cache_url_skills_reports_invalid_urls_and_failed_downloads_and_copies() 
     assert!(cache(&online, "https://github.com/user/repo").is_err() == true, "the skill cannot be copied");
     Ok(())
 }
+
+#[test]
+fn test_cache_url_skills_refuses_a_name_the_catalog_already_has() -> anyhow::Result<()>
+{
+    // SPEC-06: the URL skill would overwrite the bundled skill of the same name.
+    let config_dir = tempfile::TempDir::new()?;
+    fs::create_dir_all(config_dir.path().join("skills/fake-skill"))?;
+    let mut server = mockito::Server::new();
+    let _tarball =
+        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
+    let manager = fetcher(&crate::test_support::mock_github(&server));
+
+    let result = cache_url_skills(&manager, config_dir.path(), &mut RepoTarballCache::new(), &config_with_url_skills(&["https://github.com/user/repo"]));
+    assert!(result.is_err_and(|e| e.to_string().contains("skill 'fake-skill' from https://github.com/user/repo has the same name as another skill")) == true);
+    Ok(())
+}

@@ -185,24 +185,17 @@ impl TemplateEngine
         Ok(Some(path).filter(|path| path.exists() == true))
     }
 
-    /// Returns the cached skill directory for a skill name under the global template cache
-    pub(super) fn cached_skill_dir(&self, skill_name: &str) -> PathBuf
-    {
-        self.config_dir.join("skills").join(skill_name)
-    }
-
     /// `(skill name, source)` pairs to install for a skill definition
     ///
-    /// A full run (`requested` is `None`) installs the skill itself. A partial run installs only
-    /// requested names; for a URL skill, those are the requested names cached from a URL.
-    pub(super) fn skill_pairs(&self, skill: &bom::SkillDefinition, requested: Option<&HashSet<String>>) -> Vec<(String, String)>
+    /// A full run (`requested` is `None`) installs the skill itself; a partial run only a requested
+    /// name. Matching is by name alone: URL skills are cached skills under their own names (SPEC-26).
+    pub(super) fn skill_pairs(skill: &bom::SkillDefinition, requested: Option<&HashSet<String>>) -> Vec<(String, String)>
     {
+        let name = skill.derive_name();
         match requested
         {
-            | None => vec![(skill.derive_name().to_string(), skill.source.clone())],
-            | Some(requested) if github::is_url(&skill.source) == true =>
-                requested.iter().filter(|name| self.cached_skill_dir(name).is_dir() == true).map(|name| (name.clone(), skill.source.clone())).collect(),
-            | Some(requested) => requested.get(skill.derive_name()).map(|name| (name.clone(), skill.source.clone())).into_iter().collect()
+            | Some(requested) if requested.contains(name) == false => Vec::new(),
+            | _ => vec![(name.to_string(), skill.source.clone())]
         }
     }
 
@@ -275,7 +268,7 @@ impl TemplateEngine
         let temp_path = temp_dir.path();
         let local_cache_only = options.local_cache_only;
         let partial_files = options.partial.map(|partial| partial.files);
-        let mut run = Resolution { requested: options.partial.map(|partial| partial.skills), temp_path, local_cache_only, files: Vec::new() };
+        let mut run = Resolution { requested: options.partial.map(|partial| partial.skills), local_cache_only, files: Vec::new() };
         // A partial refresh reports a file missing from the cache; a full run installs what the cache has.
         let require_cached = options.partial.is_some() == true && local_cache_only == true;
 
@@ -354,7 +347,7 @@ impl TemplateEngine
         let agents = with_requested(options.installed_agents, options.agent);
         for placed in crate::placement::placement(config, agent_catalog, &crate::placement::Installed { languages: &languages, agents: &agents }, workspace)
         {
-            let pairs = self.skill_pairs(&placed.skill, run.requested);
+            let pairs = Self::skill_pairs(&placed.skill, run.requested);
             self.install_skills(&mut run, &pairs, &placed.dir, &placed.owners)?;
         }
 
