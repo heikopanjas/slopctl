@@ -536,3 +536,29 @@ fn test_cache_url_skills_refuses_a_name_the_catalog_already_has() -> anyhow::Res
     assert!(result.is_err_and(|e| e.to_string().contains("skill 'fake-skill' from https://github.com/user/repo has the same name as another skill")) == true);
     Ok(())
 }
+
+#[test]
+fn test_find_workspace_root_searches_upward_to_the_git_root_or_home() -> anyhow::Result<()>
+{
+    // Regression (SPEC-50): a command run in a subdirectory made that subdirectory a second workspace.
+    let dir = tempfile::TempDir::new()?;
+    let root = dir.path().join("home/repo");
+    let deep = root.join("src/module");
+    std::fs::create_dir_all(&deep)?;
+    let home = dir.path().join("home");
+
+    assert_eq!(find_workspace_root(&deep, &home), deep, "no workspace anywhere: the start directory");
+    std::fs::create_dir_all(root.join(".slopctl"))?;
+    assert_eq!(find_workspace_root(&deep, &home), root, "the nearest .slopctl/ above");
+    assert_eq!(find_workspace_root(&root, &home), root);
+
+    std::fs::create_dir_all(root.join("src/.git"))?;
+    assert_eq!(find_workspace_root(&deep, &home), deep, "the search stops at the git root");
+
+    let outside = dir.path().join("home/other");
+    std::fs::create_dir_all(&outside)?;
+    std::fs::create_dir_all(dir.path().join(".slopctl"))?;
+    assert_eq!(find_workspace_root(&outside, &home), outside, "the search stops at home");
+    assert_eq!(find_workspace_root(&outside, Path::new("/nonexistent-home")), dir.path(), "without a stop it reaches the workspace above");
+    Ok(())
+}

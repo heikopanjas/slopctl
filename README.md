@@ -367,6 +367,10 @@ slopctl init --lang rust
 
 ## CLI Commands
 
+Commands work on the workspace: the nearest directory at or above the current one that holds `.slopctl/`, searched no higher than the git root or your home directory. Run slopctl from any subdirectory of a project. `init` creates the workspace in the current directory when there is none; `update`, `merge`, `remove` and `doctor` refuse to run outside one, and `status` says that none was found.
+
+slopctl never writes through a symbolic link at a target. If you link `CLAUDE.md` to `AGENTS.md`, every command leaves the link alone and reports it as skipped.
+
 ### `templates` - Manage Global Template Catalog
 
 Download, update, or browse the global template catalog.
@@ -487,7 +491,7 @@ slopctl init --agent <agent> [--mission <text|@file>] [--force] [--dry-run]
 - `--lang <string>` - Programming language or framework (e.g., c++, rust, shell, swift, c). Optional; omit for language-independent setup.
 - `--agent <string>` - AI coding agent (e.g., claude, copilot, codex, cursor). Optional; when specified alone, preserves existing language when switching agents.
 - `--mission <string>` - Custom mission statement to override the template default. Use `@filename` to read from a file (e.g., `--mission @mission.md`). The mission is stored as `mission` in `.slopctl/config.yml`, so later `init` and `merge` runs keep it; change it with another `--mission` or `slopctl config --set mission <text>`
-- `--force` - Force overwrite of local files without confirmation; also bypasses the already-initialized guard for reinstalls
+- `--force` - Replace files you modified, files slopctl did not install, and a customized AGENTS.md; also bypasses the already-initialized guard for reinstalls
 - `--dry-run` - Preview changes without applying them
 
 **Examples:**
@@ -531,8 +535,8 @@ slopctl init --lang rust --dry-run
 - AGENTS.md is assembled from everything installed: the sections of every installed language and agent plus the ones this run adds, and the stored mission
 - While AGENTS.md is the unedited version slopctl wrote (per the file tracker), init regenerates it; once you edited it, or if slopctl did not write it, init keeps it and tells you to run `slopctl merge` to bring in the new sections (`--force` overwrites it)
 - Tracked files with local modifications that add no new owners are skipped (local version kept); `merge` is their update path, `--force` overwrites
-- **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint to combine it with `slopctl merge` or move it aside. slopctl never records your existing files on its own, so no command overwrites or deletes them
-- If `--force` is specified, overwrites local files regardless of modifications
+- **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint to combine it with `slopctl merge`, move it aside, or replace it with `--force`. slopctl never records your existing files on its own, so no command overwrites or deletes them without `--force`
+- If `--force` is specified, overwrites local files regardless of modifications, except changelog-marker files and symbolic links
 - If `--dry-run` is specified, shows what would be created/modified without making changes
 - Files are placed according to `templates.yml` configuration with placeholder resolution:
   - `$workspace` resolves to current directory
@@ -540,25 +544,25 @@ slopctl init --lang rust --dry-run
 
 ### `remove` - Remove Agent, Language, or All Files
 
-Remove agent-specific or language-specific files from the current directory. Use `--purge` to also remove AGENTS.md (full cleanup).
+Remove agent-specific or language-specific files from the workspace. Use `--purge` to also remove AGENTS.md (full cleanup).
 
 **Usage:**
 
 ```bash
 # Remove specific agent's files
-slopctl remove --agent <agent> [--force] [--dry-run]
+slopctl remove --agent <agent> [--force] [--yes] [--dry-run]
 
 # Remove language disk files (e.g. .rustfmt.toml, .editorconfig)
-slopctl remove --lang <lang> [--force] [--dry-run]
+slopctl remove --lang <lang> [--force] [--yes] [--dry-run]
 
 # Remove all agent-specific files and skills (keeps AGENTS.md)
-slopctl remove --all [--force] [--dry-run]
+slopctl remove --all [--force] [--yes] [--dry-run]
 
 # Remove everything including AGENTS.md (full purge)
-slopctl remove --purge [--force] [--dry-run]
+slopctl remove --purge [--force] [--yes] [--dry-run]
 
 # Remove every file a template system (e.g. a layer) provided
-slopctl remove --source <id> [--force] [--dry-run]
+slopctl remove --source <id> [--force] [--yes] [--dry-run]
 ```
 
 **Options:**
@@ -568,7 +572,8 @@ slopctl remove --source <id> [--force] [--dry-run]
 - `--source <id>` - Remove every tracked file whose recorded template system is `<id>` (see [Adding Template Systems](#adding-template-systems-layers)); AGENTS.md and changelog-marker files are kept. Mutually exclusive with the other selectors.
 - `--all` - Remove all agent-specific files and skills (keeps AGENTS.md). Mutually exclusive with `--agent`, `--lang`, and `--purge`.
 - `--purge` - Remove all slopctl files including AGENTS.md (full cleanup). Mutually exclusive with `--agent`, `--lang`, and `--all`.
-- `--force` - Remove without confirmation and also delete installed files you modified (or that hold merged content); combined with `--purge`, also overrides the customized-AGENTS.md preservation guard. Files slopctl did not install, and files outside the workspace such as `$userprofile` skills, are never deleted, with or without `--force`.
+- `--force` - Also delete installed files you modified (or that hold merged content); combined with `--purge`, also deletes a customized AGENTS.md and changelog-marker files. It does not skip the confirmation; add `--yes` for that.
+- `--yes` / `-y` - Answer the confirmation prompt with yes, for scripts. Files slopctl did not install, and files outside the workspace such as `$userprofile` skills, are never deleted, with or without `--force`.
 - `--dry-run` - Preview what would be deleted without making changes
 
 **Examples:**
@@ -586,8 +591,8 @@ slopctl remove --lang rust --agent cursor
 # Remove all agent-specific files (keeps AGENTS.md)
 slopctl remove --all
 
-# Remove all agents with force
-slopctl remove --all --force
+# Remove all agents, also files you modified, without asking
+slopctl remove --all --force --yes
 
 # Remove everything including AGENTS.md (full purge)
 slopctl remove --purge
@@ -610,9 +615,9 @@ slopctl remove --purge --dry-run
 - `--all`: removes all agent files and skills from all agents; **NEVER touches AGENTS.md**
 - `--purge`: removes everything `--all` removes **plus** AGENTS.md; customized AGENTS.md is preserved unless `--force` is also given
 - Changelog-marker files (e.g. `UPDATES.md`) are preserved by `remove` and `--purge` regardless of tracked modification status; `--purge --force` overrides
-- Only removes files that exist in the current directory
+- Only removes files that exist in the workspace
 - Shows list of files to be removed before deletion
-- Asks for confirmation unless `--force` is specified
+- Asks for confirmation unless `--yes` is specified
 - If `--dry-run` is specified, shows files that would be deleted without removing them
 - Automatically cleans up empty parent directories
 - Does NOT affect global templates in local data directory
@@ -1514,7 +1519,7 @@ $ slopctl update
 → Use 'slopctl merge' to combine AGENTS.md with template updates
 ```
 
-The template marker is automatically removed when fragments are merged into AGENTS.md during initialization. This marks the file as customized and prevents accidental overwrites. Use `--force` to override and update anyway.
+Whether AGENTS.md is customized comes from the file tracker: once you edit the file slopctl wrote, `init` keeps it and `merge` is its update path. Use `--force` to overwrite it anyway.
 
 ## Customization
 
@@ -1712,7 +1717,7 @@ The layer cache lives next to the baseline cache: `~/.cache/slopctl/layers/<id>/
   `$XDG_CACHE_HOME` if set)
 
 **What happens if I modify AGENTS.md?**
-slopctl detects customization via template marker removal and skips AGENTS.md when updating. Use `--force` to override.
+slopctl notices the change through its file tracker and keeps your AGENTS.md; `slopctl merge` brings in template updates. Use `init --force` to overwrite it.
 
 **Can I use my own template repository?**
 Yes! Use the `--from` option with the `templates --update` command to specify a local path or GitHub URL.

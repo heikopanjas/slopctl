@@ -11,7 +11,7 @@ use crate::{
     cli::{Cli, Commands},
     template_manager::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND},
     ui::Ui,
-    utils::{LinePrompt, Prompt}
+    utils::{AssumeYes, LinePrompt, Prompt}
 };
 
 /// Default template source URL (V5 templates - agents.md standard)
@@ -700,20 +700,37 @@ fn run_templates(manager: &TemplateManager, update: bool, list: bool, verify: bo
 /// Returns an error if the command fails; usage errors are printed here and returned as already reported
 pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Result<()>
 {
+    // Commands that work on an existing workspace never create one where they run (SPEC-50).
+    if matches!(cli.command, Commands::Update { .. } | Commands::Merge { .. } | Commands::Remove { .. } | Commands::Doctor { .. }) == true
+    {
+        manager.require_workspace()?;
+    }
     match cli.command
     {
         | Commands::Init { lang, agent, mission, force, dry_run } => run_init(manager, lang.as_deref(), agent.as_deref(), mission.as_deref(), force, dry_run),
         | Commands::Templates { update, list, verify, from, dry_run } => run_templates(manager, update, list, verify, from, dry_run),
         | Commands::Agents { update, list, verify, from, dry_run } => run_defaults_command(manager, &AGENTS_COMMAND, update, list, verify, from, dry_run),
-        | Commands::Remove { agent, lang, source, all, purge, force, dry_run } => match (purge, source, all, agent.as_deref(), lang.as_deref())
+        | Commands::Remove { agent, lang, source, all, purge, force, yes, dry_run } =>
         {
-            | (true, ..) => manager.remove_purge(force, dry_run, prompt),
-            | (false, Some(source), ..) => manager.remove_source(&source, force, dry_run, prompt),
-            | (false, None, true, None, None) | (false, None, false, Some(_), _) | (false, None, false, _, Some(_)) =>
-                manager.remove(agent.as_deref(), lang.as_deref(), force, dry_run, prompt),
-            | (false, None, true, ..) => Err(anyhow::anyhow!("Cannot specify --agent or --lang together with --all")),
-            | (false, None, false, None, None) => Err(anyhow::anyhow!("Must specify at least one of --agent, --lang, --source, --all, or --purge"))
-        },
+            // --yes answers the confirmation; --force only widens what is deleted (SPEC-41).
+            let prompt: &mut dyn Prompt = if yes == true
+            {
+                &mut AssumeYes
+            }
+            else
+            {
+                prompt
+            };
+            match (purge, source, all, agent.as_deref(), lang.as_deref())
+            {
+                | (true, ..) => manager.remove_purge(force, dry_run, prompt),
+                | (false, Some(source), ..) => manager.remove_source(&source, force, dry_run, prompt),
+                | (false, None, true, None, None) | (false, None, false, Some(_), _) | (false, None, false, _, Some(_)) =>
+                    manager.remove(agent.as_deref(), lang.as_deref(), force, dry_run, prompt),
+                | (false, None, true, ..) => Err(anyhow::anyhow!("Cannot specify --agent or --lang together with --all")),
+                | (false, None, false, None, None) => Err(anyhow::anyhow!("Must specify at least one of --agent, --lang, --source, --all, or --purge"))
+            }
+        }
         | Commands::Merge { lang, agent, mission, preview, dry_run, resume, discard_partial, verbose } =>
         {
             let resolved_mission = mission_content(mission.as_deref())?;

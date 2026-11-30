@@ -63,7 +63,9 @@ fn test_plan_install_covers_every_status_and_flag()
     let rows: &[Row<std::result::Result<PlannedFileActionKind, InstallConflict>>] = &[
         // (status, current, identical, adds_new_owners, force) -> decision
         (NotTracked, ANY, YES, ANY, ANY, Ok(RefreshTracker)),
-        (NotTracked, ANY, NO, ANY, ANY, Err(InstallConflict::Untracked)),
+        // Regression (SPEC-41): init --force refused untracked files that update --force replaces.
+        (NotTracked, ANY, NO, ANY, YES, Ok(Copy)),
+        (NotTracked, ANY, NO, ANY, NO, Err(InstallConflict::Untracked)),
         (Unmodified, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
         (Unmodified, NO, ANY, YES, ANY, Err(InstallConflict::OwnedElsewhere)),
         (Unmodified, NO, ANY, NO, ANY, Ok(Copy)),
@@ -116,6 +118,7 @@ fn test_plan_install_handles_missing_directory_and_changelog_targets()
         {
             assert_eq!(plan_install(&TargetState::Missing, force, skill), Ok(PlannedFileActionKind::Copy));
             assert_eq!(plan_install(&TargetState::Directory, force, skill), Err(InstallConflict::Directory));
+            assert_eq!(plan_install(&TargetState::Symlink, force, skill), Ok(PlannedFileActionKind::SkipSymlink), "--force never writes through a link");
             assert_eq!(
                 plan_install(&TargetState::ChangelogProtected, force, skill),
                 Ok(PlannedFileActionKind::SkipChangelog),
@@ -155,6 +158,7 @@ fn test_classify_refresh_handles_missing_directory_and_changelog_targets()
     {
         assert_eq!(classify_refresh(&TargetState::Missing, force), Ok(RefreshBucket::Refresh));
         assert_eq!(classify_refresh(&TargetState::Directory, force), Err(InstallConflict::Directory));
+        assert_eq!(classify_refresh(&TargetState::Symlink, force), Ok(RefreshBucket::SkipSymlink), "--force never writes through a link");
         assert_eq!(classify_refresh(&TargetState::ChangelogProtected, force), Ok(RefreshBucket::SkipChangelog));
     }
 }
@@ -185,5 +189,21 @@ fn test_inspect_target_reports_each_state() -> anyhow::Result<()>
     std::fs::write(dir.path().join("copy.md"), "template\n")?;
     let facts = FileFacts { status: NotTracked, current: false, identical: true, adds_new_owners: true };
     assert_eq!(inspect_target(&tracker, &dir.path().join("copy.md"), &sha, &provenance)?, TargetState::File(facts));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_inspect_target_reports_a_symlink_before_what_it_points_to() -> anyhow::Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let tracker = FileTracker::new(dir.path(), crate::test_support::fixed_now)?;
+    let provenance = Provenance::new("Rust++", crate::file_tracker::AGENT_ALL, "language");
+    std::fs::write(dir.path().join("AGENTS.md"), "# Project\n")?;
+    std::os::unix::fs::symlink("AGENTS.md", dir.path().join("CLAUDE.md"))?;
+    std::os::unix::fs::symlink("nowhere.md", dir.path().join("dangling.md"))?;
+    let sha = FileTracker::calculate_sha256_bytes(b"template\n");
+    assert_eq!(inspect_target(&tracker, &dir.path().join("CLAUDE.md"), &sha, &provenance)?, TargetState::Symlink);
+    assert_eq!(inspect_target(&tracker, &dir.path().join("dangling.md"), &sha, &provenance)?, TargetState::Symlink);
     Ok(())
 }

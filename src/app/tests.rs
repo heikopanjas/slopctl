@@ -120,6 +120,13 @@ fn temp_manager(dir: &tempfile::TempDir) -> TemplateManager
     crate::test_support::manager_in(dir.path().join("cache"), dir.path())
 }
 
+/// Like [`temp_manager`], in a directory that is a slopctl workspace (it holds `.slopctl/`)
+fn workspace_manager(dir: &tempfile::TempDir) -> Result<TemplateManager>
+{
+    fs::create_dir_all(TemplateManager::slopctl_dir(dir.path()))?;
+    Ok(temp_manager(dir))
+}
+
 #[test]
 fn test_run_with_manager_parse_error_returns_clap_exit_code()
 {
@@ -157,6 +164,7 @@ fn test_run_with_manager_runs_command() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     let (ui, captured) = crate::test_support::capturing_ui();
 
+    workspace_manager(&dir)?;
     let code = run_with_manager(args(&["slopctl", "remove", "--purge", "--dry-run"]), &|ui| Ok(TemplateManager { ui, ..temp_manager(&dir) }), ui);
     assert_eq!(code, ExitCode::SUCCESS);
     assert_eq!(captured.out.text(), "→ No slopctl files found to purge\n", "the command writes to the sink it was given");
@@ -434,6 +442,11 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     assert!(run_args(&manager, &["remove", "--all", "--lang", "Rust++"]).is_err_and(|e| e.to_string().contains("together with --all")) == true);
     run_args(&manager, &["remove", "--source", "baseline", "--dry-run"])?;
     run_args(&manager, &["remove", "--agent", "bogus", "--force"])?;
+    // Regression (SPEC-41): --force skipped the prompt, so nothing purged without deleting customizations.
+    let cli = Cli::try_parse_from(["slopctl", "remove", "--purge", "--yes"])?;
+    let mut never = crate::test_support::ScriptedPrompt::default();
+    run(cli, &manager, &mut never)?;
+    assert!(never.questions.is_empty() == true, "--yes answers the prompt itself");
     run_args(&manager, &["remove", "--purge", "--force"])?;
     Ok(())
 }
@@ -500,7 +513,7 @@ fn test_config_command_needs_a_global_dir_for_global_and_reports_broken_files() 
 fn test_remove_command_needs_a_target_and_accepts_each_kind() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let manager = temp_manager(&dir);
+    let manager = workspace_manager(&dir)?;
     assert!(run_args(&manager, &["remove"]).is_err_and(|e| e.to_string().contains("Must specify")) == true);
     assert!(run_args(&manager, &["remove", "--all", "--agent", "bogus"]).is_err_and(|e| e.to_string().contains("together with --all")) == true);
     for args in [vec!["remove", "--all", "--dry-run"], vec!["remove", "--agent", "bogus", "--dry-run"], vec!["remove", "--lang", "Rust++", "--dry-run"]]
@@ -528,7 +541,7 @@ fn test_template_source_display_names_ref_and_path() -> Result<()>
 fn test_update_command_refreshes_selected_skills() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let manager = temp_manager(&dir);
+    let manager = workspace_manager(&dir)?;
     let source = catalog_source(true)?;
     run_args(&manager, &["templates", "--update", "--from", &path_arg(&source)])?;
     assert!(run_args(&manager, &["update", "--skill", "ghost"]).is_err_and(|e| e.to_string().contains("No template match")) == true);
@@ -633,5 +646,28 @@ fn test_config_list_marks_values_that_have_no_effect() -> Result<()>
     let out = captured.out.text();
     assert!(out.contains("templates.ref = main [workspace] (inactive: templates.uri is set in another scope or not at all)") == true, "{}", out);
     assert!(out.contains("templates.uri = https://example.invalid/templates.git [global]\n") == true, "{}", out);
+    Ok(())
+}
+
+#[test]
+fn test_workspace_commands_refuse_a_directory_that_is_no_workspace() -> Result<()>
+{
+    // Regression (SPEC-50): run outside a workspace, these worked on, or created, a .slopctl/ there.
+    let dir = tempfile::TempDir::new()?;
+    let manager = temp_manager(&dir);
+    for args in [vec!["update"], vec!["merge", "--dry-run"], vec!["remove", "--all", "--dry-run"], vec!["doctor"]]
+    {
+        assert!(run_args(&manager, &args).is_err_and(|e| e.to_string().contains("is not a slopctl workspace")) == true, "{:?}", args);
+    }
+    let mut status = temp_manager(&dir);
+    let captured = crate::test_support::capture(&mut status);
+    run_args(&status, &["status"])?;
+    assert!(captured.out.text().contains("No slopctl workspace here or above") == true, "status still runs and says so");
+    assert!(TemplateManager::slopctl_dir(dir.path()).exists() == false, "nothing created a workspace");
+
+    // An entry in the legacy global tracker still counts, so it can be migrated.
+    fs::create_dir_all(&manager.config_dir)?;
+    fs::write(crate::file_tracker::legacy_tracker_path(&manager.config_dir), "{}")?;
+    run_args(&manager, &["doctor"])?;
     Ok(())
 }

@@ -23,9 +23,8 @@ are not listed here.
 
 ### 2.6 Remaining P2
 
-SPEC-07, 08, 28 (the `--force` part), 29, 41, 49 and 50. See the issue register for each; SPEC-41 (`--yes` versus `--force`)
-and SPEC-50 (workspace root discovery) change the CLI and need a MINOR bump.
-SPEC-02, 03, 04, 09, 13, 33, 35, 37, 42, 43, 44, 45, 47 and 51 were resolved in v25.0.0.
+SPEC-07, 08 and 29. See the issue register for each.
+SPEC-02, 03, 04, 09, 13, 28, 33, 35, 37, 41, 42, 43, 44, 45, 47, 49, 50 and 51 were resolved in v25.0.0.
 
 Deferred since v22.5.0: a `doctor` check for tracker entries whose owners
 are not installed. Reconciliation rewrites the owners of skill copies since

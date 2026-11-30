@@ -131,21 +131,53 @@ pub(crate) fn write_file_with_mkdir(path: &Path, content: impl AsRef<[u8]>) -> i
     fs::create_dir_all(path.with_file_name("")).and_then(|()| fs::write(path, content))
 }
 
-/// Normalizes a path to its canonical form for comparisons and map lookups
+/// Normalizes a path lexically for comparisons and map lookups
 ///
-/// Falls back to the original path if canonicalization fails (e.g. the file doesn't exist yet).
+/// The path is made absolute and `.` and `..` components are folded, without touching the
+/// filesystem. Symlinks are deliberately not resolved (SPEC-49): `CLAUDE.md` linked to
+/// `AGENTS.md` stays its own target, so its template is never keyed as AGENTS.md. An empty path
+/// is returned unchanged.
 pub fn normalize_path(path: &Path) -> PathBuf
+{
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut normalized = PathBuf::new();
+    // `components` already drops `.` from an absolute path; only `..` is left to fold.
+    for component in absolute.components()
+    {
+        match component
+        {
+            | std::path::Component::ParentDir =>
+            {
+                normalized.pop();
+            }
+            | other => normalized.push(other)
+        }
+    }
+    normalized
+}
+
+/// Resolves a path through the filesystem, or returns it unchanged when that fails
+///
+/// Only for the identity of a directory such as the workspace, spelled differently through a
+/// symlinked parent or a Windows short name. Targets are compared with [`normalize_path`], which
+/// never resolves a link.
+pub fn canonical_path(path: &Path) -> PathBuf
 {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Renders `target` relative to `workspace` for display; paths outside it stay absolute
+/// True when `path` itself is a symbolic link, whether or not its target exists
 ///
-/// A canonicalized target (see [`normalize_path`]) is shown relative too, e.g. under macOS's
-/// `/private/var` for a workspace in `/var`.
+/// slopctl never writes through a link at a target: the user chose to link that file (SPEC-49).
+pub fn is_symlink(path: &Path) -> bool
+{
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
+/// Renders `target` relative to `workspace` for display; paths outside it stay absolute
 pub(crate) fn display_path(target: &Path, workspace: &Path) -> String
 {
-    target.strip_prefix(workspace).or_else(|_| target.strip_prefix(normalize_path(workspace))).unwrap_or(target).display().to_string()
+    target.strip_prefix(workspace).unwrap_or(target).display().to_string()
 }
 
 /// Wording of a defaults catalog's validation errors
@@ -368,6 +400,17 @@ pub trait Prompt
     ///
     /// Returns an error if the question cannot be shown or the answer cannot be read
     fn confirm(&mut self, question: &str) -> Result<bool>;
+}
+
+/// Prompt that answers every question with yes without showing it (`--yes`)
+pub struct AssumeYes;
+
+impl Prompt for AssumeYes
+{
+    fn confirm(&mut self, _question: &str) -> Result<bool>
+    {
+        Ok(true)
+    }
 }
 
 /// Prompt that writes questions to `output` and reads one answer line per question from `input`

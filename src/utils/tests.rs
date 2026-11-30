@@ -358,3 +358,26 @@ fn test_copy_dir_all_copies_a_tree_and_counts_its_files() -> anyhow::Result<()>
     assert_eq!(std::fs::read_to_string(dest.path().join("copy/nested/deeper/leaf.md"))?, "leaf");
     Ok(())
 }
+
+#[test]
+fn test_normalize_path_folds_dots_without_resolving_links()
+{
+    let base = std::path::absolute(Path::new("ws")).unwrap();
+    assert_eq!(normalize_path(Path::new("ws/./a/../b.md")), base.join("b.md"));
+    assert_eq!(normalize_path(Path::new("")), PathBuf::new(), "an empty path cannot be made absolute and stays empty");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_normalize_path_keeps_a_symlink_its_own_target() -> anyhow::Result<()>
+{
+    // Regression (SPEC-49): canonicalizing keyed CLAUDE.md, a link to AGENTS.md, as AGENTS.md.
+    let dir = tempfile::TempDir::new()?;
+    fs::write(dir.path().join("AGENTS.md"), "# Project\n")?;
+    std::os::unix::fs::symlink("AGENTS.md", dir.path().join("CLAUDE.md"))?;
+    assert_eq!(normalize_path(&dir.path().join("CLAUDE.md")), dir.path().join("CLAUDE.md"));
+    assert!(is_symlink(&dir.path().join("CLAUDE.md")) == true);
+    assert!(is_symlink(&dir.path().join("AGENTS.md")) == false);
+    assert!(is_symlink(&dir.path().join("missing.md")) == false);
+    Ok(())
+}

@@ -18,6 +18,8 @@ pub(crate) enum TargetState
 {
     /// Nothing exists at the target
     Missing,
+    /// The target is a symbolic link; the user chose to link it, so it is never written (SPEC-49)
+    Symlink,
     /// A directory exists where a file belongs
     Directory,
     /// The target carries the changelog marker; only `merge` may refresh it
@@ -47,6 +49,7 @@ pub(crate) struct FileFacts
 /// Returns an error if the tracker status of an existing file cannot be determined or the file cannot be hashed
 pub(crate) fn inspect_target(tracker: &FileTracker, target: &Path, source_sha: &str, provenance: &Provenance) -> Result<TargetState>
 {
+    require!(crate::utils::is_symlink(target) == false, Ok(TargetState::Symlink));
     require!(target.is_dir() == false, Ok(TargetState::Directory));
     require!(target.exists() == true, Ok(TargetState::Missing));
     require!(is_changelog_protected(target) == false, Ok(TargetState::ChangelogProtected));
@@ -74,7 +77,9 @@ pub(crate) enum PlannedFileActionKind
     /// Keep the changelog-marker file; `merge` is the only refresh path
     SkipChangelog,
     /// Keep an untracked skill file that differs from the template; `--force` replaces it
-    SkipUntracked
+    SkipUntracked,
+    /// Leave a symbolic link alone, under any flag
+    SkipSymlink
 }
 
 /// Why `init` cannot install a file; any conflict fails the whole preflight
@@ -100,7 +105,8 @@ impl InstallConflict
         {
             | Self::Directory => format!("target '{}' exists as a directory", target.display()),
             | Self::Untracked => format!(
-                "target '{}' already exists, was not installed by slopctl, and differs from the template; use 'slopctl merge' to combine it or move it aside",
+                "target '{}' already exists, was not installed by slopctl, and differs from the template; use 'slopctl merge' to combine it, move it aside, or \
+                 replace it with --force",
                 target.display()
             ),
             | Self::OwnedElsewhere => format!(
@@ -119,8 +125,9 @@ impl InstallConflict
 ///
 /// An unmodified or merged file is current while its template is unchanged; only its owners need
 /// recording. An untracked file is the user's: only content identical to the template is recorded
-/// as an install, because then "slopctl installed this" is true. Already-owned modified files never
-/// block an install; they are kept unless `force` is set.
+/// as an install, because then "slopctl installed this" is true; a differing one stops the install
+/// unless `force` replaces it, as `update --force` does (SPEC-41). Already-owned modified files
+/// never block an install; they are kept unless `force` is set.
 ///
 /// A `skill` copy is placed by reconciliation (SPEC 10.2): its owners only record who needs it, so
 /// gaining owners never conflicts, and an untracked copy that differs is kept with a report
@@ -135,6 +142,7 @@ pub(crate) fn plan_install(state: &TargetState, force: bool, skill: bool) -> std
     {
         | TargetState::Directory => return Err(InstallConflict::Directory),
         | TargetState::Missing => return Ok(PlannedFileActionKind::Copy),
+        | TargetState::Symlink => return Ok(PlannedFileActionKind::SkipSymlink),
         | TargetState::ChangelogProtected => return Ok(PlannedFileActionKind::SkipChangelog),
         | TargetState::File(facts) => facts
     };
@@ -143,8 +151,8 @@ pub(crate) fn plan_install(state: &TargetState, force: bool, skill: bool) -> std
     {
         | FileStatus::Unmodified | FileStatus::Merged if facts.current == true => Ok(PlannedFileActionKind::RefreshTracker),
         | FileStatus::NotTracked if facts.identical == true => Ok(PlannedFileActionKind::RefreshTracker),
-        | FileStatus::NotTracked if skill == false => Err(InstallConflict::Untracked),
         | FileStatus::NotTracked if force == true => Ok(PlannedFileActionKind::Copy),
+        | FileStatus::NotTracked if skill == false => Err(InstallConflict::Untracked),
         | FileStatus::NotTracked => Ok(PlannedFileActionKind::SkipUntracked),
         | FileStatus::Unmodified if adds_new_owners == true => Err(InstallConflict::OwnedElsewhere),
         | FileStatus::Unmodified | FileStatus::Deleted => Ok(PlannedFileActionKind::Copy),
@@ -169,7 +177,9 @@ pub(crate) enum RefreshBucket
     /// Changelog-marker file; `merge` only, `--force` does not override
     SkipChangelog,
     /// A file slopctl did not install at a catalog target; `--force` replaces it, `merge` combines it
-    SkipUntracked
+    SkipUntracked,
+    /// A symbolic link at the target; left alone under any flag
+    SkipSymlink
 }
 
 /// Decides what a full `update` does with a target
@@ -186,6 +196,7 @@ pub(crate) fn classify_refresh(state: &TargetState, force: bool) -> std::result:
     {
         | TargetState::Directory => return Err(InstallConflict::Directory),
         | TargetState::Missing => return Ok(RefreshBucket::Refresh),
+        | TargetState::Symlink => return Ok(RefreshBucket::SkipSymlink),
         | TargetState::ChangelogProtected => return Ok(RefreshBucket::SkipChangelog),
         | TargetState::File(facts) => facts
     };
