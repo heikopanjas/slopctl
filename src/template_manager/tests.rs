@@ -264,7 +264,7 @@ fn test_fetch_catalog_reports_unusable_cache_locations() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_fetch_catalog_keeps_shipped_defaults_and_carries_over_missing_ones() -> anyhow::Result<()>
+fn test_fetch_catalog_keeps_the_baselines_defaults_and_takes_a_layers_own() -> anyhow::Result<()>
 {
     let source = tempfile::TempDir::new()?;
     write_catalog(source.path(), "")?;
@@ -275,9 +275,22 @@ fn test_fetch_catalog_keeps_shipped_defaults_and_carries_over_missing_ones() -> 
     fs::write(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "old")?;
     fs::write(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE), "kept")?;
 
-    fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&source.path().to_string_lossy()), &dest)?;
-    assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "shipped");
+    // Regression (SPEC-07): the baseline's own agent-defaults.yml replaced the one from agents.uri;
+    // refreshing the defaults catalogs is refresh_defaults' job.
+    let uri = source.path().to_string_lossy().into_owned();
+    fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&uri), &dest)?;
+    assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "old");
     assert_eq!(fs::read_to_string(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE))?, "kept");
+    let manifest = crate::template_layer::SourceManifest::read(&dest)?.ok_or_else(|| anyhow::anyhow!("no manifest"))?;
+    assert_eq!(manifest.ships, [crate::agent_defaults::AGENT_DEFAULTS_FILE], "the baseline records what it ships");
+    assert!(manifest.content_hash.is_some() == true, "a local source is hashed");
+
+    // A layer's own agent-defaults.yml replaces its cached one.
+    let templates = source.path().join("templates.yml");
+    fs::write(&templates, format!("id: team\n{}", fs::read_to_string(&templates)?))?;
+    let layer = CatalogSource { expected_id: Some("team"), ..CatalogSource::uri(&uri) };
+    fetch_catalog(&fetcher(&crate::test_support::offline_github()), &layer, &dest)?;
+    assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "shipped");
     Ok(())
 }
 

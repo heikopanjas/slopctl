@@ -95,19 +95,21 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | `templates.ref`, `templates.path` | Git ref and sub-path of the baseline. Read only from the scope that set `templates.uri`. |
 | `templates.fallbackUri` | Source tried when the primary fetch fails. Used with no ref or path. |
 | `templates.layers.<id>.uri` / `.ref` / `.path` | One layer. A bare `templates.layers.<id>` gets or deletes the whole layer. Setting ref or path requires an existing uri. |
-| `agents.uri`, `agents.fallbackUri` | Source of `agent-defaults.yml`: local file or folder, or GitHub tree URL. |
-| `models.uri`, `models.fallbackUri` | Source of `model-defaults.yml`, same forms. |
+| `agents.uri`, `agents.fallbackUri` | Source of `agent-defaults.yml`: local file or folder, GitHub tree URL, or git URL (since v25.0.0, [SPEC-07](#spec-07)). |
+| `agents.ref`, `agents.path` | Git ref and the folder holding the file. Read only from the scope that set `agents.uri` (since v25.0.0). |
+| `models.uri`, `models.fallbackUri`, `models.ref`, `models.path` | Source of `model-defaults.yml`, same forms and rules. |
 | `merge.provider`, `merge.model` | LLM provider and model for `merge` and `doctor --smart`. |
 | `mission` | Mission statement for AGENTS.md. Read from the workspace configuration only; `init` and `merge` store a given `--mission` there (since v25.0.0, [SPEC-16](#spec-16)). |
 
-`Config::set` rejects unknown keys (`config.rs:363`). Since v25.0.0 the loader rejects unknown fields too, and a configuration file that exists but does not parse is an error in every command, naming the file ([SPEC-01](#spec-01), [SPEC-02](#spec-02)). `config --set` checks values first (`Config::check_value`, `check_provider`): `agents.*` and `models.*` sources take a local path or a GitHub tree URL, a layer id must not exist in the other scope, and `merge.provider` must be a provider of `model-defaults.yml` when that file exists. `config --list` marks `templates.ref` and `templates.path` as inactive when they come from a scope that does not set `templates.uri` (`EffectiveConfig::inactive_keys`).
+`Config::set` rejects unknown keys (`config.rs:363`). Since v25.0.0 the loader rejects unknown fields too, and a configuration file that exists but does not parse is an error in every command, naming the file ([SPEC-01](#spec-01), [SPEC-02](#spec-02)). `config --set` checks values first (`Config::check_value`, `check_provider`): a layer id must not exist in the other scope, and `merge.provider` must be a provider of `model-defaults.yml` when that file exists. Every source key takes git URLs since v25.0.0. `config --list` marks a `ref` or `path` of `templates`, `agents` or `models` as inactive when it comes from a scope that does not set that section's `uri` (`EffectiveConfig::inactive_keys`).
 
 ### 3.3 Precedence
 
 - Every key: workspace beats global (`EffectiveConfig::get`).
-- Baseline ref and path come from the scope that set the uri (`EffectiveConfig::baseline_source`).
+- A `ref` and `path` of `templates`, `agents` or `models` come from the scope that set that section's uri (`EffectiveConfig::configured_source`).
 - Layers concatenate: global layers first, then workspace layers. The same id in both scopes is an error.
 - Template source for a fetch: `--from` (uri only), then the effective config, then the built-in default. The fallback is tried only after the primary fails.
+- Agent or model catalog source: `--from`, then `<section>.uri`, then the file the baseline catalog ships (fetched from the baseline's source), then the built-in default (since v25.0.0, [SPEC-07](#spec-07)).
 - LLM provider: `merge.provider`, else the first API key found in the environment in the order Anthropic, OpenAI, Mistral. Model: `merge.model`, else the provider's default from `model-defaults.yml`.
 
 > <a id="spec-01"></a>**SPEC-01** · P1 · config
@@ -261,6 +263,8 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 > **Problem.** `agents.uri` and `models.uri` accept only local paths and GitHub tree URLs; a git URL is treated as a local path. `templates --update` downloads `agent-defaults.yml` and `model-defaults.yml` only if they are missing and never refreshes them. If a template system ships its own `agent-defaults.yml`, `fetch_catalog` takes it and `agents.uri` is ignored (`mod.rs:299-307`).
 >
 > **Proposal.** Use the `CatalogSource` fetch path for all three catalogs, so git URLs work everywhere. Define one precedence: `agents.uri` when set, else the template system's own file, else the default. `templates --update` reports when the agent or model catalog is older than its source.
+>
+> **Resolved in v25.0.0.** `CatalogFile::fetch` takes a `CatalogSource`, so `agents.uri` and `models.uri` accept git URLs with the new `agents.ref`/`agents.path` and `models.ref`/`models.path` keys (decision with user). `resolve_defaults_source` applies the precedence; the baseline manifest records which defaults files the baseline ships (`SourceManifest::ships`). Instead of only reporting, `templates --update` refreshes both catalogs from their source (`refresh_defaults`, decision with user); a failed refresh keeps a cached copy with a warning. The baseline fetch never replaces the cached defaults files, so a baseline's copy cannot override `agents.uri`; a layer's own `agent-defaults.yml` still replaces its cached one. `test_templates_update_refreshes_the_defaults_catalogs_by_precedence`, `test_fetch_takes_git_sources_with_ref_and_path`, `test_fetch_catalog_keeps_the_baselines_defaults_and_takes_a_layers_own`.
 
 ---
 
@@ -617,16 +621,17 @@ Commands work on the workspace: the nearest directory at or above the current on
 ### 8.1 `templates`
 
 ```text
-slopctl templates [-u|--update] [-l|--list] [-V|--verify] [-f|--from <FROM>] [-n|--dry-run]
+slopctl templates [-u|--update] [-l|--list] [-V|--verify] [--strict] [-f|--from <FROM>] [-n|--dry-run]
 ```
 
 | Flag | Meaning |
 |---|---|
-| `-u`, `--update` | Fetch the baseline into the cache, bootstrap missing agent and model catalogs, refetch every layer. |
+| `-u`, `--update` | Fetch the baseline into the cache, refresh the agent and model catalogs from their sources, refetch every layer. |
 | `-l`, `--list` | Show template systems, agents (with installed flag), languages with includes, skills, contributing layers, overrides. |
 | `-V`, `--verify` | Validate the cache and compare it with its source. |
-| `-f`, `--from` | Source for `--update` and `--verify` (uri only). Not remembered. |
-| `-n`, `--dry-run` | With `--update` only (clap `requires`). Prints source, fallback, bootstrap candidates and layers. |
+| `--strict` | With `--verify` only. An unreachable source is an issue instead of a warning (since v25.0.0, [SPEC-08](#spec-08)). |
+| `-f`, `--from` | Source for `--update` and `--verify` (uri only). The source of every fetch is recorded in the cache manifest. |
+| `-n`, `--dry-run` | With `--update` only (clap `requires`). Prints the sources of the catalogs and layers. |
 
 At least one of `--update`, `--list`, `--verify` is required. When several are given they run in the order update, verify, list.
 
@@ -637,7 +642,7 @@ At least one of `--update`, `--list`, `--verify` is required. When several are g
 2. File integrity: every referenced source exists.
 3. Each layer: manifest matches config, id matches, version equals the baseline's, URL skills cached, integrity, freshness. Prints the override report.
 4. Agent catalogs: mismatches between `templates.yml` and the agent catalog, overlays.
-5. Baseline freshness. Git sources compare commits with `git ls-remote`. Other sources compare `templates.yml` byte for byte. An unreachable source is a warning.
+5. Baseline freshness, against `--from` or else the source recorded in the manifest; a recorded source that is not the configured one is noted. Git sources compare commits with `git ls-remote`, GitHub tree URLs the recorded commit with the newest commit of the catalog folder, local sources the recorded hash with a hash over every file (since v25.0.0). An unreachable source is a warning, an issue with `--strict`.
 
 Any issue makes the exit code non-zero.
 
@@ -646,6 +651,8 @@ Any issue makes the exit code non-zero.
 > **Problem.** An unreachable source is a warning in `templates --verify` (`verify.rs:452`) and an error in `agents --verify` and `models --verify` (`catalog_file.rs:99`). Freshness for non-git sources compares only `templates.yml`, so changed skill files go unnoticed. `--from` is not remembered, so a `--verify` after `--update --from X` reports the cache as stale against the configured source.
 >
 > **Proposal.** Unreachable is a warning everywhere, with a non-zero exit only under a `--strict` flag. Non-git freshness compares a hash over every referenced file. The manifest records the uri actually fetched, and `--verify` without `--from` compares against that.
+>
+> **Resolved in v25.0.0.** An unreachable source is a warning in all three `--verify` commands; `--strict` makes it an issue (decision with user). A local source is compared by `utils::hash_tree` over every file, recorded at fetch time as `SourceManifest::content_hash`. A GitHub tree URL records the newest commit touching its folder (`GitHub::latest_commit`, one API call) instead of hashing a tarball (decision with user). Without `--from`, `--verify` uses the recorded source (`verification_source`); the defaults catalogs record theirs in `.agent-defaults-source.yml` and `.model-defaults-source.yml`. `test_freshness_of_a_github_source_compares_the_newest_commit_of_its_directory`, `test_verify_without_from_uses_the_recorded_source_and_notes_another_configured_one`, `test_verify_reports_the_first_issue`.
 
 > <a id="spec-09"></a>**SPEC-09** · P2 · list
 >
@@ -658,15 +665,15 @@ Any issue makes the exit code non-zero.
 ### 8.2 `agents` and `models`
 
 ```text
-slopctl agents [-u] [-l] [-V] [-f <FROM>] [-n]
-slopctl models [-u] [-l] [-V] [-f <FROM>] [-n]
+slopctl agents [-u] [-l] [-V] [--strict] [-f <FROM>] [-n]
+slopctl models [-u] [-l] [-V] [--strict] [-f <FROM>] [-n]
 ```
 
 Same flags and rules as `templates`.
 
-- `--update` copies one YAML file from a local file, a local folder, or a GitHub tree URL, falling back to `*.fallbackUri`.
+- `--update` copies one YAML file from a local file, a local folder, a GitHub tree URL, or a git URL (with `ref` and `path`), chosen by the precedence in section 3.3, falling back to `*.fallbackUri`. The source is recorded next to the file.
 - `--list` prints the merged agent catalog including overlays (lenient loader), or the provider list.
-- `--verify` parses the local file and compares it with the source byte for byte.
+- `--verify` parses the local file and compares it byte for byte with `--from` or else the recorded source. An unreachable source is a warning, an issue with `--strict`.
 
 > <a id="spec-47"></a>**SPEC-47** · P2 · models
 >
@@ -693,7 +700,7 @@ slopctl init [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [-
 | `-n`, `--dry-run` | Show the plan, write nothing (see [SPEC-48](#spec-48)). |
 
 Pipeline:
-1. If the cache has no baseline, fetch it (with fallback) and bootstrap the agent and model catalogs. With `--dry-run`, print a message and exit 0.
+1. If the cache has no baseline, fetch it (with fallback) and fetch the agent and model catalogs. With `--dry-run`, print a message and exit 0.
 2. Fetch layers that are configured but not cached.
 3. Migrate the legacy global tracker if no tracker exists (with `--dry-run`, only report pending entries).
 4. **No-op guard.** Unless `--force`, fail when every requested language and agent is already installed.
@@ -1250,8 +1257,8 @@ All issues are open unless marked resolved.
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | **resolved in v25.0.0** |
 | [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | **resolved in v25.0.0** |
 | [SPEC-06](#spec-06) | P2 | skills | identity by `derive_name` vs discovered name | **resolved in v25.0.0** |
-| [SPEC-07](#spec-07) | P2 | catalogs | no git for agents/models; never refreshed | `CatalogSource` everywhere |
-| [SPEC-08](#spec-08) | P2 | verify | unreachable handling and freshness differ | unify |
+| [SPEC-07](#spec-07) | P2 | catalogs | no git for agents/models; never refreshed | **resolved in v25.0.0** |
+| [SPEC-08](#spec-08) | P2 | verify | unreachable handling and freshness differ | **resolved in v25.0.0** |
 | [SPEC-09](#spec-09) | P2 | list | language and agent skills listed twice | **resolved in v25.0.0** |
 | [SPEC-13](#spec-13) | P2 | tracker | unordered, unversioned, all-or-nothing load | **resolved in v25.0.0** |
 | [SPEC-27](#spec-27) | P2 | skills | same-name agent variants duplicate | **resolved in v25.0.0** |

@@ -86,6 +86,10 @@ pub enum Commands
         #[arg(short = 'V', long, default_value = "false")]
         verify: bool,
 
+        /// With --verify, fail when the source cannot be reached instead of warning
+        #[arg(long, default_value = "false", requires = "verify")]
+        strict: bool,
+
         /// Path or URL to use as source (applies to --update and --verify)
         #[arg(short, long)]
         from: Option<String>,
@@ -108,6 +112,10 @@ pub enum Commands
         /// Verify local agent defaults: YAML validity and source freshness
         #[arg(short = 'V', long, default_value = "false")]
         verify: bool,
+
+        /// With --verify, fail when the source cannot be reached instead of warning
+        #[arg(long, default_value = "false", requires = "verify")]
+        strict: bool,
 
         /// Path or URL to use as source (applies to --update and --verify)
         #[arg(short, long)]
@@ -263,6 +271,10 @@ pub enum Commands
         /// Verify local model defaults: YAML validity and source freshness
         #[arg(short = 'V', long, default_value = "false")]
         verify: bool,
+
+        /// With --verify, fail when the source cannot be reached instead of warning
+        #[arg(long, default_value = "false", requires = "verify")]
+        strict: bool,
 
         /// Path or URL to use as source (applies to --update and --verify)
         #[arg(short, long)]

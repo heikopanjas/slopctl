@@ -4,6 +4,26 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-11-30 (v25.0.0, catalog sources and verify)
+
+- fifth batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
+- SPEC-07: `agents.uri` and `models.uri` take git URLs, with new
+  `agents.ref`/`agents.path` and `models.ref`/`models.path` keys (decision
+  with user); the source precedence is `--from`, the configured uri, the
+  file the baseline ships, then the default; `templates --update` now
+  refreshes both catalogs instead of only fetching missing ones (decision
+  with user), and a baseline's own copy no longer overrides `agents.uri`
+- SPEC-08: an unreachable source is a warning in every `--verify`, and the
+  new `--strict` flag makes it fail (decision with user); every fetch
+  records its source, and `--verify` without `--from` compares with it;
+  local sources are compared by a hash over every file and GitHub tree
+  URLs by the newest commit of the catalog folder (decision with user), so
+  a changed skill file is noticed
+- breaking: `agents --verify` and `models --verify` pass when the source
+  is unreachable unless `--strict` is given; a cache fetched before this
+  version counts as stale until the next `templates --update`
+- version: stays 25.0.0
+
 ### 2026-11-30 (v25.0.0, flags, paths and workspace root)
 
 - fourth batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0

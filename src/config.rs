@@ -105,10 +105,13 @@ const LAYER_KEY_PREFIX: &str = "templates.layers.";
 const LAYER_FIELDS: [&str; 3] = ["uri", "ref", "path"];
 
 /// Every single-value config key, in display order
-const SCALAR_KEYS: [&str; 11] = [
-    "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri",
-    "merge.provider", "merge.model", "mission"
+const SCALAR_KEYS: [&str; 15] = [
+    "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "models.uri",
+    "models.fallbackUri", "models.ref", "models.path", "merge.provider", "merge.model", "mission"
 ];
+
+/// Config sections whose `uri` can carry a `ref` and a `path` from the same scope
+const SOURCE_SECTIONS: [&str; 3] = ["templates", "agents", "models"];
 
 /// How the layer keys appear in the list of valid keys, right after the `templates.*` scalars
 const LAYER_KEY_HELP: [&str; 3] = ["templates.layers.<id>.uri", "templates.layers.<id>.ref", "templates.layers.<id>.path"];
@@ -132,7 +135,9 @@ fn parse_layer_key(key: &str) -> Option<(&str, Option<&str>)>
 
 /// Source of a defaults catalog: the `agents` and `models` sections
 ///
-/// `uri` and `fallback_uri` may be either a remote URL or a local filesystem path.
+/// `uri` and `fallback_uri` take what `templates.uri` takes: a local path, a GitHub tree URL or a
+/// git URL. `ref` and `path` select a branch/tag (git only) and the directory holding the file
+/// (SPEC-07).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogSourceConfig
@@ -140,7 +145,13 @@ pub struct CatalogSourceConfig
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri:          Option<String>,
     #[serde(rename = "fallbackUri", skip_serializing_if = "Option::is_none")]
-    pub fallback_uri: Option<String>
+    pub fallback_uri: Option<String>,
+    /// Branch or tag of a git `uri` (the remote's default branch when unset)
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub git_ref:      Option<String>,
+    /// Subdirectory of `uri` holding the catalog file
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path:         Option<String>
 }
 
 /// Merge-related configuration for AI-assisted merging
@@ -263,22 +274,16 @@ impl Config
         Ok(())
     }
 
-    /// Checks a value before `config --set` stores it in this scope (SPEC-02)
+    /// Checks a key before `config --set` stores a value under it in this scope (SPEC-02)
     ///
-    /// `agents.*` and `models.*` sources take a local path or a GitHub tree URL; git sources are
-    /// supported for `templates.uri` and layers only. A layer id must not be defined in the
-    /// `other_scope` configuration, where it would make every command fail on the duplicate.
+    /// A layer id must not be defined in the `other_scope` configuration, where it would make every
+    /// command fail on the duplicate. Every source key takes git URLs since SPEC-07.
     ///
     /// # Errors
     ///
     /// Returns an error describing why the value is refused
-    pub fn check_value(key: &str, value: &str, other_scope: &Config) -> Result<()>
+    pub fn check_value(key: &str, other_scope: &Config) -> Result<()>
     {
-        let catalog_source = ["agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri"].contains(&key);
-        require!(
-            catalog_source == false || crate::git::is_git_url(value) == false,
-            Err(anyhow::anyhow!("{} takes a local path or a GitHub tree URL; git sources are supported for templates.uri and template layers", key))
-        );
         let duplicate = parse_layer_key(key).filter(|(id, _)| other_scope.templates.layers.iter().any(|layer| layer.id == *id) == true);
         require!(
             duplicate.is_none() == true,
@@ -384,8 +389,12 @@ impl Config
             | "templates.path" => Some(&self.templates.path),
             | "agents.uri" => Some(&self.agents.uri),
             | "agents.fallbackUri" => Some(&self.agents.fallback_uri),
+            | "agents.ref" => Some(&self.agents.git_ref),
+            | "agents.path" => Some(&self.agents.path),
             | "models.uri" => Some(&self.models.uri),
             | "models.fallbackUri" => Some(&self.models.fallback_uri),
+            | "models.ref" => Some(&self.models.git_ref),
+            | "models.path" => Some(&self.models.path),
             | "merge.provider" => Some(&self.merge.provider),
             | "merge.model" => Some(&self.merge.model),
             | "mission" => Some(&self.mission),
@@ -408,8 +417,12 @@ impl Config
             | "templates.path" => Ok(&mut self.templates.path),
             | "agents.uri" => Ok(&mut self.agents.uri),
             | "agents.fallbackUri" => Ok(&mut self.agents.fallback_uri),
+            | "agents.ref" => Ok(&mut self.agents.git_ref),
+            | "agents.path" => Ok(&mut self.agents.path),
             | "models.uri" => Ok(&mut self.models.uri),
             | "models.fallbackUri" => Ok(&mut self.models.fallback_uri),
+            | "models.ref" => Ok(&mut self.models.git_ref),
+            | "models.path" => Ok(&mut self.models.path),
             | "merge.provider" => Ok(&mut self.merge.provider),
             | "merge.model" => Ok(&mut self.merge.model),
             | "mission" => Ok(&mut self.mission),
@@ -418,9 +431,9 @@ impl Config
     }
 }
 
-/// The baseline template source resolved from config (see [`EffectiveConfig::baseline_source`])
+/// A catalog source resolved from config (see [`EffectiveConfig::configured_source`])
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BaselineSource
+pub struct ConfiguredSource
 {
     pub uri:     String,
     pub git_ref: Option<String>,
@@ -474,19 +487,19 @@ impl EffectiveConfig
         }
     }
 
-    /// The configured baseline template source: `templates.uri` with its `ref` and `path`
+    /// The configured source of `section` (`templates`, `agents` or `models`): its `uri` with `ref` and `path`
     ///
     /// `ref` and `path` are read from the same scope as `uri`, so a workspace uri is never combined
-    /// with a global path meant for a different source. `None` when no `templates.uri` is set.
-    pub fn baseline_source(&self) -> Option<BaselineSource>
+    /// with a global path meant for a different source. `None` when the section's `uri` is not set.
+    pub fn configured_source(&self, section: &str) -> Option<ConfiguredSource>
     {
-        let (uri, scope) = self.get_with_origin("templates.uri")?;
+        let (uri, scope) = self.get_with_origin(&format!("{}.uri", section))?;
         let config = match scope
         {
             | ConfigScope::Workspace => &self.workspace,
             | ConfigScope::Global => &self.global
         };
-        Some(BaselineSource { uri, git_ref: config.templates.git_ref.clone(), path: config.templates.path.clone() })
+        Some(ConfiguredSource { uri, git_ref: config.get(&format!("{}.ref", section)), path: config.get(&format!("{}.path", section)) })
     }
 
     /// Configured template layers of a workspace, in precedence order
@@ -528,22 +541,26 @@ impl EffectiveConfig
         Ok(layers)
     }
 
-    /// Merged list of all set keys with their origin scope (deterministic order)
-    /// Listed keys whose value has no effect (SPEC-02)
+    /// Listed keys whose value has no effect (SPEC-02), each with the `uri` key it depends on
     ///
-    /// `templates.ref` and `templates.path` count only in the scope that sets `templates.uri`
-    /// (see [`Self::baseline_source`]); listed from any other scope, or without a `templates.uri`,
-    /// they are inactive.
-    pub fn inactive_keys(&self) -> Vec<String>
+    /// `<section>.ref` and `<section>.path` count only in the scope that sets `<section>.uri` (see
+    /// [`Self::configured_source`]); listed from any other scope, or without that `uri`, they are inactive.
+    pub fn inactive_keys(&self) -> Vec<(String, String)>
     {
-        let uri_scope = self.get_with_origin("templates.uri").map(|(_, scope)| scope);
         self.list_with_origin()
             .into_iter()
-            .filter(|(key, (_, scope))| ["templates.ref", "templates.path"].contains(&key.as_str()) == true && Some(*scope) != uri_scope)
-            .map(|(key, _)| key)
+            .filter_map(|(key, (_, scope))| {
+                let (section, field) = key.split_once('.').unwrap_or((key.as_str(), ""));
+                let uri_key = format!("{}.uri", section);
+                let inactive = SOURCE_SECTIONS.contains(&section) == true &&
+                    ["ref", "path"].contains(&field) == true &&
+                    self.get_with_origin(&uri_key).map(|(_, uri_scope)| uri_scope) != Some(scope);
+                inactive.then_some((key, uri_key))
+            })
             .collect()
     }
 
+    /// Merged list of all set keys with their origin scope (deterministic order)
     pub fn list_with_origin(&self) -> BTreeMap<String, (String, ConfigScope)>
     {
         let mut map = BTreeMap::new();

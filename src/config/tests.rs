@@ -135,7 +135,8 @@ fn test_config_valid_keys()
     let keys = Config::valid_keys();
     assert_eq!(keys, vec![
         "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "templates.layers.<id>.uri", "templates.layers.<id>.ref",
-        "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "models.uri", "models.fallbackUri", "merge.provider", "merge.model", "mission"
+        "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "models.uri", "models.fallbackUri", "models.ref",
+        "models.path", "merge.provider", "merge.model", "mission"
     ]);
 }
 
@@ -510,8 +511,8 @@ fn test_baseline_source_takes_ref_and_path_from_the_uri_scope() -> Result<()>
     global.set("templates.ref", "develop")?;
     let effective = EffectiveConfig { workspace: Config::default(), global };
     assert_eq!(
-        effective.baseline_source(),
-        Some(BaselineSource {
+        effective.configured_source("templates"),
+        Some(ConfiguredSource {
             uri:     "git@example.com:bogus/templates.git".to_string(),
             git_ref: Some("develop".to_string()),
             path:    Some("templates".to_string())
@@ -521,7 +522,7 @@ fn test_baseline_source_takes_ref_and_path_from_the_uri_scope() -> Result<()>
     let mut workspace = Config::default();
     workspace.set("templates.uri", "/tmp/fake")?;
     let effective = EffectiveConfig { workspace, global: effective.global };
-    assert_eq!(effective.baseline_source(), Some(BaselineSource { uri: "/tmp/fake".to_string(), git_ref: None, path: None }));
+    assert_eq!(effective.configured_source("templates"), Some(ConfiguredSource { uri: "/tmp/fake".to_string(), git_ref: None, path: None }));
     Ok(())
 }
 

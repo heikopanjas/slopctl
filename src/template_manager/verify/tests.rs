@@ -9,7 +9,11 @@ fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
     let workspace = tempfile::TempDir::new()?;
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
-    let result = manager.verify_from(&crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"));
+    let result = manager.verify_from(
+        Some(&crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates")),
+        &crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"),
+        false
+    );
 
     assert!(result.is_err() == true);
     Ok(())
@@ -115,11 +119,13 @@ fn test_verify_source_freshness_local_match() -> anyhow::Result<()>
     let content = "version: 5\nagents: {}\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), content)?;
     fs::write(source_dir.path().join("templates.yml"), content)?;
+    let hash = crate::utils::hash_tree(source_dir.path())?;
+    SourceManifest { content_hash: Some(hash), ..Default::default() }.write(data_dir.path())?;
 
     let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let mut issues: Vec<String> = Vec::new();
 
-    manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), &mut issues);
+    manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), false, &mut issues);
 
     assert!(issues.is_empty() == true, "unexpected freshness issues: {:?}", issues);
     Ok(())
@@ -131,13 +137,17 @@ fn test_verify_source_freshness_local_mismatch() -> anyhow::Result<()>
     let data_dir = tempfile::TempDir::new()?;
     let source_dir = tempfile::TempDir::new()?;
 
-    fs::write(data_dir.path().join("templates.yml"), "version: 4\nagents: {}\nlanguages: {}\n")?;
+    fs::write(data_dir.path().join("templates.yml"), "version: 5\nagents: {}\nlanguages: {}\n")?;
     fs::write(source_dir.path().join("templates.yml"), "version: 5\nagents: {}\nlanguages: {}\n")?;
+    SourceManifest { content_hash: Some(crate::utils::hash_tree(source_dir.path())?), ..Default::default() }.write(data_dir.path())?;
+    // Regression (SPEC-08): only templates.yml was compared, so a changed skill file went unnoticed.
+    fs::create_dir_all(source_dir.path().join("skills/x"))?;
+    fs::write(source_dir.path().join("skills/x/SKILL.md"), "# changed\n")?;
 
     let manager = crate::test_support::manager(data_dir.path().to_path_buf());
     let mut issues: Vec<String> = Vec::new();
 
-    manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), &mut issues);
+    manager.verify_source_freshness(&CatalogSource::uri(source_dir.path().to_str().unwrap()), false, &mut issues);
 
     assert!(issues.iter().any(|i| i.contains("differ from source")) == true);
     Ok(())
@@ -291,16 +301,32 @@ fn test_verify_overlay_target_collides_with_shipped_reports_duplicate() -> anyho
 }
 
 #[test]
-fn test_fetch_remote_templates_yml_reads_github_and_plain_urls() -> anyhow::Result<()>
+fn test_freshness_of_a_github_source_compares_the_newest_commit_of_its_directory() -> anyhow::Result<()>
 {
+    // Regression (SPEC-08): a GitHub source compared templates.yml only.
     let mut server = mockito::Server::new();
-    let github_raw = server.mock("GET", "/user/repo/main/templates/templates.yml").with_body("version: 5\n").expect(1).create();
-    let plain = server.mock("GET", "/catalog/templates.yml").with_body("version: 4\n").expect(1).create();
-    let github = crate::test_support::mock_github(&server);
+    let commits = server.mock("GET", "/repos/user/repo/commits?sha=main&path=templates&per_page=1").with_body(r#"[{"sha": "abc123"}]"#).expect(2).create();
+    let data_dir = tempfile::TempDir::new()?;
+    let mut manager = crate::test_support::manager(data_dir.path().to_path_buf());
+    manager.github = crate::test_support::mock_github(&server);
+    let source = CatalogSource::uri("https://github.com/user/repo/tree/main/templates");
 
-    assert_eq!(fetch_remote_templates_yml(&github, "https://github.com/user/repo/tree/main/templates")?, "version: 5\n");
-    assert_eq!(fetch_remote_templates_yml(&github, &format!("{}/catalog/", server.url()))?, "version: 4\n");
-    github_raw.assert();
-    plain.assert();
+    SourceManifest { commit: Some("abc123".into()), ..Default::default() }.write(data_dir.path())?;
+    let mut issues = Vec::new();
+    manager.verify_source_freshness(&source, false, &mut issues);
+    assert!(issues.is_empty() == true, "{:?}", issues);
+
+    SourceManifest { commit: Some("old".into()), ..Default::default() }.write(data_dir.path())?;
+    manager.verify_source_freshness(&source, false, &mut issues);
+    assert!(issues.iter().any(|issue| issue.contains("differ from source")) == true);
+    commits.assert();
+
+    // An unreachable source warns, or fails with --strict.
+    let mut offline = Vec::new();
+    manager.github = crate::test_support::offline_github();
+    manager.verify_source_freshness(&source, false, &mut offline);
+    assert!(offline.is_empty() == true);
+    manager.verify_source_freshness(&source, true, &mut offline);
+    assert!(offline.iter().any(|issue| issue.contains("could not compare with source")) == true);
     Ok(())
 }

@@ -250,8 +250,9 @@ providers:
 
     fn verify(&self) -> anyhow::Result<()>
     {
-        let source = self.config_dir.path().to_string_lossy().to_string();
-        self.manager().verify_from(&crate::CatalogSource::uri(&source))
+        let source = record_cache_as_fetched(self.config_dir.path())?;
+        let source = source.path().to_string_lossy().into_owned();
+        self.manager().verify_from(Some(&crate::CatalogSource::uri(&source)), &crate::CatalogSource::uri(&source), false)
     }
 
     fn status(&self) -> anyhow::Result<()>
@@ -2404,6 +2405,20 @@ impl LayeredFixture
     }
 }
 
+/// Copies the cache in `config_dir` to a separate source and records that source, with its hash, as fetched
+///
+/// The fixtures build their cache in place; `--verify` needs a source the cache was fetched from.
+fn record_cache_as_fetched(config_dir: &Path) -> anyhow::Result<tempfile::TempDir>
+{
+    let source = tempfile::TempDir::new()?;
+    crate::utils::copy_dir_all(config_dir, source.path())?;
+    let mut manifest = crate::template_layer::SourceManifest::read(config_dir)?.unwrap_or_default();
+    manifest.uri = source.path().to_string_lossy().into_owned();
+    manifest.content_hash = Some(crate::utils::hash_tree(source.path())?);
+    manifest.write(config_dir)?;
+    Ok(source)
+}
+
 fn origin_of(workspace: &Path, relative: &str) -> anyhow::Result<Option<String>>
 {
     let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
@@ -2879,18 +2894,45 @@ fn test_verify_reports_problems_in_the_baseline_catalog() -> anyhow::Result<()>
     fs::write(&catalog, problems)?;
     let manager = fixture.manager();
 
-    let error = manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())).err().map(|e| e.to_string()).unwrap_or_default();
+    let error = manager
+        .verify_from(
+            Some(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())),
+            &crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy()),
+            false
+        )
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
     assert!(error.contains("Verification found") == true, "{}", error);
     assert!(
-        manager.verify_from(&crate::CatalogSource::uri("https://github.com/owner")).is_err() == true,
+        manager.verify_from(Some(&crate::CatalogSource::uri("https://github.com/owner")), &crate::CatalogSource::uri("https://github.com/owner"), false).is_err() ==
+            true,
         "an unparsable GitHub source is only a warning, the catalog issues remain"
     );
     let url_with_path = crate::CatalogSource { path: Some("catalog"), ..crate::CatalogSource::uri("https://github.com/owner") };
-    assert!(manager.verify_from(&url_with_path).is_err() == true, "a URL source names its directory itself");
-    assert!(manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().join("missing").to_string_lossy())).is_err() == true);
+    assert!(manager.verify_from(Some(&url_with_path), &url_with_path, false).is_err() == true, "a URL source names its directory itself");
+    assert!(
+        manager
+            .verify_from(
+                Some(&crate::CatalogSource::uri(&fixture.config_dir.path().join("missing").to_string_lossy())),
+                &crate::CatalogSource::uri(&fixture.config_dir.path().join("missing").to_string_lossy()),
+                false
+            )
+            .is_err() ==
+            true
+    );
 
     fs::write(&catalog, "version: [broken")?;
-    assert!(manager.verify_from(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())).is_err() == true);
+    assert!(
+        manager
+            .verify_from(
+                Some(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())),
+                &crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy()),
+                false
+            )
+            .is_err() ==
+            true
+    );
     Ok(())
 }
 
@@ -2914,9 +2956,18 @@ fn test_verify_checks_template_layers_and_lists_overrides() -> anyhow::Result<()
 {
     let fixture = LayeredFixture::new()?;
     let workspace = fixture.workspace().path().to_path_buf();
-    let source = fixture.root.path().join("templates").to_string_lossy().into_owned();
-    let verify = || fixture.manager().verify_from(&crate::CatalogSource::uri(&source));
+    let baseline_source = record_cache_as_fetched(&fixture.root.path().join("templates"))?;
+    let source = baseline_source.path().to_string_lossy().into_owned();
+    let verify = || fixture.manager().verify_from(Some(&crate::CatalogSource::uri(&source)), &crate::CatalogSource::uri(&source), false);
     fixture.enable_layer(&workspace)?;
+    verify()?;
+
+    // The layer source changes after the fetch: any changed file makes the cache stale (SPEC-08).
+    let layer_source_skill = fixture.source.path().join("skills/fake-review/SKILL.md");
+    let skill_before = fs::read_to_string(&layer_source_skill)?;
+    fs::write(&layer_source_skill, "---\nname: fake-review\n---\n# Changed\n")?;
+    assert!(verify().is_err() == true, "the source changed since the fetch");
+    fs::write(&layer_source_skill, skill_before)?;
     verify()?;
 
     // A layer that overrides nothing
@@ -2924,7 +2975,10 @@ fn test_verify_checks_template_layers_and_lists_overrides() -> anyhow::Result<()
     let layer_catalog = layer_dir.join("templates.yml");
     let fetched = fs::read_to_string(&layer_catalog)?;
     fs::write(&layer_catalog, fetched.replace("\n      - source: skills/rpp-coding-conventions", ""))?;
-    assert!(verify().is_err() == true, "the cache now differs from its source");
+    let mut overrides_nothing = fixture.manager();
+    let captured = crate::test_support::capture(&mut overrides_nothing);
+    let _ = overrides_nothing.verify_from(Some(&crate::CatalogSource::uri(&source)), &crate::CatalogSource::uri(&source), false);
+    assert!(captured.out.text().contains("no baseline items overridden") == true);
 
     let broken = fetched.replace("id: fake-layer", "id: bogus-layer").replace("version: 5", "version: 4") + "skills:\n  - source: 'https://github.com/bogus/skills'\n";
     fs::write(&layer_catalog, broken)?;
@@ -2982,7 +3036,7 @@ fn test_verify_compares_a_git_baseline_by_commit() -> anyhow::Result<()>
     let source = crate::CatalogSource::uri(&url);
     manager.download_or_copy_templates_from(&source)?;
 
-    manager.verify_from(&source)?;
+    manager.verify_from(Some(&source), &source, false)?;
     Ok(())
 }
 
