@@ -847,7 +847,7 @@ slopctl update --skill git-workflow --dry-run       # Preview without writing
 
 - `--file <path>` - Workspace file path to refresh (repeatable)
 - `--skill` / `-s <name>` - Skill name to refresh (repeatable)
-- `--lang` / `-l` - Language scope override (defaults to the installed languages)
+- `--lang` / `-l` - Language scope override (defaults to the installed languages); the language must already be installed, `slopctl init --lang <lang>` adds one
 - `--agent` / `-a` - AI coding agent scope override (defaults to detected agents)
 - `--force` / `-f` - Overwrite locally customized or untracked files
 - `--dry-run` / `-n` - Preview changes without applying them
