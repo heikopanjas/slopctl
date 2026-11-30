@@ -98,6 +98,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | `agents.uri`, `agents.fallbackUri` | Source of `agent-defaults.yml`: local file or folder, or GitHub tree URL. |
 | `models.uri`, `models.fallbackUri` | Source of `model-defaults.yml`, same forms. |
 | `merge.provider`, `merge.model` | LLM provider and model for `merge` and `doctor --smart`. |
+| `mission` | Mission statement for AGENTS.md. Read from the workspace configuration only; `init` and `merge` store a given `--mission` there (since v25.0.0, [SPEC-16](#spec-16)). |
 
 `Config::set` rejects unknown keys (`config.rs:363`). The YAML loader does not reject unknown fields, and no value is validated.
 
@@ -370,32 +371,40 @@ Until v23.3.6 `try_migrate_tracker` also ran `FileTracker::adopt_untracked_files
 
 ### 6.1 Assembly
 
-`generate_fresh_main` (`template_engine.rs:1283`):
+Since v25.0.0 AGENTS.md is assembled from the full installed state ([SPEC-16](#spec-16)): the fragments of every installed language and agent still in the catalog, plus the run's own `--lang`/`--agent`, go in; the other files of a language or agent are resolved only for the run's own. Duplicate fragments (two languages including one shared group) are taken once. The mission is `--mission` when given, else the stored `mission` key.
 
-1. Read the `main` template and strip `TEMPLATE_MARKER` followed by `\n`.
-2. If no language was given, insert an empty `languages` group.
-3. `--mission` replaces the `mission` fragments with `## Mission Statement\n\n<text>`.
+`generate_fresh_main` (`template_engine/markers.rs`):
+
+1. Read the `main` template and drop every line that is `TEMPLATE_MARKER`, whatever its line ending.
+2. Insert a `languages` group, so its marker is always filled, possibly empty.
+3. A mission replaces the `mission` fragments with `## Mission Statement\n\n<text>`.
 4. For each category, replace every `<!-- {category} -->` with itself, a blank line, and the trimmed fragments joined by blank lines. Categories without a marker in the template are dropped silently.
 
-Categories are the section names: `preamble`, `principles`, `mission`, `languages`, `integration`. Agent instructions never become fragments.
+Categories are the section names: `preamble`, `principles`, `mission`, `languages`, `integration`, `agent`.
 
-`handle_main_template` writes the result when there are fragments or a mission. Without them it copies the template as is, marker included. AGENTS.md is recorded as `main` with owners from the command's flags. It has no origin, because it combines every system.
+`handle_main_template` writes the result when there are fragments or a mission. Without them it copies the template as is, marker included. AGENTS.md is recorded as `main` with owners from the command's flags; a kept AGENTS.md gains them without being written (`FileTracker::add_owners`). It has no origin, because it combines every system.
 
 ### 6.2 Customized
 
+Since v25.0.0 AGENTS.md uses the tracker status like every other file ([SPEC-15](#spec-15)):
+
 | Where | Definition |
 |---|---|
-| `init`, `status`, `remove --purge` | The file does not contain `TEMPLATE_MARKER` (`is_file_customized`). |
-| `doctor` | Tracker SHA differs; `Unmerged` only when the file is `Unmodified` and still has the marker. |
+| `init` | Regenerates AGENTS.md while it is `Unmodified`; keeps a modified, merged or untracked one and points to `merge` (`--force` overwrites). |
+| `status` | `from template` (unmodified), `customized` (modified or merged), `not installed by slopctl` (untracked). |
+| `remove --purge` | Keeps every AGENTS.md that is not `Unmodified` unless `--force`. |
+| `doctor` | `Unmerged` when the file is `Unmodified` and still has the marker on a line of its own (`has_template_marker`). |
 | `update` | AGENTS.md is never touched. |
 
-Every assembled AGENTS.md lacks the marker, so it counts as customized from the first `init` on. `init` therefore skips it on every later run unless `--force` is given.
+A file that cannot be read counts as customized.
 
 > <a id="spec-15"></a>**SPEC-15** · P1 · AGENTS.md
 >
 > **Problem.** Three definitions of "customized" disagree. An AGENTS.md the user edited but whose marker is still present shows as "(from template)" in `status`, passes `doctor`, and is deleted by `remove --purge` without `--force`. Marker stripping matches `\n` only, so a template with CRLF line endings keeps its marker and is never considered customized.
 >
 > **Proposal.** AGENTS.md uses the same two-hash status as every other file ([SPEC-10](#spec-10)). The template marker keeps one job: signalling to humans and `doctor` that a raw template was never assembled. Marker detection is line-based and accepts CRLF.
+>
+> **Resolved in v25.0.0.** `init`, `status` and `remove --purge` judge AGENTS.md by its tracker status ([section 6.2](#62-customized)); `is_file_customized` is gone. `has_template_marker` and the assembly compare whole lines, trimmed, so CRLF templates work. `test_init_keeps_an_edited_agents_md_and_points_to_merge`, `test_status_reports_where_agents_md_comes_from`, `test_assembly_drops_a_crlf_template_marker`.
 
 > <a id="spec-16"></a>**SPEC-16** · P1 · AGENTS.md
 >
@@ -409,6 +418,8 @@ Every assembled AGENTS.md lacks the marker, so it counts as customized from the 
 > There is no way to regenerate AGENTS.md for a workspace with two languages.
 >
 > **Proposal.** AGENTS.md is always assembled from the full installed state: every installed language's fragments, every installed agent's fragments, and the stored mission. `--mission` is stored in `.slopctl/config.yml` (or the tracker) when given. `init --lang B` on a workspace with language A adds B's fragment through `merge` when AGENTS.md is modified, or by regenerating it when AGENTS.md is still a plain assembly.
+>
+> **Resolved in v25.0.0.** Resolution collects the fragments of every installed language and agent plus the run's own ([section 6.1](#61-assembly)). The mission is stored in the workspace `config.yml` (`mission` key). `init` regenerates an unedited AGENTS.md and keeps an edited one with a `merge` hint, recording the new owners (decision with user: no LLM call from `init`). `test_agents_md_is_assembled_from_every_installed_language_and_the_stored_mission`.
 
 ### 6.3 Changelog-protected files
 
@@ -428,6 +439,8 @@ Every assembled AGENTS.md lacks the marker, so it counts as customized from the 
 > **Proposal.** One function decides protection, line-based, on the target. `merge` splits with the same function. Skill files go through the same check.
 >
 > **Partly resolved in v23.5.0.** `merge` splits with `template_engine::split_at_changelog`, which cuts at the first line whose trimmed text is the marker, the rule `file_contains_changelog_marker` uses. A mention of the marker in running text no longer cuts the document. The `update --file` source check and the unchecked `update --skill` path are still open.
+>
+> **Resolved in v25.0.0.** Partial update checks the selected targets, files and skill files alike, with `is_changelog_protected`; the source check is gone, so a missing changelog file can be created again. `test_update_file_updates_md_is_rejected`.
 
 ---
 
@@ -657,7 +670,7 @@ slopctl init [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [-
 |---|---|
 | `-l`, `--lang` | One language to install. |
 | `-a`, `--agent` | One agent to install. At least one of `--lang` and `--agent` is required. |
-| `-m`, `--mission` | Mission text, or `@file` read relative to the current directory. Affects AGENTS.md only. |
+| `-m`, `--mission` | Mission text, or `@file` read relative to the current directory. Affects AGENTS.md only. Stored as the workspace `mission` (not in a dry run) and used by later runs without `--mission`. |
 | `-f`, `--force` | Skip the no-op guard, overwrite a customized AGENTS.md, turn `SkipModified` into `Copy`. Does not override untracked files, owner-expanding conflicts, or changelog protection. |
 | `-n`, `--dry-run` | Show the plan, write nothing (see [SPEC-48](#spec-48)). |
 
@@ -688,7 +701,7 @@ Pipeline:
 | Modified or merged with changed template | `SkipModified` |
 
 8. With `--dry-run`, print the plan and stop.
-9. Write AGENTS.md (skipped when customized, unless `--force`), create directories, copy files, save the tracker.
+9. Write AGENTS.md, assembled from the full installed state (kept when it has local changes, unless `--force`; [section 6.2](#62-customized)), create directories, copy files, save the tracker.
 
 > <a id="spec-28"></a>**SPEC-28** · P2 · init
 >
@@ -737,7 +750,7 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 **Partial update** (`update_partial`, `partial_update.rs:45`):
 1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every installed agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
 2. `--file` matches language files, integration files, agent instructions and prompts. `--skill` matches agent, language and top-level skills. A missing cached source is a hard error.
-3. Errors: AGENTS.md selected; selected source contains the changelog marker; a file inside a skill directory (use `--skill`); no match (lists what exists).
+3. Errors: AGENTS.md selected; a selected target, file or skill file, holds the changelog marker (since v25.0.0 the target decides, [SPEC-17](#spec-17)); a file inside a skill directory (use `--skill`); no match (lists what exists).
 4. Any modified, merged or untracked target without `--force` fails the whole run.
 5. Write, prune, save.
 
@@ -783,9 +796,9 @@ slopctl merge [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [
 
 | Flag | Meaning |
 |---|---|
-| `-l`, `--lang` | Language whose files and fragments take part. No fallback today ([SPEC-36](#spec-36)). |
+| `-l`, `--lang` | Limit to one installed language. Without it, every installed language (since v25.0.0, [SPEC-36](#spec-36)). |
 | `-a`, `--agent` | Limit to one installed agent. Without it, every installed agent; the first one wins on a shared target (installed rather than detected since v25.0.0, [SPEC-19](#spec-19)). |
-| `-m`, `--mission` | Mission text or `@file`. |
+| `-m`, `--mission` | Mission text or `@file`; stored as the workspace `mission`. Without it, the stored mission. |
 | `--preview` | Write `<file>.merged` next to each original; skip files that already have one; do not update the tracker. |
 | `-n`, `--dry-run` | List new and diverged files without calling the LLM. |
 | `-v`, `--verbose` | Token counts, unchanged files, and the chat in both directions. |
@@ -812,6 +825,8 @@ For AGENTS.md the prompt includes an `<available_skills>` block so the model can
 >
 >
 > **Proposal.** Without `--lang`, merge covers every installed language. Without `--agent`, every installed (not detected) agent.
+>
+> **Resolved in v25.0.0.** `merge` loops over `effective_language_scope` (shared with `update`): every installed language, or an installed `--lang`. `test_merge_without_lang_covers_every_installed_language`.
 
 > <a id="spec-37"></a>**SPEC-37** · P2 · merge
 >
@@ -1154,9 +1169,9 @@ All issues are open unless marked resolved.
 | [SPEC-05](#spec-05) | P1 | URL skills | `init` downloads live, `update` reads cache by wrong name | **resolved in v25.0.0** |
 | [SPEC-12](#spec-12) | P1 | ownership | `ref_count 0` means shared and unknown | `workspace` owner, `user` origin |
 | [SPEC-14](#spec-14) | P1 | atomicity | tracker saved once; unrecord before delete | write then record |
-| [SPEC-15](#spec-15) | P1 | AGENTS.md | three definitions of customized; CRLF marker | two-hash status |
-| [SPEC-16](#spec-16) | P1 | AGENTS.md | assembled from flags only; languages and mission lost | assemble from installed state |
-| [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | **merge split resolved in v23.5.0**; one line-based check for the rest |
+| [SPEC-15](#spec-15) | P1 | AGENTS.md | three definitions of customized; CRLF marker | **resolved in v25.0.0** |
+| [SPEC-16](#spec-16) | P1 | AGENTS.md | assembled from flags only; languages and mission lost | **resolved in v25.0.0** |
+| [SPEC-17](#spec-17) | P1 | changelog | substring split in merge; source vs target check; skills unchecked | **resolved in v25.0.0** |
 | [SPEC-18](#spec-18) | P1 | terminology | "adopt" has three meanings | **resolved in v23.3.6** |
 | [SPEC-19](#spec-19) | P1 | installed | markers vs tracker; detected agents become installed via skills | **resolved in v25.0.0** |
 | [SPEC-20](#spec-20) | P1 | skills | top-level skill owners taken from flags | **resolved in v25.0.0** |
@@ -1167,7 +1182,7 @@ All issues are open unless marked resolved.
 | [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | **resolved in v24.0.1** |
 | [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
 | [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | duplicate-target check |
-| [SPEC-36](#spec-36) | P1 | merge | no language fallback | all installed languages |
+| [SPEC-36](#spec-36) | P1 | merge | no language fallback | **resolved in v25.0.0** |
 | [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | **resolved in v24.0.2** |
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | compute plan once |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
@@ -1202,5 +1217,5 @@ All issues are open unless marked resolved.
 2. **One definition of installed** (10.1): [SPEC-19](#spec-19) (done), [SPEC-46](#spec-46) (done), [SPEC-31](#spec-31) (done), [SPEC-38](#spec-38) (done).
 3. **Skill placement** (10.2), done in v25.0.0: [SPEC-18](#spec-18), [SPEC-20](#spec-20), [SPEC-21](#spec-21), [SPEC-23](#spec-23), [SPEC-24](#spec-24), [SPEC-27](#spec-27).
 4. **URL skills and identity**, done in v25.0.0: [SPEC-05](#spec-05), [SPEC-06](#spec-06), [SPEC-26](#spec-26).
-5. **AGENTS.md**: [SPEC-15](#spec-15), [SPEC-16](#spec-16), [SPEC-17](#spec-17), [SPEC-36](#spec-36).
+5. **AGENTS.md**, done in v25.0.0: [SPEC-15](#spec-15), [SPEC-16](#spec-16), [SPEC-17](#spec-17), [SPEC-36](#spec-36).
 6. Everything else, P1 before P2.

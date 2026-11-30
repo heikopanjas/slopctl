@@ -92,31 +92,20 @@ fn test_is_changelog_protected_missing_file_false()
 }
 
 #[test]
-fn test_is_file_customized_with_marker() -> anyhow::Result<()>
+fn test_has_template_marker_finds_the_marker_on_its_own_line() -> anyhow::Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let path = dir.path().join("test.md");
-    fs::write(&path, format!("{}\n# Content", TEMPLATE_MARKER))?;
+    let check = |content: &str| -> anyhow::Result<bool> {
+        fs::write(&path, content)?;
+        has_template_marker(&path)
+    };
 
-    assert!(is_file_customized(&path)? == false);
-    Ok(())
-}
-
-#[test]
-fn test_is_file_customized_without_marker() -> anyhow::Result<()>
-{
-    let dir = tempfile::TempDir::new()?;
-    let path = dir.path().join("test.md");
-    fs::write(&path, "# Custom content with no marker")?;
-
-    assert!(is_file_customized(&path)? == true);
-    Ok(())
-}
-
-#[test]
-fn test_is_file_customized_nonexistent() -> anyhow::Result<()>
-{
-    assert!(is_file_customized(Path::new("/nonexistent/file.md"))? == false);
+    assert!(check(&format!("{}\n# Content", TEMPLATE_MARKER))? == true);
+    assert!(check(&format!("{}\r\n# Content\r\n", TEMPLATE_MARKER))? == true, "CRLF files are recognized (SPEC-15)");
+    assert!(check("# Custom content with no marker")? == false);
+    assert!(check(&format!("The marker {} is explained here.\n", TEMPLATE_MARKER))? == false, "a mention in running text is no marker");
+    assert!(has_template_marker(Path::new("/nonexistent/file.md"))? == false);
     Ok(())
 }
 

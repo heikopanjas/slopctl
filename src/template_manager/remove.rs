@@ -752,14 +752,16 @@ impl TemplateManager
         files_to_purge.sort();
         files_to_purge.dedup();
 
-        // A customized AGENTS.md stays unless forced; an uncustomized one is purged even when untracked.
+        // A customized AGENTS.md stays unless forced; with --force the user-file gate below still keeps an untracked one.
         let agents_md_path = current_dir.join(AGENTS_MD);
         let mut agents_md_skipped = false;
         if agents_md_path.exists() == true
         {
             let agents_md_canonical = crate::utils::normalize_path(&agents_md_path);
             files_to_purge.retain(|file| crate::utils::normalize_path(file) != agents_md_canonical);
-            agents_md_skipped = template_engine::is_file_customized(&agents_md_path)? == true && force == false;
+            // Customized means changed since slopctl wrote it, or never written by slopctl (SPEC-15); a
+            // file that cannot be read counts as customized.
+            agents_md_skipped = file_tracker.check_modification(&agents_md_path).unwrap_or(FileStatus::Modified) != FileStatus::Unmodified && force == false;
             if agents_md_skipped == false
             {
                 files_to_purge.push(agents_md_path.clone());

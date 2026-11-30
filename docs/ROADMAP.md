@@ -21,14 +21,6 @@ with severity, analysis and fix direction; [section 10](SPEC.md#10-target-model)
 describes the model they converge on. Resolved issues stay in the spec and
 are not listed here.
 
-### 2.4 AGENTS.md and protected files
-
-- SPEC-15 (P1) three definitions of customized; CRLF marker
-- SPEC-16 (P1) AGENTS.md assembled from flags only; languages and mission lost
-- SPEC-17 (P1) source versus target changelog check; skills unchecked
-  (the `merge` split is line-based since v23.5.0)
-- SPEC-36 (P1) `merge` has no language fallback
-
 ### 2.5 Remaining P1
 
 - SPEC-01 config: malformed config silently ignored
@@ -90,4 +82,5 @@ v23.4.10 to v23.6.0) and the removal of installs into the home directory
 (item 3.1, v24.0.0), item 2.1, one definition of installed (SPEC-31,
 SPEC-38, SPEC-19 and SPEC-46, v24.0.1 to v25.0.0), item 2.2, skill
 placement as reconciliation (SPEC-20, 21, 23, 24 and 27, v25.0.0), and item
-2.3, URL skills and identity (SPEC-05, 06 and 26, v25.0.0).
+2.3, URL skills and identity (SPEC-05, 06 and 26, v25.0.0), and item 2.4,
+AGENTS.md and protected files (SPEC-15, 16, 17 and 36, v25.0.0).

@@ -272,6 +272,9 @@ impl TemplateEngine
         // A partial refresh reports a file missing from the cache; a full run installs what the cache has.
         let require_cached = options.partial.is_some() == true && local_cache_only == true;
 
+        // The installed set after this run: the installed languages and agents plus the run's own.
+        let languages = with_requested(options.installed_languages, options.lang);
+        let agents = with_requested(options.installed_agents, options.agent);
         let mut process_errors: Vec<String> = Vec::new();
         {
             let mut process_entry = |source: &str, target: &str, category: &str, lang: &str, agent: &str| {
@@ -305,9 +308,12 @@ impl TemplateEngine
                     process_entry(&entry.source, &entry.target, "mission", LANG_NONE, AGENT_ALL);
                 }
             }
-            if let Some(lang) = options.lang
+            // AGENTS.md is assembled from the full installed state (SPEC-16): the fragments of every
+            // installed language and agent go in, their other files only for the run's own.
+            for lang in languages.iter().filter(|lang| config.languages.contains_key(lang.as_str()) == true)
             {
-                for file_entry in &bom::resolve_language_files(lang, config)?
+                let own = options.lang == Some(lang.as_str());
+                for file_entry in bom::resolve_language_files(lang, config)?.iter().filter(|entry| own == true || entry.target.starts_with("$instructions") == true)
                 {
                     process_entry(&file_entry.source, &file_entry.target, "languages", lang, AGENT_ALL);
                 }
@@ -316,14 +322,23 @@ impl TemplateEngine
             {
                 process_entry(&file_entry.source, &file_entry.target, "integration", LANG_NONE, AGENT_ALL);
             }
-            if let Some(agent_name) = options.agent
+            for agent_name in &agents
             {
-                for entry in config.agents.get(agent_name).into_iter().flat_map(|agent| agent.instructions.iter().chain(&agent.prompts))
+                let own = options.agent == Some(agent_name.as_str());
+                for entry in config
+                    .agents
+                    .get(agent_name)
+                    .into_iter()
+                    .flat_map(|agent| agent.instructions.iter().chain(&agent.prompts))
+                    .filter(|entry| own == true || entry.target.starts_with("$instructions") == true)
                 {
                     process_entry(&entry.source, &entry.target, "agent", LANG_NONE, agent_name);
                 }
             }
         }
+        // Two languages that include the same shared group bring its fragment once.
+        let mut seen_fragments = HashSet::new();
+        fragments.retain(|fragment| seen_fragments.insert(fragment.clone()) == true);
 
         // A partial refresh fails on any unresolvable selected file; a full run warns and goes on.
         require!(options.partial.is_none() == true || process_errors.is_empty() == true, Err(anyhow::anyhow!("{}", process_errors.join("\n"))));
@@ -343,8 +358,6 @@ impl TemplateEngine
 
         // Skills follow the placement of the installed set after this run: the installed languages
         // and agents plus the run's own (SPEC 10.2). Placement replaces per-run routing and hydration.
-        let languages = with_requested(options.installed_languages, options.lang);
-        let agents = with_requested(options.installed_agents, options.agent);
         for placed in crate::placement::placement(config, agent_catalog, &crate::placement::Installed { languages: &languages, agents: &agents }, workspace)
         {
             let pairs = Self::skill_pairs(&placed.skill, run.requested);

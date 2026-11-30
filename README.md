@@ -486,7 +486,7 @@ slopctl init --agent <agent> [--mission <text|@file>] [--force] [--dry-run]
 
 - `--lang <string>` - Programming language or framework (e.g., c++, rust, shell, swift, c). Optional; omit for language-independent setup.
 - `--agent <string>` - AI coding agent (e.g., claude, copilot, codex, cursor). Optional; when specified alone, preserves existing language when switching agents.
-- `--mission <string>` - Custom mission statement to override the template default. Use `@filename` to read from a file (e.g., `--mission @mission.md`)
+- `--mission <string>` - Custom mission statement to override the template default. Use `@filename` to read from a file (e.g., `--mission @mission.md`). The mission is stored as `mission` in `.slopctl/config.yml`, so later `init` and `merge` runs keep it; change it with another `--mission` or `slopctl config --set mission <text>`
 - `--force` - Force overwrite of local files without confirmation; also bypasses the already-initialized guard for reinstalls
 - `--dry-run` - Preview changes without applying them
 
@@ -528,8 +528,8 @@ slopctl init --lang rust --dry-run
 - **With `--agent` only** (no `--lang`): Creates AGENTS.md with mission, principles, integration (no language files); preserves existing language if previously installed; installs agent-associated skills from templates.yml; creates agent-declared directories (e.g. `.cursor/plans`)
 - **With `--lang`**: Creates single AGENTS.md plus language config files; installs language-associated skills (own + inherited from shared groups) from templates.yml to cross-client directory; optional `--agent` adds agent prompts and agent skills
 - **Already-initialized guard**: when every requested `--lang`/`--agent` is already installed (per the file tracker), init errors with guidance pointing to `slopctl update`, `slopctl merge`, or `--force`; adding anything new proceeds normally
-- Checks for local modifications to AGENTS.md (detects if template marker has been removed)
-- If local AGENTS.md has been customized and `--force` is not specified, skips AGENTS.md
+- AGENTS.md is assembled from everything installed: the sections of every installed language and agent plus the ones this run adds, and the stored mission
+- While AGENTS.md is the unedited version slopctl wrote (per the file tracker), init regenerates it; once you edited it, or if slopctl did not write it, init keeps it and tells you to run `slopctl merge` to bring in the new sections (`--force` overwrites it)
 - Tracked files with local modifications that add no new owners are skipped (local version kept); `merge` is their update path, `--force` overwrites
 - **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint to combine it with `slopctl merge` or move it aside. slopctl never records your existing files on its own, so no command overwrites or deletes them
 - If `--force` is specified, overwrites local files regardless of modifications
@@ -648,7 +648,7 @@ slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
 **What `--fix` repairs:**
 
 - **Missing** — Prunes the stale FileTracker entry. No filesystem change; run `slopctl update` to restore the file.
-- **Unmerged** — Strips the template marker from the file in-place, marking it as customized so future installs won't silently overwrite it. Run `slopctl merge` afterward for a full re-merge with language sections.
+- **Unmerged** — Strips the template marker from the file in-place; the file then counts as modified, so `init` keeps it. Run `slopctl merge` afterward for a full re-merge with language sections.
 - **Modified** — No automatic fix; shown as informational. Use `slopctl merge` to combine, or `slopctl update --force` to overwrite if intended.
 - **Orphaned** — No automatic fix; `update` deliberately leaves such files alone. Remove them with `slopctl remove --lang`/`--agent`, or delete them manually.
 
@@ -784,7 +784,7 @@ The provider is resolved from the `merge.provider` config key, or auto-detected 
 
 ```bash
 slopctl merge                                    # Merge using config/env provider
-slopctl merge --lang rust                        # Override detected language
+slopctl merge --lang rust                        # Limit to one installed language
 slopctl merge --agent cursor                     # Limit to one installed agent
 slopctl merge --mission "My new mission"         # Use a custom mission for the fresh template
 slopctl merge --preview                          # Write .merged sidecars instead of replacing
@@ -795,9 +795,9 @@ slopctl merge --list-models                      # List available models from th
 
 **Options:**
 
-- `--lang` / `-l` - Programming language override. Falls back to installed language detected by the FileTracker.
+- `--lang` / `-l` - Programming language override; must be installed. Falls back to every installed language.
 - `--agent` / `-a` - AI coding agent override; must be installed. Falls back to every installed agent.
-- `--mission` / `-m` - Custom mission statement for the fresh template (use `@filename` to read from a file).
+- `--mission` / `-m` - Custom mission statement for the fresh template (use `@filename` to read from a file); stored like `init --mission`, and the stored mission is used when it is left out.
 - `--preview` - Write `.merged` sidecar files instead of replacing originals
 - `--dry-run` / `-n` - Show merge candidates without calling the LLM
 - `--list-models` / `-L` - List available models from the resolved provider
@@ -968,6 +968,7 @@ slopctl config --global --set merge.model claude-sonnet-4-6
 - `agents.fallbackUri` - Fallback source for agent defaults when the primary source fails or is unreachable
 - `merge.provider` - Default LLM provider for the `merge` command (openai, anthropic, ollama, mistral)
 - `merge.model` - Default model for the `merge` command (e.g., `gpt-5.6-terra`, `claude-sonnet-5`)
+- `mission` - Mission statement for AGENTS.md; set by `init --mission` and `merge --mission`, read from the workspace configuration only
 - `models.uri` - Default model defaults source used by `models --update`
 - `models.fallbackUri` - Fallback source for model defaults when the primary source fails or is unreachable
 

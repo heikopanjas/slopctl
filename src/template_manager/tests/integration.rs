@@ -831,10 +831,9 @@ fn test_merge_dry_run_after_remove_lang() -> anyhow::Result<()>
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.remove_lang("Rust++")?;
 
-    // Merge with a different language in dry-run — should detect new files
-    fixture.merge_dry_run(Some("fake"), Some("CppScript"))?;
-
-    // Dry-run must not create the CppScript config file
+    // merge never installs a language (SPEC-36): an uninstalled --lang is an error, and nothing is written
+    let result = fixture.merge_dry_run(Some("fake"), Some("CppScript"));
+    assert!(result.is_err_and(|e| e.to_string().starts_with("Language 'CppScript' is not installed")) == true);
     assert!(workspace.path().join(".cppscript-format").exists() == false, "dry-run merge must not write new files to disk");
 
     Ok(())
@@ -1187,7 +1186,7 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
     manager.update_full(None, None, false, true)?;
     // A partial refresh for an agent that is not installed fails; the failing run must not write either.
     assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, Some("bogus"), false, true).is_err() == true);
-    manager.merge(&MergeOptions { lang: Some("Rust++"), agent: None, mission: None }, true, false, false)?;
+    manager.merge(&MergeOptions { lang: None, agent: None, mission: None }, true, false, false)?;
     manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.remove_purge(false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.status(false)?;
@@ -1280,6 +1279,16 @@ fn test_update_file_updates_md_is_rejected() -> anyhow::Result<()>
     assert!(err_force.to_string().contains("slopctl merge") == true);
     assert_eq!(fs::read_to_string(&updates)?, original, "rejected selector must not touch the file");
 
+    // The target decides (SPEC-17): a missing changelog file may be created again from its template.
+    fs::remove_file(&updates)?;
+    fixture.manager().update_partial(&["UPDATES.md".to_string()], &[], None, Some("bogus"), false, false)?;
+    assert!(updates.is_file() == true);
+
+    // A skill copy that holds a user log is protected like any other target.
+    let skill = workspace.path().join(".bogus/skills/git-workflow/SKILL.md");
+    fs::write(&skill, format!("# my notes\n{}\n- entry\n", CHANGELOG_MARKER))?;
+    let protected = fixture.manager().update_partial(&[], &["git-workflow".to_string()], None, None, true, false);
+    assert!(protected.is_err_and(|e| e.to_string().contains("holds a user-owned changelog log")) == true);
     Ok(())
 }
 
@@ -2426,7 +2435,7 @@ fn test_merge_reports_unusable_catalogs_trackers_and_files() -> anyhow::Result<(
     fs::remove_file(&tracker)?;
     fs::create_dir_all(&tracker)?;
     // Without --agent: an unreadable tracker installs nothing, which would fail before the tracker error.
-    assert!(merge(&MergeOptions { agent: None, ..merge_options() }).is_empty() == false, "an unreadable tracker");
+    assert!(merge(&MergeOptions { agent: None, lang: None, ..merge_options() }).is_empty() == false, "an unreadable tracker");
     fs::remove_dir(&tracker)?;
 
     fs::write(fixture.config_dir.path().join("templates.yml"), "version: [broken")?;
@@ -2608,9 +2617,6 @@ fn test_remove_purge_previews_and_reports_what_it_keeps() -> anyhow::Result<()>
     assert!(agents_md.is_file() == true, "a customized AGENTS.md stays without --force");
     assert!(fixture.workspace().path().join("UPDATES.md").is_file() == true, "a file with a user log stays without --force");
 
-    fs::write(&agents_md, [0xff, 0xfe])?;
-    assert!(manager.remove_purge(true, false, &mut no_answers()).is_err() == true, "AGENTS.md cannot be checked");
-    fs::write(&agents_md, "# My own project notes\n")?;
     manager.remove_purge(true, false, &mut no_answers())?;
     assert!(agents_md.exists() == false, "--force purges a customized AGENTS.md");
     Ok(())
@@ -3079,6 +3085,7 @@ fn test_init_reports_missing_or_unusable_main_templates() -> anyhow::Result<()>
     let fixture = IntegrationFixture::new()?;
     fixture.edit_catalog(|catalog| catalog.replace("main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", ""))?;
     assert!(fixture.init(Some("fake"), None).is_err_and(|e| e.to_string().contains("Missing 'main'")) == true);
+    assert!(fixture.merge_dry_run(None, None).is_err_and(|e| e.to_string().contains("Missing 'main'")) == true);
 
     let fixture = IntegrationFixture::new()?;
     fixture.edit_catalog(|catalog| catalog.replace("  source: AGENTS.md\n", "  source: 'https://github.com/user/repo/blob/main/AGENTS.md'\n"))?;
@@ -3250,9 +3257,12 @@ fn test_init_reports_unusable_trackers_and_main_files() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
     let workspace = fixture.workspace().path();
+    // An AGENTS.md slopctl never wrote is the user's: init keeps it, whatever it holds (SPEC-15).
     fs::write(workspace.join("AGENTS.md"), [0xff, 0xfe])?;
-    assert!(fixture.init(Some("fake"), Some("Rust++")).is_err() == true, "AGENTS.md is not text");
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    assert_eq!(fs::read(workspace.join("AGENTS.md"))?, vec![0xff, 0xfe]);
     fs::remove_file(workspace.join("AGENTS.md"))?;
+    fs::remove_file(workspace.join(".slopctl/tracker.yml"))?;
     crate::test_support::break_tracker(workspace);
     assert!(fixture.init(Some("fake"), Some("Rust++")).is_err() == true);
     Ok(())
@@ -3366,6 +3376,8 @@ fn test_init_installs_a_plain_main_template_with_a_mission_and_rejects_one_that_
     plain.init_with(UpdateOptions { mission: Some("Keep it simple."), ..init_options(Some("bogus"), None) })?;
     assert!(fs::read_to_string(plain.workspace().path().join("AGENTS.md"))?.contains("Keep it simple.") == true);
 
+    // Without a mission the plain template is copied as it is; one that is not text fails.
+    fs::remove_file(plain.workspace().path().join(".slopctl/config.yml"))?;
     fs::write(plain.config_dir.path().join("AGENTS.md"), [0xff, 0xfe])?;
     assert!(plain.init_force(Some("bogus"), None).is_err() == true);
     Ok(())
@@ -3690,5 +3702,113 @@ fn test_init_merges_identical_file_entries_and_skips_missing_sources() -> anyhow
     let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     assert_eq!(tracker.get_metadata(&workspace.join(".rpp.toml")).map(|meta| meta.lang.clone()), Some(vec!["Rust++".to_string()]), "one entry, owned by the language");
     assert!(workspace.join("MISSING.md").exists() == false);
+    Ok(())
+}
+
+// ── AGENTS.md from the full installed state (SPEC-15, SPEC-16, SPEC-36) ──────────
+
+#[test]
+fn test_agents_md_is_assembled_from_every_installed_language_and_the_stored_mission() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let agents_md = || fs::read_to_string(workspace.join("AGENTS.md"));
+
+    fixture.init_with(UpdateOptions { mission: Some("Keep it simple."), ..init_options(Some("fake"), Some("Rust++")) })?;
+    assert!(agents_md()?.contains("Keep it simple.") == true);
+    assert_eq!(crate::config::Config::load_workspace(&workspace)?.mission.as_deref(), Some("Keep it simple."), "a given mission is stored");
+    fixture.init_with(UpdateOptions { mission: Some("Other."), dry_run: true, force: true, ..init_options(Some("fake"), None) })?;
+    fixture.init_with(UpdateOptions { mission: Some("Keep it simple."), force: true, ..init_options(Some("fake"), None) })?;
+    assert_eq!(crate::config::Config::load_workspace(&workspace)?.mission.as_deref(), Some("Keep it simple."), "a dry run stores nothing");
+    fs::write(workspace.join(".slopctl/config.yml"), "templates: [broken")?;
+    assert!(fixture.init_force(Some("fake"), None).is_err() == true, "an unreadable workspace configuration");
+    crate::config::Config { mission: Some("Keep it simple.".to_string()), ..Default::default() }.save_workspace(&workspace)?;
+
+    // Regression (SPEC-16): the second language's fragment never arrived, and its init dropped the first.
+    fixture.init(None, Some("CppScript"))?;
+    let content = agents_md()?;
+    assert!(content.contains("## Rust++ Conventions") == true && content.contains("## CMake Conventions") == true, "{}", content);
+    assert!(content.contains("Keep it simple.") == true, "the stored mission is used again");
+
+    // Regression (SPEC-16): a forced agent install wiped the languages section.
+    fixture.init_force(Some("bogus"), None)?;
+    let content = agents_md()?;
+    assert!(content.contains("## Rust++ Conventions") == true && content.contains("## CMake Conventions") == true, "{}", content);
+    assert!(content.contains("Keep it simple.") == true);
+    Ok(())
+}
+
+#[test]
+fn test_init_keeps_an_edited_agents_md_and_points_to_merge() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    // Regression (SPEC-15): the edit keeps the template marker, which used to mean "not customized".
+    let edited = format!("{}\n# My project\n", crate::template_engine::TEMPLATE_MARKER);
+    fs::write(workspace.join("AGENTS.md"), &edited)?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.status(false)?;
+    assert!(captured.out.take().contains("AGENTS.md: exists (customized)") == true);
+    manager.init(&init_options(None, Some("CppScript")))?;
+
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, edited);
+    assert!(captured.out.take().contains("run 'slopctl merge' to bring in the sections this run adds") == true);
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    let owners = tracker.get_metadata(&workspace.join("AGENTS.md")).map(|meta| meta.lang.clone()).unwrap_or_default();
+    assert_eq!(owners, vec!["CppScript".to_string(), "Rust++".to_string()], "the kept file still records the new language");
+    Ok(())
+}
+
+#[test]
+fn test_status_reports_where_agents_md_comes_from() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+
+    fs::write(workspace.join("AGENTS.md"), "# Mine\n")?;
+    manager.status(false)?;
+    assert!(captured.out.take().contains("AGENTS.md: exists (not installed by slopctl)") == true);
+
+    fs::remove_file(workspace.join("AGENTS.md"))?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    manager.status(false)?;
+    assert!(captured.out.take().contains("AGENTS.md: exists (from template)") == true, "an assembled AGENTS.md is not customized (SPEC-15)");
+    Ok(())
+}
+
+#[test]
+fn test_assembly_drops_a_crlf_template_marker() -> anyhow::Result<()>
+{
+    // Regression (SPEC-15): the marker line of a CRLF template survived assembly.
+    let fixture = IntegrationFixture::new()?;
+    let template = fixture.config_dir.path().join("AGENTS.md");
+    fs::write(&template, fs::read_to_string(&template)?.replace('\n', "\r\n"))?;
+
+    fixture.init(Some("fake"), Some("Rust++"))?;
+
+    let content = fs::read_to_string(fixture.workspace().path().join("AGENTS.md"))?;
+    assert!(content.contains(crate::template_engine::TEMPLATE_MARKER) == false, "{}", content);
+    Ok(())
+}
+
+#[test]
+fn test_merge_without_lang_covers_every_installed_language() -> anyhow::Result<()>
+{
+    // Regression (SPEC-36): without --lang, merge left out every language file.
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+    fs::remove_file(workspace.join(".rpp.toml"))?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.merge(&MergeOptions { lang: None, agent: None, mission: None }, true, false, false)?;
+
+    assert!(captured.out.text().contains(".rpp.toml") == true, "{}", captured.out.text());
     Ok(())
 }

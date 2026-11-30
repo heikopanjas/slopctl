@@ -17,8 +17,8 @@ use crate::{
     Result,
     agent_overlay::EffectiveCatalogs,
     decision::{self, PlannedFileActionKind},
-    file_tracker::FileTracker,
-    template_engine::{self, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions, is_file_customized},
+    file_tracker::{FileStatus, FileTracker},
+    template_engine::{self, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions},
     ui::Mark,
     utils::{copy_file_with_mkdir, write_file_with_mkdir}
 };
@@ -81,6 +81,9 @@ impl TemplateManager
             }
         }
 
+        // A given mission is stored for later runs; without one the stored mission applies (SPEC-16).
+        let mission = self.mission(options.mission, options.dry_run)?;
+        let options = &UpdateOptions { mission: mission.as_deref(), ..*options };
         let config = crate::bom::TemplateConfig::load(&self.config_dir)?;
         let version = config.version;
 
@@ -212,8 +215,11 @@ impl TemplateManager
         let ctx = &resolved.context;
         let mut file_tracker = tracker?;
 
-        // Anything but a file in the way of AGENTS.md is reported by preflight.
-        let skip_agents_md = ctx.target.is_file() == true && is_file_customized(&ctx.target)? == true;
+        // AGENTS.md is regenerated from the full installed state while it is the unedited assembly
+        // slopctl wrote; local changes, or a file slopctl never wrote, are kept for 'merge' (SPEC-15,
+        // SPEC-16). A file that cannot be read counts as customized. Anything but a file in the way is
+        // reported by preflight.
+        let skip_agents_md = ctx.target.is_file() == true && file_tracker.check_modification(&ctx.target).unwrap_or(FileStatus::Modified) != FileStatus::Unmodified;
         // The resolved skills are the complete placement of the installed set after this run;
         // copies it no longer contains go (SPEC 10.2), which replaces hydration and sweeps.
         let stale = stale_skill_copies(&file_tracker, &catalog_skill_names(&catalogs.templates), &target_set(std::slice::from_ref(&resolved)));
@@ -225,7 +231,7 @@ impl TemplateManager
 
         if skip_agents_md && options.force == false
         {
-            self.ui.warn("Local AGENTS.md has been customized and will be skipped");
+            self.ui.warn("AGENTS.md has local changes and is kept; run 'slopctl merge' to bring in the sections this run adds");
             if options.dry_run == false
             {
                 self.ui.info("Other files will still be updated");
