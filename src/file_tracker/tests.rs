@@ -621,6 +621,26 @@ fn test_relative_keys_fall_back_when_the_workspace_does_not_exist() -> anyhow::R
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn test_relative_keys_resolve_a_symlinked_workspace() -> anyhow::Result<()>
+{
+    let temp_dir = TempDir::new()?;
+    let real = temp_dir.path().join("real");
+    let link = temp_dir.path().join("link");
+    fs::create_dir_all(&real)?;
+    std::os::unix::fs::symlink(&real, &link)?;
+    let file = real.join("AGENTS.md");
+    fs::write(&file, b"test")?;
+
+    let mut tracker = FileTracker::new(&link, crate::test_support::fixed_now)?;
+    tracker.record_installation(&file, "sha1".into(), 5, LANG_NONE.into(), AGENT_ALL.into(), "main".into());
+
+    assert_eq!(tracker.get_entries()[0].0, PathBuf::from("AGENTS.md"), "the prefix only matches after both sides are canonicalized");
+    assert!(tracker.is_outside_workspace(&file) == false);
+    Ok(())
+}
+
 #[test]
 fn test_calculate_sha256_reports_missing_and_unreadable_files() -> anyhow::Result<()>
 {
