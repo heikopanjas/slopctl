@@ -47,19 +47,25 @@ pub(crate) type UrlSkillNames = BTreeMap<String, Vec<String>>;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceManifest
 {
-    pub uri:        String,
+    pub uri:          String,
     #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
-    pub git_ref:    Option<String>,
+    pub git_ref:      Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path:       Option<String>,
+    pub path:         Option<String>,
     /// Commit id for git sources
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit:     Option<String>,
+    pub commit:       Option<String>,
+    /// SHA-256 over the files of a local source (`utils::hash_tree`), compared by `--verify`
+    #[serde(rename = "hash", default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    /// Defaults catalogs (`agent-defaults.yml`, `model-defaults.yml`) the source itself ships
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ships:        Vec<String>,
     /// RFC 3339 timestamp of the fetch
-    pub fetched:    String,
+    pub fetched:      String,
     /// Skill names discovered per URL-based skill source, cached under `skills/<name>/`
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub url_skills: UrlSkillNames
+    pub url_skills:   UrlSkillNames
 }
 
 impl SourceManifest
@@ -71,10 +77,19 @@ impl SourceManifest
     /// Returns an error if the manifest exists but cannot be read or parsed
     pub fn read(dir: &Path) -> Result<Option<Self>>
     {
-        let path = dir.join(SOURCE_MANIFEST_FILE);
+        Self::read_file(&dir.join(SOURCE_MANIFEST_FILE))
+    }
+
+    /// Reads a manifest stored under another name, e.g. the one of a defaults catalog
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the manifest exists but cannot be read or parsed
+    pub fn read_file(path: &Path) -> Result<Option<Self>>
+    {
         require!(path.is_file() == true, Ok(None));
         // A manifest that is a file but cannot be read is reported like an invalid one.
-        let manifest = crate::utils::read_yaml(&path).map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
+        let manifest = crate::utils::read_yaml(path).map_err(|e| anyhow::anyhow!("Invalid {}: {}", path.display(), e))?;
         Ok(Some(manifest))
     }
 
@@ -85,8 +100,24 @@ impl SourceManifest
     /// Returns an error if the file cannot be written
     pub fn write(&self, dir: &Path) -> Result<()>
     {
-        crate::utils::write_yaml(&dir.join(SOURCE_MANIFEST_FILE), self)?;
+        self.write_file(&dir.join(SOURCE_MANIFEST_FILE))
+    }
+
+    /// Writes the manifest under another name, e.g. the one of a defaults catalog
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be written
+    pub fn write_file(&self, path: &Path) -> Result<()>
+    {
+        crate::utils::write_yaml(path, self)?;
         Ok(())
+    }
+
+    /// The source this cache was fetched from
+    pub fn source(&self) -> crate::template_manager::CatalogSource<'_>
+    {
+        crate::template_manager::CatalogSource { uri: &self.uri, git_ref: self.git_ref.as_deref(), path: self.path.as_deref(), expected_id: None }
     }
 
     /// Returns true when the cache was fetched from exactly the configured source

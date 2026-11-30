@@ -9,6 +9,8 @@ use owo_colors::OwoColorize;
 use crate::{
     CatalogSource, Config, EffectiveConfig, MergeOptions, PartialHandling, Result, TemplateManager, UpdateOptions,
     cli::{Cli, Commands},
+    config::ConfiguredSource,
+    template_layer::SourceManifest,
     template_manager::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND},
     ui::Ui,
     utils::{AssumeYes, LinePrompt, Prompt}
@@ -17,20 +19,44 @@ use crate::{
 /// Default template source URL (V5 templates - agents.md standard)
 const DEFAULT_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/templates";
 
-/// A catalog source resolved from the CLI, config, or default, with its configured fallback
-///
-/// `git_ref` and `path` only apply to the template baseline; defaults catalogs leave them unset.
+/// Where a resolved catalog source comes from, in precedence order
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceOrigin
+{
+    /// `--from` on the command line
+    Given,
+    /// `<section>.uri` with its `ref` and `path`
+    Configured,
+    /// A defaults catalog the baseline template catalog ships itself (SPEC-07)
+    Baseline,
+    /// The built-in default URL
+    Default
+}
+
+/// A catalog source resolved from the CLI, config, the baseline, or the default, with its configured fallback
 struct SourceChoice
 {
-    uri:           String,
-    git_ref:       Option<String>,
-    path:          Option<String>,
-    is_configured: bool,
-    fallback:      Option<String>
+    uri:      String,
+    git_ref:  Option<String>,
+    path:     Option<String>,
+    origin:   SourceOrigin,
+    fallback: Option<String>
 }
 
 impl SourceChoice
 {
+    /// A source with neither `ref` nor `path`
+    fn plain(uri: String, origin: SourceOrigin, fallback: Option<String>) -> Self
+    {
+        Self { uri, git_ref: None, path: None, origin, fallback }
+    }
+
+    /// A source taken from config or a manifest, with its `ref` and `path`
+    fn located(source: ConfiguredSource, origin: SourceOrigin, fallback: Option<String>) -> Self
+    {
+        Self { uri: source.uri, git_ref: source.git_ref, path: source.path, origin, fallback }
+    }
+
     fn catalog(&self) -> CatalogSource<'_>
     {
         CatalogSource { uri: &self.uri, git_ref: self.git_ref.as_deref(), path: self.path.as_deref(), expected_id: None }
@@ -39,18 +65,7 @@ impl SourceChoice
     /// Source for display, e.g. `git@host:org/repo.git (path: templates, ref: develop)`
     fn display(&self) -> String
     {
-        let details: Vec<String> = [self.path.as_ref().map(|path| format!("path: {}", path)), self.git_ref.as_ref().map(|git_ref| format!("ref: {}", git_ref))]
-            .into_iter()
-            .flatten()
-            .collect();
-        if details.is_empty() == true
-        {
-            self.uri.clone()
-        }
-        else
-        {
-            format!("{} ({})", self.uri, details.join(", "))
-        }
+        self.catalog().describe()
     }
 }
 
@@ -65,12 +80,12 @@ fn resolve_source(manager: &TemplateManager, from: Option<String>) -> Result<Sou
 
     if let Some(uri) = from
     {
-        return Ok(SourceChoice { uri, git_ref: None, path: None, is_configured: false, fallback });
+        return Ok(SourceChoice::plain(uri, SourceOrigin::Given, fallback));
     }
-    Ok(match effective.baseline_source()
+    Ok(match effective.configured_source("templates")
     {
-        | Some(baseline) => SourceChoice { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path, is_configured: true, fallback },
-        | None => SourceChoice { uri: DEFAULT_SOURCE_URL.to_string(), git_ref: None, path: None, is_configured: false, fallback }
+        | Some(baseline) => SourceChoice::located(baseline, SourceOrigin::Configured, fallback),
+        | None => SourceChoice::plain(DEFAULT_SOURCE_URL.to_string(), SourceOrigin::Default, fallback)
     })
 }
 
@@ -113,21 +128,30 @@ fn with_fallback(manager: &TemplateManager, source: &SourceChoice, what: &str, p
     })
 }
 
-/// Resolves a defaults catalog source: CLI `from` > config `<command>.uri` > default URL
+/// Resolves a defaults catalog source (SPEC-07)
 ///
-/// The fallback is `<command>.fallbackUri`.
+/// Priority: CLI `from` > config `<command>.uri` with its `ref` and `path` > the file the baseline
+/// template catalog ships, fetched from the baseline's source > the default URL. The fallback is
+/// `<command>.fallbackUri`.
 fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand, from: Option<String>) -> Result<SourceChoice>
 {
     let effective = manager.effective_config()?;
-    let configured = effective.get(&format!("{}.uri", defaults.command));
     let fallback = effective.get(&format!("{}.fallbackUri", defaults.command));
-    let (uri, is_configured) = match (from, configured)
+    if let Some(uri) = from
     {
-        | (Some(uri), _) => (uri, false),
-        | (None, Some(uri)) => (uri, true),
-        | (None, None) => (defaults.default_uri.to_string(), false)
-    };
-    Ok(SourceChoice { uri, git_ref: None, path: None, is_configured, fallback })
+        return Ok(SourceChoice::plain(uri, SourceOrigin::Given, fallback));
+    }
+    if let Some(configured) = effective.configured_source(defaults.command)
+    {
+        return Ok(SourceChoice::located(configured, SourceOrigin::Configured, fallback));
+    }
+    let shipped = SourceManifest::read(&manager.config_dir).ok().flatten().filter(|manifest| manifest.ships.iter().any(|file| file == defaults.catalog.file_name));
+    Ok(match shipped
+    {
+        | Some(baseline) =>
+            SourceChoice::located(ConfiguredSource { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path }, SourceOrigin::Baseline, fallback),
+        | None => SourceChoice::plain(defaults.default_uri.to_string(), SourceOrigin::Default, fallback)
+    })
 }
 
 /// Installs a defaults catalog from its source, retrying with the fallback when the source fails
@@ -138,45 +162,35 @@ fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand
 fn install_defaults_with_fallback(manager: &TemplateManager, defaults: &DefaultsCommand, source: &SourceChoice) -> Result<()>
 {
     let what = format!("Primary {} source", defaults.label);
-    with_fallback(manager, source, &what, (defaults.install)(manager, &source.uri), &|uri| (defaults.install)(manager, uri))
+    let primary = defaults.catalog.install(manager, &source.catalog());
+    with_fallback(manager, source, &what, primary, &|uri| defaults.catalog.install(manager, &CatalogSource::uri(uri)))
 }
 
-/// Installs a missing defaults catalog after a template download
+/// Brings a defaults catalog up to date after the template catalog was fetched (SPEC-07)
 ///
-/// Tries the configured source, the configured fallback and the default URL in turn.
+/// The catalog is fetched from its source by precedence (see [`resolve_defaults_source`]), with the
+/// fallback. When a cached copy exists, a failed refresh keeps it with a warning.
 ///
 /// # Errors
 ///
-/// Returns an error if every source fails
-fn bootstrap_defaults_if_missing(manager: &TemplateManager, defaults: &DefaultsCommand, dry_run: bool) -> Result<()>
+/// Returns an error if the catalog cannot be resolved, or it is missing and cannot be fetched
+fn refresh_defaults(manager: &TemplateManager, defaults: &DefaultsCommand, dry_run: bool) -> Result<()>
 {
-    require!((defaults.installed)(manager) == false, Ok(()));
-
-    let effective = manager.effective_config()?;
-    let mut candidates: Vec<String> = ["uri", "fallbackUri"]
-        .into_iter()
-        .filter_map(|key| effective.get(&format!("{}.{}", defaults.command, key)))
-        .chain([defaults.default_uri.to_string()])
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    candidates.retain(|candidate| seen.insert(candidate.clone()) == true);
-
+    let source = resolve_defaults_source(manager, defaults, None)?;
     if dry_run == true
     {
-        manager.ui.info(&format!("Missing {}; would bootstrap from {}", defaults.file.yellow(), candidates.join(", ").yellow()));
+        manager.ui.info(&format!("Dry run: would update {} from {}", defaults.label, source.display().yellow()));
         return Ok(());
     }
-
-    for source in candidates
+    match install_defaults_with_fallback(manager, defaults, &source)
     {
-        match (defaults.install)(manager, &source)
+        | Err(e) if manager.config_dir.join(defaults.catalog.file_name).is_file() == true =>
         {
-            | Ok(()) => return Ok(()),
-            | Err(e) => manager.ui.warn(&format!("Could not bootstrap {} from {}: {}", defaults.file.yellow(), source.yellow(), e))
+            manager.ui.warn(&format!("Could not refresh {}; keeping the cached copy: {}", defaults.catalog.file_name.yellow(), e));
+            Ok(())
         }
+        | other => other
     }
-
-    Err(anyhow::anyhow!("Failed to bootstrap {}; run slopctl {} --update", defaults.file, defaults.command))
 }
 
 /// Fails with a usage message unless a catalog command was given an action
@@ -222,38 +236,43 @@ fn usage_error(ui: &Ui, message: &str, examples: &[String]) -> anyhow::Error
 /// # Errors
 ///
 /// Returns an error if a usage check or a requested step fails
-fn run_defaults_command(
-    manager: &TemplateManager, defaults: &DefaultsCommand, update: bool, list: bool, verify: bool, from: Option<String>, dry_run: bool
-) -> Result<()>
+fn run_defaults_command(manager: &TemplateManager, defaults: &DefaultsCommand, actions: CatalogActions, from: Option<String>) -> Result<()>
 {
+    let CatalogActions { update, list, verify, strict, dry_run } = actions;
+    let given = from.is_some();
     let source =
         require_catalog_action(&manager.ui, defaults.command, update, list, verify, from.as_ref()).and_then(|()| resolve_defaults_source(manager, defaults, from))?;
 
     if update == true
     {
-        if source.is_configured == true
+        match source.origin
         {
-            manager.ui.info(&format!("Using configured {} source", defaults.label));
+            | SourceOrigin::Configured => manager.ui.info(&format!("Using configured {} source", defaults.label)),
+            | SourceOrigin::Baseline => manager.ui.info(&format!("Using the {} the template catalog ships", defaults.label)),
+            | SourceOrigin::Given | SourceOrigin::Default =>
+            {}
         }
         if dry_run == true
         {
-            manager.ui.info(&format!("Dry run: would update {} from {}", defaults.label, source.uri.yellow()));
+            manager.ui.info(&format!("Dry run: would update {} from {}", defaults.label, source.display().yellow()));
             if let Some(fallback_url) = &source.fallback
             {
                 manager.ui.info(&format!("Fallback source configured: {}", fallback_url.yellow()));
             }
-            manager.ui.info(&format!("{} would be downloaded to: {}", defaults.file, manager.config_dir.join(defaults.file).display().to_string().yellow()));
+            let file = defaults.catalog.file_name;
+            manager.ui.info(&format!("{} would be downloaded to: {}", file, manager.config_dir.join(file).display().to_string().yellow()));
             manager.ui.dry_run_complete();
         }
         else
         {
-            manager.ui.info(&format!("Updating {} from {}", defaults.label, source.uri.yellow()));
+            manager.ui.info(&format!("Updating {} from {}", defaults.label, source.display().yellow()));
             install_defaults_with_fallback(manager, defaults, &source)?;
         }
     }
     if verify == true
     {
-        (defaults.verify)(manager, &source.uri)?;
+        let from = given.then(|| source.catalog());
+        defaults.catalog.verify(manager, from.as_ref(), &source.catalog(), strict)?;
     }
     if list == true
     {
@@ -402,14 +421,11 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
                         .into_iter()
                         .map(|(k, (v, origin))| {
                             // A value that has no effect says so (SPEC-02).
-                            let note = if inactive.contains(&k) == true
-                            {
-                                " (inactive: templates.uri is set in another scope or not at all)"
-                            }
-                            else
-                            {
-                                ""
-                            };
+                            let note = inactive
+                                .iter()
+                                .find(|(key, _)| *key == k)
+                                .map(|(_, uri_key)| format!(" (inactive: {} is set in another scope or not at all)", uri_key))
+                                .unwrap_or_default();
                             let shown = format!("{} {}", v.yellow(), format!("[{}]{}", origin, note).dimmed());
                             (k, shown)
                         })
@@ -443,7 +459,7 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
                 | None => global_dir.map(Config::load_global).unwrap_or_else(|| Ok(Config::default()))
             };
             other
-                .and_then(|other| Config::check_value(&key, &value, &other))
+                .and_then(|other| Config::check_value(&key, &other))
                 .and_then(|()| check_provider(manager, &key, &value))
                 .and_then(|()| load())
                 .and_then(|mut config| config.set(&key, &value).and_then(|()| save(&config)))?;
@@ -612,7 +628,7 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
         }
 
         let source = resolve_source(manager, None)?;
-        if source.is_configured == true
+        if source.origin == SourceOrigin::Configured
         {
             manager.ui.info("Using configured source");
         }
@@ -621,7 +637,7 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
         download_with_fallback(manager, &source).map_err(|e| anyhow::anyhow!("Failed to download global templates: {}", e))?;
         for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
         {
-            bootstrap_defaults_if_missing(manager, defaults, false).map_err(|e| anyhow::anyhow!("Failed to bootstrap {}: {}", defaults.label, e))?;
+            refresh_defaults(manager, defaults, false).map_err(|e| anyhow::anyhow!("Failed to fetch {}: {}", defaults.label, e))?;
         }
     }
 
@@ -639,18 +655,32 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
     manager.fetch_layers(true, dry_run).and_then(|()| manager.init(&options))
 }
 
-/// Runs `slopctl templates`: update (with defaults bootstrap and layers), then verify, then list, as requested
+/// The actions of a catalog command (`templates`, `agents`, `models`)
+#[derive(Debug, Clone, Copy)]
+struct CatalogActions
+{
+    update:  bool,
+    list:    bool,
+    verify:  bool,
+    /// `--verify` fails when the source cannot be reached (SPEC-08)
+    strict:  bool,
+    dry_run: bool
+}
+
+/// Runs `slopctl templates`: update (with the defaults catalogs and layers), then verify, then list, as requested
 ///
 /// # Errors
 ///
 /// Returns an error if a usage check or a requested step fails
-fn run_templates(manager: &TemplateManager, update: bool, list: bool, verify: bool, from: Option<String>, dry_run: bool) -> Result<()>
+fn run_templates(manager: &TemplateManager, actions: CatalogActions, from: Option<String>) -> Result<()>
 {
+    let CatalogActions { update, list, verify, strict, dry_run } = actions;
+    let given = from.is_some();
     let source = require_catalog_action(&manager.ui, "templates", update, list, verify, from.as_ref()).and_then(|()| resolve_source(manager, from))?;
 
     if update == true
     {
-        if source.is_configured == true
+        if source.origin == SourceOrigin::Configured
         {
             manager.ui.info("Using configured source");
         }
@@ -662,8 +692,8 @@ fn run_templates(manager: &TemplateManager, update: bool, list: bool, verify: bo
                 manager.ui.info(&format!("Fallback source configured: {}", fallback_url.yellow()));
             }
             manager.ui.info(&format!("Templates would be downloaded to: {}", manager.config_dir.display().to_string().yellow()));
-            bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, true)
-                .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, true))
+            refresh_defaults(manager, &AGENTS_COMMAND, true)
+                .and_then(|()| refresh_defaults(manager, &MODELS_COMMAND, true))
                 .and_then(|()| manager.fetch_layers(false, true))?;
             manager.ui.dry_run_complete();
         }
@@ -671,14 +701,15 @@ fn run_templates(manager: &TemplateManager, update: bool, list: bool, verify: bo
         {
             manager.ui.info(&format!("Updating global templates from {}", source.display().yellow()));
             download_with_fallback(manager, &source)
-                .and_then(|()| bootstrap_defaults_if_missing(manager, &AGENTS_COMMAND, false))
-                .and_then(|()| bootstrap_defaults_if_missing(manager, &MODELS_COMMAND, false))
+                .and_then(|()| refresh_defaults(manager, &AGENTS_COMMAND, false))
+                .and_then(|()| refresh_defaults(manager, &MODELS_COMMAND, false))
                 .and_then(|()| manager.fetch_layers(false, false))?;
         }
     }
     if verify == true
     {
-        manager.verify_from(&source.catalog())?;
+        let from = given.then(|| source.catalog());
+        manager.verify_from(from.as_ref(), &source.catalog(), strict)?;
     }
     if list == true
     {
@@ -708,8 +739,10 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
     match cli.command
     {
         | Commands::Init { lang, agent, mission, force, dry_run } => run_init(manager, lang.as_deref(), agent.as_deref(), mission.as_deref(), force, dry_run),
-        | Commands::Templates { update, list, verify, from, dry_run } => run_templates(manager, update, list, verify, from, dry_run),
-        | Commands::Agents { update, list, verify, from, dry_run } => run_defaults_command(manager, &AGENTS_COMMAND, update, list, verify, from, dry_run),
+        | Commands::Templates { update, list, verify, strict, from, dry_run } =>
+            run_templates(manager, CatalogActions { update, list, verify, strict, dry_run }, from),
+        | Commands::Agents { update, list, verify, strict, from, dry_run } =>
+            run_defaults_command(manager, &AGENTS_COMMAND, CatalogActions { update, list, verify, strict, dry_run }, from),
         | Commands::Remove { agent, lang, source, all, purge, force, yes, dry_run } =>
         {
             // --yes answers the confirmation; --force only widens what is deleted (SPEC-41).
@@ -763,7 +796,8 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
                 manager.update_partial(&file, &skill, lang.as_deref(), agent.as_deref(), force, dry_run)
             }
         }
-        | Commands::Models { update, list, verify, from, dry_run } => run_defaults_command(manager, &MODELS_COMMAND, update, list, verify, from, dry_run),
+        | Commands::Models { update, list, verify, strict, from, dry_run } =>
+            run_defaults_command(manager, &MODELS_COMMAND, CatalogActions { update, list, verify, strict, dry_run }, from),
         | Commands::Completions { shell } =>
         {
             let shell: clap_complete::Shell = shell.into();

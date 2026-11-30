@@ -8,14 +8,22 @@ use std::{fs, path::Path};
 
 use owo_colors::OwoColorize;
 
-use super::TemplateManager;
+use super::{CatalogSource, TemplateManager, catalog_root};
 use crate::{
     Result,
     agent_defaults::{self, AGENT_DEFAULTS_FILE},
+    git,
     github::{self, GitHub},
     model_defaults::{self, MODEL_DEFAULTS_FILE},
-    ui::{Mark, Ui}
+    template_layer::SourceManifest,
+    ui::Mark
 };
+
+/// Manifest recording where `agent-defaults.yml` was fetched from (SPEC-08)
+pub(crate) const AGENT_DEFAULTS_MANIFEST: &str = ".agent-defaults-source.yml";
+
+/// Manifest recording where `model-defaults.yml` was fetched from (SPEC-08)
+pub(crate) const MODEL_DEFAULTS_MANIFEST: &str = ".model-defaults-source.yml";
 
 /// Default agent defaults source URL
 const DEFAULT_AGENTS_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/defaults";
@@ -28,6 +36,8 @@ pub(crate) struct CatalogFile
 {
     /// File name in the config directory and in the source
     pub file_name: &'static str,
+    /// Manifest in the config directory recording the source the file was fetched from
+    pub manifest:  &'static str,
     /// Command that refreshes the catalog, named in the freshness hint
     pub command:   &'static str,
     /// Parses and validates catalog content, returning a one-line summary
@@ -36,54 +46,99 @@ pub(crate) struct CatalogFile
 
 impl CatalogFile
 {
-    /// Reads the catalog from a GitHub URL, a catalog file, or a directory containing one
+    /// Reads the catalog from a source, returning its content and, for a git source, the commit
+    ///
+    /// Sources are what template sources are (SPEC-07): a git URL (cloned at `ref`, the file in
+    /// `path`), a GitHub tree URL, or a local catalog file or directory (with `path` below it).
     ///
     /// # Errors
     ///
-    /// Returns an error if the URL is not a GitHub URL, the download fails, or the file cannot be read
-    pub fn fetch(&self, github: &GitHub, source: &str) -> Result<String>
+    /// Returns an error if the source is invalid, the clone or download fails, or the file cannot be read
+    pub fn fetch(&self, github: &GitHub, source: &CatalogSource) -> Result<(String, Option<String>)>
     {
-        if github::is_url(source) == true
+        if git::is_git_url(source.uri) == true
         {
-            let parsed = github::parse_github_url(source)
+            // Creating the checkout and cloning share one error path, as for template catalogs.
+            return tempfile::TempDir::new().map_err(anyhow::Error::from).and_then(|checkout| {
+                let commit = git::clone_shallow(source.uri, source.git_ref, checkout.path())?;
+                let file = catalog_root(checkout.path(), source.path)?.join(self.file_name);
+                let content = fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("Cannot read {} from {}: {}", self.file_name, source.uri, e))?;
+                Ok((content, Some(commit)))
+            });
+        }
+        require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to '{}'", source.uri)));
+        if github::is_url(source.uri) == true
+        {
+            require!(
+                source.path.is_none() == true,
+                Err(anyhow::anyhow!("'path' does not apply to a GitHub tree URL, which already names its directory: '{}'", source.uri))
+            );
+            let parsed = github::parse_github_url(source.uri)
                 .ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))?;
-            return github.download_text(&github.raw_file_url(&parsed, self.file_name)).map_err(|e| anyhow::anyhow!("Failed to download {}: {}", self.file_name, e));
+            let content =
+                github.download_text(&github.raw_file_url(&parsed, self.file_name)).map_err(|e| anyhow::anyhow!("Failed to download {}: {}", self.file_name, e))?;
+            return Ok((content, None));
         }
 
-        let source_path = Path::new(source);
-        let path = if source_path.is_file() == true
+        let root = catalog_root(Path::new(source.uri), source.path)?;
+        let path = if root.is_file() == true
         {
-            source_path.to_path_buf()
+            root
         }
         else
         {
-            source_path.join(self.file_name)
+            root.join(self.file_name)
         };
-        fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))
+        let content = fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))?;
+        Ok((content, None))
     }
 
-    /// Validates the catalog from `source` and writes it into `config_dir`
+    /// Validates the catalog from `source`, writes it into the config directory and records its source
     ///
     /// # Errors
     ///
     /// Returns an error if the source cannot be fetched, is invalid, or cannot be written
-    pub fn install(&self, ui: &Ui, github: &GitHub, config_dir: &Path, source: &str) -> Result<()>
+    pub fn install(&self, manager: &TemplateManager, source: &CatalogSource) -> Result<()>
     {
-        ui.info(&format!("Fetching {} from {}", self.file_name.yellow(), source.yellow()));
-        let content = self.fetch(github, source)?;
+        manager.ui.info(&format!("Fetching {} from {}", self.file_name.yellow(), source.describe().yellow()));
+        let (content, commit) = self.fetch(&manager.github, source)?;
         (self.validate)(&content)?;
-        fs::create_dir_all(config_dir).and_then(|()| fs::write(config_dir.join(self.file_name), content))?;
-        Ok(())
+        let config_dir = &manager.config_dir;
+        let manifest = SourceManifest {
+            uri: source.uri.to_string(),
+            git_ref: source.git_ref.map(str::to_string),
+            path: source.path.map(str::to_string),
+            commit,
+            fetched: (manager.now)(),
+            ..Default::default()
+        };
+        // Writing the catalog and its manifest fail only together (a read-only cache); one error path.
+        fs::create_dir_all(config_dir)
+            .and_then(|()| fs::write(config_dir.join(self.file_name), content))
+            .map_err(anyhow::Error::from)
+            .and_then(|()| manifest.write_file(&config_dir.join(self.manifest)))
+    }
+
+    /// The source the installed catalog was fetched from, when its manifest records one
+    pub fn recorded_source(&self, config_dir: &Path) -> Option<SourceManifest>
+    {
+        SourceManifest::read_file(&config_dir.join(self.manifest)).ok().flatten()
     }
 
     /// Checks that the installed catalog is valid and matches its source
     ///
+    /// Without `from`, the catalog is compared with the source it was fetched from, noting when that
+    /// is not the `configured` one (SPEC-08). An unreachable source is a warning unless `strict`.
+    ///
     /// # Errors
     ///
     /// Returns an error naming the first issue found
-    pub fn verify(&self, ui: &Ui, github: &GitHub, config_dir: &Path, source: &str) -> Result<()>
+    pub fn verify(&self, manager: &TemplateManager, from: Option<&CatalogSource>, configured: &CatalogSource, strict: bool) -> Result<()>
     {
-        match self.check(ui, github, config_dir, source)
+        let ui = &manager.ui;
+        let recorded = self.recorded_source(&manager.config_dir);
+        let source = super::verify::verification_source(ui, from, recorded.as_ref().map(SourceManifest::source), configured);
+        match self.check(manager, &source, strict)
         {
             | Ok(()) =>
             {
@@ -100,15 +155,26 @@ impl CatalogFile
     }
 
     /// Runs the verification steps, stopping at the first issue
-    fn check(&self, ui: &Ui, github: &GitHub, config_dir: &Path, source: &str) -> std::result::Result<(), String>
+    fn check(&self, manager: &TemplateManager, source: &CatalogSource, strict: bool) -> std::result::Result<(), String>
     {
+        let ui = &manager.ui;
         ui.info(&format!("{} YAML", self.file_name));
-        let local = fs::read_to_string(config_dir.join(self.file_name)).map_err(|e| format!("cannot read local {}: {}", self.file_name, e))?;
+        let local = fs::read_to_string(manager.config_dir.join(self.file_name)).map_err(|e| format!("cannot read local {}: {}", self.file_name, e))?;
         let summary = (self.validate)(&local).map_err(|e| format!("local {} is invalid: {}", self.file_name, e))?;
         ui.item(Mark::Ok, &summary);
 
         ui.info("Source freshness");
-        let remote = self.fetch(github, source).map_err(|e| format!("cannot fetch source {}: {}", self.file_name, e))?;
+        let remote = match self.fetch(&manager.github, source)
+        {
+            | Ok((remote, _)) => remote,
+            // The network may be down; only --strict makes an unreachable source an issue (SPEC-08).
+            | Err(e) if strict == false =>
+            {
+                ui.item(Mark::Warn, &format!("could not compare with source {}: {}", source.describe(), e));
+                return Ok(());
+            }
+            | Err(e) => return Err(format!("cannot fetch source {}: {}", self.file_name, e))
+        };
         (self.validate)(&remote).map_err(|e| format!("source {} is invalid: {}", self.file_name, e))?;
         require!(local == remote, Err(format!("local {} differs from source; run slopctl {} --update", self.file_name, self.command)));
         ui.item(Mark::Ok, "local catalog matches source");
@@ -119,6 +185,7 @@ impl CatalogFile
 /// The agent defaults catalog in the config directory
 const AGENT_CATALOG: CatalogFile = CatalogFile {
     file_name: AGENT_DEFAULTS_FILE,
+    manifest:  AGENT_DEFAULTS_MANIFEST,
     command:   "agents",
     validate:  |content| {
         agent_defaults::parse_agent_catalog(content)
@@ -129,6 +196,7 @@ const AGENT_CATALOG: CatalogFile = CatalogFile {
 /// The model defaults catalog in the config directory
 const MODEL_CATALOG: CatalogFile = CatalogFile {
     file_name: MODEL_DEFAULTS_FILE,
+    manifest:  MODEL_DEFAULTS_MANIFEST,
     command:   "models",
     validate:  |content| {
         model_defaults::parse_model_catalog(content)
@@ -138,24 +206,6 @@ const MODEL_CATALOG: CatalogFile = CatalogFile {
 
 impl TemplateManager
 {
-    /// Returns true if the global agent defaults catalog exists
-    pub fn has_agent_defaults(&self) -> bool
-    {
-        self.config_dir.join(AGENT_DEFAULTS_FILE).exists()
-    }
-
-    /// Downloads or copies agent defaults from a source
-    ///
-    /// Supports the same source forms as templates: GitHub URL or local path.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the source cannot be read, copied, downloaded, or parsed.
-    pub fn download_or_copy_agent_defaults(&self, source: &str) -> Result<()>
-    {
-        AGENT_CATALOG.install(&self.ui, &self.github, &self.config_dir, source)
-    }
-
     /// List known agent defaults
     ///
     /// # Errors
@@ -192,38 +242,6 @@ impl TemplateManager
         Ok(())
     }
 
-    /// Verify local agent defaults for YAML validity and source freshness
-    ///
-    /// # Arguments
-    ///
-    /// * `source` - URL or local path used as the agent defaults source
-    ///
-    /// # Errors
-    ///
-    /// Returns an error summarising the number of issues found.
-    pub fn verify_agents(&self, source: &str) -> Result<()>
-    {
-        AGENT_CATALOG.verify(&self.ui, &self.github, &self.config_dir, source)
-    }
-
-    /// Returns true if the global model defaults catalog exists
-    pub fn has_model_defaults(&self) -> bool
-    {
-        self.config_dir.join(MODEL_DEFAULTS_FILE).exists()
-    }
-
-    /// Downloads or copies model defaults from a source
-    ///
-    /// Supports the same source forms as templates: GitHub URL or local path.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the source cannot be read, copied, downloaded, or parsed.
-    pub fn download_or_copy_model_defaults(&self, source: &str) -> Result<()>
-    {
-        MODEL_CATALOG.install(&self.ui, &self.github, &self.config_dir, source)
-    }
-
     /// List known model defaults from the catalog
     ///
     /// # Errors
@@ -253,57 +271,34 @@ impl TemplateManager
 
         Ok(())
     }
-
-    /// Verify local model defaults for YAML validity and source freshness
-    ///
-    /// # Arguments
-    ///
-    /// * `source` - URL or local path used as the model defaults source
-    ///
-    /// # Errors
-    ///
-    /// Returns an error summarising the number of issues found.
-    pub fn verify_models(&self, source: &str) -> Result<()>
-    {
-        MODEL_CATALOG.verify(&self.ui, &self.github, &self.config_dir, source)
-    }
 }
 
 /// A defaults catalog with its own `--update`/`--verify`/`--list` command (`agents`, `models`)
 pub(crate) struct DefaultsCommand
 {
-    /// Command name, also the config key prefix (`agents.uri`, `agents.fallbackUri`)
+    /// Command name, also the config section (`agents.uri`, `agents.ref`, `agents.fallbackUri`)
     pub(crate) command:     &'static str,
     /// Human-readable name, e.g. `agent defaults`
     pub(crate) label:       &'static str,
-    /// Catalog file in the template cache
-    pub(crate) file:        &'static str,
     pub(crate) default_uri: &'static str,
-    pub(crate) installed:   fn(&TemplateManager) -> bool,
-    pub(crate) install:     fn(&TemplateManager, &str) -> Result<()>,
-    pub(crate) verify:      fn(&TemplateManager, &str) -> Result<()>,
+    /// The catalog file, its manifest, fetching and verification
+    pub(crate) catalog:     &'static CatalogFile,
     pub(crate) list:        fn(&TemplateManager) -> Result<()>
 }
 
 pub(crate) const AGENTS_COMMAND: DefaultsCommand = DefaultsCommand {
     command:     "agents",
     label:       "agent defaults",
-    file:        AGENT_DEFAULTS_FILE,
     default_uri: DEFAULT_AGENTS_SOURCE_URL,
-    installed:   TemplateManager::has_agent_defaults,
-    install:     TemplateManager::download_or_copy_agent_defaults,
-    verify:      TemplateManager::verify_agents,
+    catalog:     &AGENT_CATALOG,
     list:        TemplateManager::list_agents
 };
 
 pub(crate) const MODELS_COMMAND: DefaultsCommand = DefaultsCommand {
     command:     "models",
     label:       "model defaults",
-    file:        MODEL_DEFAULTS_FILE,
     default_uri: DEFAULT_MODELS_SOURCE_URL,
-    installed:   TemplateManager::has_model_defaults,
-    install:     TemplateManager::download_or_copy_model_defaults,
-    verify:      TemplateManager::verify_models,
+    catalog:     &MODEL_CATALOG,
     list:        TemplateManager::list_models_catalog
 };
 

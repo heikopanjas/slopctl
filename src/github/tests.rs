@@ -1,16 +1,6 @@
 use super::*;
 
 #[test]
-fn test_is_github_url()
-{
-    assert!(is_github_url("https://github.com/user/repo") == true);
-    assert!(is_github_url("http://github.com/user/repo") == true);
-    assert!(is_github_url("https://gitlab.com/user/repo") == false);
-    assert!(is_github_url("user/repo") == false);
-    assert!(is_github_url("local-path/file.md") == false);
-}
-
-#[test]
 fn test_is_url()
 {
     assert!(is_url("https://example.com") == true);
@@ -539,5 +529,24 @@ fn test_discover_skills_at_names_a_repository_root_skill_from_its_frontmatter() 
     fs::remove_file(repo_root.join("SKILL.md"))?;
     let names: Vec<String> = discover_skills_at(&repo_root, &url, "x", &ui).into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, vec!["nested".to_string()], "a repository root without its own SKILL.md lists its skill directories");
+    Ok(())
+}
+
+#[test]
+fn test_latest_commit_reads_the_newest_commit_of_a_directory() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let github = crate::test_support::mock_github(&server);
+    let url = parse_github_url("https://github.com/user/repo/tree/main/templates").ok_or_else(|| anyhow::anyhow!("not a GitHub URL"))?;
+    let mut commits = |body: &str| server.mock("GET", "/repos/user/repo/commits?sha=main&path=templates&per_page=1").with_body(body).create();
+
+    let found = commits(r#"[{"sha": "abc123", "commit": {}}]"#);
+    assert_eq!(github.latest_commit(&url)?, "abc123");
+    found.remove();
+    let none = commits("[]");
+    assert!(github.latest_commit(&url).is_err_and(|e| e.to_string().contains("no commit on main touches 'templates'")) == true);
+    none.remove();
+    let _garbage = commits("not json");
+    assert!(github.latest_commit(&url).is_err() == true);
     Ok(())
 }

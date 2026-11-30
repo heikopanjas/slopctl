@@ -386,10 +386,11 @@ slopctl templates --update --verify --list
 
 **Options:**
 
-- `--update` / `-u` - Download or update global templates from source
+- `--update` / `-u` - Download or update global templates from source; also refreshes `agent-defaults.yml` and `model-defaults.yml` from their sources (see [Configuration](#config---manage-configuration))
 - `--verify` / `-V` - Validate the local template catalog (YAML structure, local file integrity, source freshness). Returns non-zero exit code if any issue is found (useful for CI).
+- `--strict` - With `--verify`: fail when the source cannot be reached, instead of warning
 - `--list` / `-l` - Show available agents, languages, and skills
-- `--from` / `-f` - Path or URL used by `--update` (download source) and `--verify` (freshness check)
+- `--from` / `-f` - Path or URL used by `--update` (download source) and `--verify` (freshness check). Without it, `--verify` compares with the source the cache was fetched from and notes when that is not the configured one
 - `--dry-run` / `-n` - Preview what would be downloaded (requires `--update`)
 
 At least one of `--update`, `--verify`, or `--list` is required. All three can be combined; execution order is `--update` → `--verify` → `--list`.
@@ -439,7 +440,7 @@ slopctl templates --update --verify --list
   - **Local file integrity** – every non-URL `source` file referenced in `templates.yml` must exist in the local cache
   - **Template layers** – per configured layer: fetched and in sync with its config, id and version match, file integrity, and freshness (git layers compare the fetched commit with the remote); then every baseline item a layer overrides is listed
   - **Agent catalogs** – every agent is known to both `templates.yml` and `agent-defaults.yml`; overlay agents are checked
-  - **Source freshness** – fetches `templates.yml` from the configured source and compares it with the local copy; a mismatch recommends `slopctl templates --update`
+  - **Source freshness** – compares the cache with its source: git sources by commit, GitHub tree URLs by the newest commit of the catalog folder, local folders by a hash over every file, so any changed file counts; a mismatch recommends `slopctl templates --update`. An unreachable source is a warning, or an issue with `--strict`
 
 **Note:** Run `templates --update` first to download templates before using `init` to set up a project.
 
@@ -461,14 +462,14 @@ slopctl agents --update --verify --list
 **Options:**
 
 - `--update` / `-u` - Download or update global agent defaults from source
-- `--verify` / `-V` - Validate local `agent-defaults.yml` and compare it with the configured source
+- `--verify` / `-V` - Validate local `agent-defaults.yml` and compare it with the source it was fetched from (or `--from`); `--strict` fails when the source cannot be reached
 - `--list` / `-l` - Show known agents and their default prompt, skill, and marker paths; [overlay agents](#adding-a-custom-agent) are included and show their origin
 - `--from` / `-f` - Path or URL used by `--update` and `--verify`
 - `--dry-run` / `-n` - Preview what would be downloaded (requires `--update`)
 
 At least one of `--update`, `--verify`, or `--list` is required. All three can be combined; execution order is `--update` → `--verify` → `--list`.
 
-`templates --update` bootstraps `agent-defaults.yml` only when it is missing. After that, use `agents --update` to update agent defaults independently from templates.
+`templates --update` refreshes `agent-defaults.yml` too. Its source is `agents.uri` when set, else the copy the template catalog ships (if it ships one), else the default slopctl-starter catalog. `agents --update` refreshes it on its own.
 
 ### `init` - Initialize Agent Instructions and Skills
 
@@ -886,12 +887,12 @@ slopctl models --list
 **Options:**
 
 - `--update` / `-u` - Download or update global model defaults from source
-- `--verify` / `-V` - Validate local `model-defaults.yml` and compare it with the configured source
+- `--verify` / `-V` - Validate local `model-defaults.yml` and compare it with the source it was fetched from (or `--from`); `--strict` fails when the source cannot be reached
 - `--list` / `-l` - Show known providers, their default models, and endpoints (from the catalog, no live API calls)
 - `--from` / `-f` - Path or URL used by `--update` and `--verify`
 - `--dry-run` / `-n` - Preview what would be downloaded (requires `--update`)
 
-`templates --update` bootstraps `model-defaults.yml` only when it is missing; `slopctl models --update` refreshes an existing one, and `slopctl models --list` shows it.
+`templates --update` refreshes `model-defaults.yml` too, by the same precedence as the agent defaults; `slopctl models --update` refreshes it on its own, and `slopctl models --list` shows it.
 
 ### `config` - Manage Configuration
 
@@ -921,7 +922,7 @@ slopctl config --global --delete <k>  # Delete from global configuration
 
 Configuration keys follow the convention `<command>.<parameter>`, e.g. `templates.uri` configures the `templates` command and `merge.provider` configures the `merge` command.
 
-`templates.uri`, `templates.fallbackUri`, `agents.uri`, and `agents.fallbackUri` accept either a remote URL or a local filesystem path, so the same key works for `https://github.com/...` sources and local catalog directories. `templates.uri` and template layers also accept git URLs (see [Adding Template Systems](#adding-template-systems-layers)).
+Every `uri` and `fallbackUri` key accepts a GitHub tree URL, a git URL, or a local filesystem path. Git sources take a `ref`, and every source can take a `path` below it (see [Adding Template Systems](#adding-template-systems-layers)).
 
 **Examples:**
 
@@ -981,15 +982,17 @@ slopctl config --global --set merge.model claude-sonnet-4-6
 - `templates.layers.<id>.uri` - Source of template layer `<id>` (local path, GitHub tree URL, or git URL); setting it for a new id appends the layer
 - `templates.layers.<id>.ref` - Branch or tag of a git layer (default: the remote's default branch)
 - `templates.layers.<id>.path` - Subdirectory of the repository or folder that holds the layer's `templates.yml`
-- `agents.uri` - Default agent defaults source used by `agents --update`; also used by `templates --update` when bootstrapping missing agent defaults
+- `agents.uri` - Agent defaults source (GitHub tree URL, git URL, or local file or folder) used by `agents --update` and `templates --update`
 - `agents.fallbackUri` - Fallback source for agent defaults when the primary source fails or is unreachable
+- `agents.ref`, `agents.path` - Branch or tag of a git `agents.uri`, and the folder holding `agent-defaults.yml`; read from the same config scope as `agents.uri`
 - `merge.provider` - Default LLM provider for the `merge` command (openai, anthropic, ollama, mistral)
 - `merge.model` - Default model for the `merge` command (e.g., `gpt-5.6-terra`, `claude-sonnet-5`)
 - `mission` - Mission statement for AGENTS.md; set by `init --mission` and `merge --mission`, read from the workspace configuration only
 
-A configuration file that exists but is not valid YAML, or contains a key slopctl does not know (usually a typo), stops every command that reads it, with an error naming the file; slopctl never falls back to its defaults silently. `config --set` checks a value before storing it: `agents.*` and `models.*` sources take a local path or a GitHub tree URL, a layer id may exist in only one scope, and `merge.provider` must be a provider of `model-defaults.yml` once that file exists. `config --list` marks `templates.ref` and `templates.path` as inactive when they are set in a scope that does not set `templates.uri`.
-- `models.uri` - Default model defaults source used by `models --update`
+A configuration file that exists but is not valid YAML, or contains a key slopctl does not know (usually a typo), stops every command that reads it, with an error naming the file; slopctl never falls back to its defaults silently. `config --set` checks a value before storing it: a layer id may exist in only one scope, and `merge.provider` must be a provider of `model-defaults.yml` once that file exists. `config --list` marks a `ref` or `path` of `templates`, `agents` or `models` as inactive when it is set in a scope that does not set that section's `uri`.
+- `models.uri` - Model defaults source used by `models --update` and `templates --update`
 - `models.fallbackUri` - Fallback source for model defaults when the primary source fails or is unreachable
+- `models.ref`, `models.path` - Branch or tag of a git `models.uri`, and the folder holding `model-defaults.yml`
 
 **Configuration File Locations:**
 
@@ -1010,7 +1013,7 @@ Consumer commands (`templates --update`, `agents --update`, `models --update`, `
 - If primary source fails and `templates.fallbackUri` is configured, automatically tries the fallback
 - `templates --update` also fetches every configured template layer; `init` fetches layers that were never fetched or whose configuration changed
 - Template layers are not shadowed per key: global layers come first, then workspace layers; the same id in both scopes is an error
-- If missing during `templates --update`, `agent-defaults.yml` (and `model-defaults.yml`) is bootstrapped from `agents.uri` (`models.uri`), then its configured fallback, then the default `slopctl-starter` catalog
+- `templates --update` refreshes `agent-defaults.yml` (and `model-defaults.yml`) from `agents.uri` (`models.uri`) with its fallback, else from the copy the template catalog ships, else from the default `slopctl-starter` catalog; when that fails and a cached copy exists, the copy is kept with a warning
 - Empty configuration file is valid (all defaults used)
 - `--list` (without `--global`) annotates each key with `[workspace]` or `[global]` to show its origin
 

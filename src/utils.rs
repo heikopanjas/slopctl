@@ -156,6 +156,39 @@ pub fn normalize_path(path: &Path) -> PathBuf
     normalized
 }
 
+/// SHA-256 over every file below `dir`: each relative path (with `/`) and content, in path order
+///
+/// Records the state of a local catalog, so `--verify` notices a change to any of its files (SPEC-08).
+///
+/// # Errors
+///
+/// Returns an error if the directory or a file cannot be read
+pub fn hash_tree(dir: &Path) -> Result<String>
+{
+    use sha2::{Digest, Sha256};
+
+    let mut files = Vec::new();
+    let mut hasher = Sha256::new();
+    // A file listed a moment ago can be read; listing and reading share one error path.
+    collect_files_recursive(dir, &mut files).and_then(|()| {
+        let mut entries: Vec<(String, &PathBuf)> =
+            files.iter().map(|file| (file.strip_prefix(dir).unwrap_or(file).to_string_lossy().replace('\\', "/"), file)).collect();
+        entries.sort();
+        entries
+            .into_iter()
+            .try_for_each(|(relative, file)| {
+                fs::read(file).map(|content| {
+                    hasher.update(relative.as_bytes());
+                    hasher.update([0]);
+                    hasher.update(content);
+                    hasher.update([0]);
+                })
+            })
+            .map_err(anyhow::Error::from)
+    })?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// Resolves a path through the filesystem, or returns it unchanged when that fails
 ///
 /// Only for the identity of a directory such as the workspace, spelled differently through a

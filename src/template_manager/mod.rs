@@ -340,11 +340,6 @@ impl TemplateManager
     }
 }
 
-/// Fails with an actionable message when `config_dir` holds no `templates.yml`
-///
-/// # Errors
-///
-/// Returns an error naming `slopctl templates --update`
 /// The workspace for a command run in `start`: the nearest directory at or above it holding `.slopctl/`
 ///
 /// The search stops at the git root (a directory holding `.git`) and at `home`, both included,
@@ -366,6 +361,11 @@ pub(crate) fn find_workspace_root(start: &Path, home: &Path) -> PathBuf
     start.to_path_buf()
 }
 
+/// Fails with an actionable message when `config_dir` holds no `templates.yml`
+///
+/// # Errors
+///
+/// Returns an error naming `slopctl templates --update`
 pub(crate) fn require_global_templates(config_dir: &Path) -> Result<()>
 {
     require!(
@@ -380,7 +380,7 @@ pub(crate) fn require_global_templates(config_dir: &Path) -> Result<()>
 /// `uri` is a local path, a GitHub tree URL, or a git URL; `ref` (git only) and `path` select a
 /// branch/tag and the subdirectory holding `templates.yml`. Layers also carry the id their
 /// `templates.yml` must declare.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogSource<'a>
 {
     pub uri:         &'a str,
@@ -402,14 +402,31 @@ impl<'a> CatalogSource<'a>
     {
         Self { uri: &spec.uri, git_ref: spec.git_ref.as_deref(), path: spec.path.as_deref(), expected_id: Some(&spec.id) }
     }
+
+    /// The source for display, e.g. `git@host:org/repo.git (path: templates, ref: develop)`
+    pub fn describe(&self) -> String
+    {
+        let details: Vec<String> =
+            [self.path.map(|path| format!("path: {}", path)), self.git_ref.map(|git_ref| format!("ref: {}", git_ref))].into_iter().flatten().collect();
+        if details.is_empty() == true
+        {
+            self.uri.to_string()
+        }
+        else
+        {
+            format!("{} ({})", self.uri, details.join(", "))
+        }
+    }
 }
 
 /// Fetches a template catalog from `source` into `dest`, replacing its previous content
 ///
 /// The catalog is staged in a sibling directory and swapped in only after the fetch succeeded,
 /// so a failed fetch leaves the old cache intact and files dropped upstream do not linger.
-/// Agent and model defaults and the legacy tracker have their own update paths and are carried
-/// over when the new catalog does not ship them. Every fetch writes a [`SourceManifest`].
+/// Agent and model defaults and the legacy tracker have their own update paths. In the baseline
+/// cache they are always carried over, so the copy a baseline ships never replaces one from
+/// `agents.uri` (refreshing them is `refresh_defaults`' job, SPEC-07); a layer's own
+/// `agent-defaults.yml` replaces its cached one. Every fetch writes a [`SourceManifest`].
 /// `manager` supplies the output sink, GitHub access and clock.
 ///
 /// # Errors
@@ -439,9 +456,9 @@ pub(crate) fn fetch_catalog(manager: &TemplateManager, source: &CatalogSource, d
     // Copying a file that exists into the fresh staging directory cannot fail on its own, and neither
     // can creating the cache directory (empty on a first fetch) once its parent exists, or a rename
     // between sibling directories; all share the error path of creating the retired directory.
-    let _retired = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE, file_tracker::LEGACY_TRACKER_FILE]
+    let _retired = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE, defaults::AGENT_DEFAULTS_MANIFEST, defaults::MODEL_DEFAULTS_MANIFEST, file_tracker::LEGACY_TRACKER_FILE]
         .into_iter()
-        .filter(|name| dest.join(name).is_file() == true && staging.path().join(name).exists() == false)
+        .filter(|name| dest.join(name).is_file() == true && (source.expected_id.is_none() == true || staging.path().join(name).exists() == false))
         .try_for_each(|name| fs::copy(dest.join(name), staging.path().join(name)).map(drop))
         .and_then(|()| fs::create_dir_all(dest))
         .and_then(|()| tempfile::Builder::new().prefix(".slopctl-retired-").tempdir_in(&parent))
@@ -497,21 +514,32 @@ fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &
             .ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))?;
         ui.info(&format!("Downloading {}/{} (branch: {})...", parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow()));
         // URL skills from the same repository reuse the tarball the catalog came from.
-        (None, tarballs.repo_root(github, &RepoTarballKey::from_github_url(&parsed))?.to_path_buf(), Some(parsed.path.as_str()))
+        let root = tarballs.repo_root(github, &RepoTarballKey::from_github_url(&parsed))?.to_path_buf();
+        // The newest commit of the catalog directory lets --verify notice any changed file; without it
+        // (e.g. rate limited) --verify reports the freshness as unknown (SPEC-08).
+        (github.latest_commit(&parsed).ok(), root, Some(parsed.path.as_str()))
     }
     else
     {
         require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to the local path '{}'", source.uri)));
         (None, PathBuf::from(source.uri), source.path)
     };
-    let config = copy_validated_catalog(ui, &catalog_root(&root, path)?, dest, source.uri)?;
+    let catalog = catalog_root(&root, path)?;
+    // Only a local source is hashed; git and GitHub sources are identified by their commit. A
+    // catalog that was just copied can be hashed, so both share the copy's error path.
+    let local = git::is_git_url(source.uri) == false && github::is_url(source.uri) == false;
+    let (config, content_hash) = copy_validated_catalog(ui, &catalog, dest, source.uri)
+        .and_then(|config| local.then(|| crate::utils::hash_tree(&catalog)).transpose().map(|hash| (config, hash)))?;
     let url_skills = cache_url_skills(manager, dest, &mut tarballs, &config)?;
+    let ships = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE].into_iter().filter(|name| catalog.join(name).is_file() == true).map(str::to_string).collect();
 
     SourceManifest {
         uri: source.uri.to_string(),
         git_ref: source.git_ref.map(str::to_string),
         path: source.path.map(str::to_string),
         commit,
+        content_hash,
+        ships,
         fetched: (manager.now)(),
         url_skills
     }

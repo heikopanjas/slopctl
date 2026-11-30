@@ -164,6 +164,24 @@ impl GitHub
         self.get_bytes_with_retry(&self.repo_tarball_url(owner, repo, branch), Some("application/vnd.github+json"))
     }
 
+    /// Returns the id of the newest commit on the URL's branch that changed its path
+    ///
+    /// One REST call; `templates --update` records it so `--verify` notices any changed file of a
+    /// catalog in a GitHub directory (SPEC-08).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request fails, the reply is not a commit list, or no commit touched the path
+    pub fn latest_commit(&self, url: &GitHubUrl) -> Result<String>
+    {
+        let api = format!("{}/repos/{}/{}/commits?sha={}&path={}&per_page=1", self.api_base, url.owner, url.repo, url.branch, url.path);
+        self.get_bytes_with_retry(&api, Some("application/vnd.github+json"))
+            .and_then(|bytes| serde_json::from_slice::<Vec<CommitRef>>(&bytes).map_err(anyhow::Error::from))
+            .and_then(|commits| {
+                commits.into_iter().next().map(|commit| commit.sha).ok_or_else(|| anyhow::anyhow!("no commit on {} touches '{}'", url.branch, url.path))
+            })
+    }
+
     /// Downloads a UTF-8 text file
     ///
     /// # Errors
@@ -412,10 +430,11 @@ pub struct GitHubUrl
     pub path:   String
 }
 
-/// Check if a string is a GitHub URL (full URL, not shorthand)
-pub fn is_github_url(source: &str) -> bool
+/// One entry of the GitHub commit list; only its id is used
+#[derive(serde::Deserialize)]
+struct CommitRef
 {
-    source.starts_with("https://github.com/") || source.starts_with("http://github.com/")
+    sha: String
 }
 
 /// Check if a source string is any URL (http/https)
