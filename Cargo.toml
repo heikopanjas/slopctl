@@ -1,6 +1,6 @@
 [package]
 name = "slopctl"
-version = "25.0.1"
+version = "25.1.0"
 edition = "2024"
 license = "MIT"
 homepage = "https://slopctl.me"

@@ -13,7 +13,7 @@ use crate::{
     Result, agent_defaults,
     agent_overlay::EffectiveCatalogs,
     config::EffectiveConfig,
-    file_tracker::{FileStatus, FileTracker, Provenance},
+    file_tracker::{FileMetadata, FileStatus, FileTracker, Owner, Provenance},
     llm::ChatMessage,
     template_engine::{self, AGENTS_MD},
     template_layer::{self, SourceManifest},
@@ -39,15 +39,18 @@ enum IssueKind
     /// Tracked at an absolute path outside the workspace by an older slopctl (informational)
     OutsideWorkspace,
     /// A file slopctl did not install sits at a target the catalog provides (informational)
-    UntrackedFile
+    UntrackedFile,
+    /// The catalog provides the file for owners its tracker entry does not record, so `remove
+    /// --lang`/`--agent` would skip it; carries only the missing owners
+    MissingOwners(Provenance)
 }
 
 impl IssueKind
 {
-    /// True for problems doctor can fix (missing files, leftover markers); the others are informational
+    /// True for problems doctor can fix (missing files, leftover markers, missing owners); the others are informational
     fn is_error(&self) -> bool
     {
-        matches!(self, Self::MissingFile | Self::UnmergedTemplate)
+        matches!(self, Self::MissingFile | Self::UnmergedTemplate | Self::MissingOwners(_))
     }
 
     /// Report label, e.g. `Missing:`
@@ -61,7 +64,8 @@ impl IssueKind
             | Self::OrphanedFile(_) => "Orphaned:",
             | Self::UnownedFile => "Unowned:",
             | Self::OutsideWorkspace => "Outside:",
-            | Self::UntrackedFile => "Untracked:"
+            | Self::UntrackedFile => "Untracked:",
+            | Self::MissingOwners(_) => "Owners:"
         }
     }
 
@@ -77,7 +81,13 @@ impl IssueKind
             | Self::OrphanedFile(None) => "(no longer provided by the templates)".to_string(),
             | Self::UnownedFile => "(no longer provided, and no language or agent owns it; delete it manually)".to_string(),
             | Self::OutsideWorkspace => "(tracked outside the workspace by an older slopctl; it is refreshed but never deleted)".to_string(),
-            | Self::UntrackedFile => "(not installed by slopctl; 'slopctl update --force' replaces it, 'slopctl merge' combines it)".to_string()
+            | Self::UntrackedFile => "(not installed by slopctl; 'slopctl update --force' replaces it, 'slopctl merge' combines it)".to_string(),
+            | Self::MissingOwners(missing) =>
+            {
+                let names: Vec<String> =
+                    missing.lang.iter().map(|name| format!("language '{}'", name)).chain(missing.agent.iter().map(|name| format!("agent '{}'", name))).collect();
+                format!("(its tracker entry does not record {} as {}, so 'slopctl remove' would skip it)", names.join(", "), plural(names.len(), "an owner", "owners"))
+            }
         }
     }
 }
@@ -120,13 +130,14 @@ impl TemplateManager
     /// Scans all FileTracker entries for the current workspace and reports missing files, files
     /// with an unmerged template marker, and files modified since install (informational). With
     /// a template cache, it also reports orphaned files, untracked files at catalog targets,
-    /// installed languages or agents the catalog lost, and agents detected but not installed;
+    /// installed languages or agents the catalog lost, agents detected but not installed, and
+    /// provided files whose tracker entry lacks an owner the catalog provides them for;
     /// configured layers that are not fetched and a backed-up tracker are reported too.
     /// When `smart` is true, also runs AI-assisted linting of AGENTS.md.
     ///
     /// # Arguments
     ///
-    /// * `fix` - If true, restore missing files and strip leftover markers
+    /// * `fix` - If true, restore missing files, strip leftover markers and record missing owners
     /// * `dry_run` - If true, show what `fix` would do without applying any changes
     /// * `verbose` - If true, print every checked file and its check result
     /// * `smart` - If true, run AI-assisted linting of AGENTS.md after the standard checks
@@ -199,9 +210,11 @@ impl TemplateManager
         let unmerged = count(|kind| matches!(kind, IssueKind::UnmergedTemplate));
         let modified = count(|kind| matches!(kind, IssueKind::ModifiedFile));
         let orphaned = count(|kind| matches!(kind, IssueKind::OrphanedFile(_)));
+        let unrecorded = count(|kind| matches!(kind, IssueKind::MissingOwners(_)));
         let summaries = [
             (missing, Mark::Fail, format!("missing file{}", plural(missing, "", "s"))),
             (unmerged, Mark::Fail, format!("file{} with unmerged template marker", plural(unmerged, "", "s"))),
+            (unrecorded, Mark::Fail, format!("file{} with unrecorded owners", plural(unrecorded, "", "s"))),
             (modified, Mark::Warn, format!("modified file{} (no automatic fix available)", plural(modified, "", "s"))),
             (
                 orphaned,
@@ -217,7 +230,7 @@ impl TemplateManager
         }
     }
 
-    /// Restores missing files, prunes the entries the catalog no longer provides and strips leftover template markers
+    /// Restores missing files, prunes the entries the catalog no longer provides, records missing owners and strips leftover template markers
     ///
     /// A dry run only lists what would happen. Files are restored from the template cache and the
     /// stripped files' new SHA is recorded, so the tracker matches the disk; it is saved even when
@@ -236,6 +249,14 @@ impl TemplateManager
             .map(|issue| (issue.path.as_path(), plan_missing(tracker, &issue.path, view)))
             .collect();
         let unmerged: Vec<&Path> = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::UnmergedTemplate)).map(|issue| issue.path.as_path()).collect();
+        let owners: Vec<(&Path, &Provenance)> = issues
+            .iter()
+            .filter_map(|issue| match &issue.kind
+            {
+                | IssueKind::MissingOwners(missing) => Some((issue.path.as_path(), missing)),
+                | _ => None
+            })
+            .collect();
         let modified = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::ModifiedFile)).count();
 
         self.ui.blank();
@@ -255,6 +276,10 @@ impl TemplateManager
                 };
                 self.ui.item(Mark::Info, &format!("{}: {}", action, rel(path)));
             }
+            for (path, _) in &owners
+            {
+                self.ui.item(Mark::Info, &format!("Would record the missing owners of: {}", rel(path)));
+            }
             for path in &unmerged
             {
                 self.ui.item(Mark::Info, &format!("Would strip template marker from: {}", rel(path)));
@@ -265,7 +290,7 @@ impl TemplateManager
             self.ui.heading("Applying fixes:");
             self.ui.blank();
             let version = view.map_or(0, |view| view.catalogs.templates.version);
-            let applied = self.apply_fixes(tracker, &missing, &unmerged, version);
+            let applied = self.apply_fixes(tracker, &missing, &owners, &unmerged, version);
             let saved = tracker.save();
             applied.and(saved)?;
         }
@@ -283,7 +308,8 @@ impl TemplateManager
     }
 
     /// Applies the planned fixes to the disk and the tracker; stops at the first failure
-    fn apply_fixes(&self, tracker: &mut FileTracker, missing: &[(&Path, MissingFix)], unmerged: &[&Path], version: u32) -> Result<()>
+    fn apply_fixes(&self, tracker: &mut FileTracker, missing: &[(&Path, MissingFix)], owners: &[(&Path, &Provenance)], unmerged: &[&Path], version: u32)
+    -> Result<()>
     {
         let rel = |path: &Path| display_path(path, &self.workspace).yellow().to_string();
         for (path, fix) in missing
@@ -303,6 +329,11 @@ impl TemplateManager
                 }
                 | MissingFix::Merge | MissingFix::Linked | MissingFix::Keep => self.ui.item(Mark::Warn, &format!("Kept tracker entry: {}", rel(path)))
             }
+        }
+        for (path, missing) in owners
+        {
+            tracker.add_owners(path, missing);
+            self.ui.item(Mark::Ok, &format!("Recorded the missing owners of: {}", rel(path)));
         }
         for path in unmerged
         {
@@ -514,27 +545,32 @@ fn plan_missing<'a>(tracker: &FileTracker, path: &Path, view: Option<&'a Catalog
     }
 }
 
-/// Issues that need the catalog: orphaned and unowned files, and untracked files at provided targets
+/// Issues that need the catalog: orphaned and unowned files, missing owners, and untracked files at provided targets
 ///
 /// A file becomes orphaned when its skill, language entry or template system leaves the catalog:
 /// `update` deliberately leaves such files alone and `remove` owns their cleanup, so doctor is
 /// where they surface. Main files are excluded (AGENTS.md is always provided). An orphan carries
 /// its recorded template system id when that system is not part of the effective catalog, e.g. a
 /// teammate's private layer; one without owners is unowned, since no `remove` reaches it.
+/// A provided file whose entry lacks an owner the catalog provides it for is reported too, since
+/// `update` never records owners for a file that is up to date. Skill copies are left out:
+/// `update` replaces their owners with the placement's (SPEC 10.2).
 fn collect_catalog_issues(tracker: &FileTracker, view: &CatalogView) -> Vec<DoctorIssue>
 {
     let mut issues: Vec<DoctorIssue> = tracker
         .absolute_entries()
         .filter(|(_, metadata)| metadata.category != "main")
         .map(|(path, metadata)| (normalize_path(&path), metadata))
-        .filter(|(path, _)| path.exists() == true && view.provided.contains_key(path) == false)
-        .map(|(path, metadata)| {
-            let kind = match metadata.origin.clone().filter(|id| view.catalogs.systems.contains(id) == false)
+        .filter(|(path, _)| path.exists() == true)
+        .filter_map(|(path, metadata)| {
+            let kind = match view.provided.get(&path)
             {
-                | _ if metadata.is_unreferenced() == true => IssueKind::UnownedFile,
-                | origin => IssueKind::OrphanedFile(origin)
+                | None if metadata.is_unreferenced() == true => Some(IssueKind::UnownedFile),
+                | None => Some(IssueKind::OrphanedFile(metadata.origin.clone().filter(|id| view.catalogs.systems.contains(id) == false))),
+                | Some((_, provenance)) if metadata.category != "skill" => missing_owners(metadata, provenance).map(IssueKind::MissingOwners),
+                | Some(_) => None
             };
-            DoctorIssue { kind, path }
+            kind.map(|kind| DoctorIssue { kind, path })
         })
         .collect();
     issues.sort_by(|a, b| a.path.cmp(&b.path));
@@ -545,6 +581,14 @@ fn collect_catalog_issues(tracker: &FileTracker, view: &CatalogView) -> Vec<Doct
             .map(|target| DoctorIssue { kind: IssueKind::UntrackedFile, path: target.clone() })
     );
     issues
+}
+
+/// The owners `provenance` names that `metadata` does not record; `None` when it records them all
+fn missing_owners(metadata: &FileMetadata, provenance: &Provenance) -> Option<Provenance>
+{
+    let missing_of = |kind: Owner| -> Vec<String> { provenance.owners(kind).iter().filter(|owner| metadata.has_owner(kind, owner) == false).cloned().collect() };
+    let missing = Provenance { lang: missing_of(Owner::Lang), agent: missing_of(Owner::Agent), ..Provenance::default() };
+    (missing != Provenance::default()).then_some(missing)
 }
 
 /// Kind of issue detected by the smart doctor analysis

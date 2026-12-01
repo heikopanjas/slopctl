@@ -4,6 +4,25 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-01 (v25.1.0, doctor owner check)
+
+- the `doctor` check deferred since v22.5.0 ships in a narrower form
+  (decision with user): a provided language or agent file whose tracker
+  entry lacks an owner the catalog provides it for is reported as
+  `Owners`, and `doctor --fix` adds the missing owners without touching
+  the file
+- rationale: the roadmap asked for entries whose owners are not
+  installed, which cannot happen because owning an entry is what makes an
+  owner installed (SPEC 10.1); integration and section files have no
+  owners by design, and ownerless orphans were already `Unowned`; the
+  remaining gap is an entry an older slopctl or a hand edit left without
+  its owner, which `remove --lang`/`--agent` would skip and `update`
+  never repairs because it does not record owners for an up-to-date file
+- skill copies are not checked, since `update` replaces their owners
+  with the placement's
+- roadmap track 2 is empty
+- version bump: 25.0.1 to 25.1.0 (MINOR - new doctor check and fix)
+
 ### 2026-12-01 (v25.0.1, third-party license manifest)
 
 - roadmap 3.2: stable releases attach `THIRD-PARTY-LICENSES.html`, made

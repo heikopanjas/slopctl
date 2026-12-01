@@ -1,6 +1,6 @@
 # slopctl Roadmap
 
-**Last updated:** 2026-12-01 (v25.0.1)
+**Last updated:** 2026-12-01 (v25.1.0)
 
 The single list of planned and open work for slopctl. Each item names where
 its detail lives, so this file stays short: behavior issues are specified in
@@ -24,10 +24,6 @@ are not listed here.
 ### 2.6 Remaining P2
 
 None. SPEC-02, 03, 04, 07, 08, 09, 13, 28, 29, 33, 35, 37, 41, 42, 43, 44, 45, 47, 49, 50 and 51 were resolved in v25.0.0.
-
-Deferred since v22.5.0: a `doctor` check for tracker entries whose owners
-are not installed. Reconciliation rewrites the owners of skill copies since
-v25.0.0, so the check is left for agent, language and integration files.
 
 ## 3. Feature decisions
 
@@ -60,4 +56,6 @@ placement as reconciliation (SPEC-20, 21, 23, 24 and 27, v25.0.0), and item
 AGENTS.md and protected files (SPEC-15, 16, 17 and 36, v25.0.0), and item
 2.5, the remaining P1 issues (SPEC-01, 14, 34 and 40; SPEC-12 closed as
 superseded, v25.0.0), and item 3.2, the third-party license manifest
-attached to every release (v25.0.1).
+attached to every release (v25.0.1), and the `doctor` check deferred since
+v22.5.0, which reports provided files whose tracker entry lacks an owner
+(v25.1.0).
