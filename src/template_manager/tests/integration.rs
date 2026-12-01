@@ -706,6 +706,55 @@ fn test_doctor_fix_prunes_files_the_catalog_dropped_and_leaves_agents_md_to_merg
 }
 
 #[test]
+fn test_doctor_records_owners_the_tracker_lacks_for_provided_files() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let cwd = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("fake"), Some("Rust++"))?;
+
+    // Entries that lost their owner, as an older slopctl or a hand edit leaves them; Rust++ and
+    // fake stay installed through their other files, so the catalog still provides these.
+    let language_file = cwd.join(".rpp.toml");
+    let agent_file = cwd.join(".fake/commands/init-session.md");
+    let skill_copy = cwd.join(".agents/skills/rpp-coding-conventions/SKILL.md");
+    let mut tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
+    for path in [&language_file, &agent_file, &skill_copy]
+    {
+        assert!(tracker.assign_owners(path, &crate::file_tracker::Provenance::default()) == true);
+    }
+    tracker.save()?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.doctor(false, false, false, false)?;
+    let out = captured.out.take().replace('\\', "/");
+    for expected in [
+        "Owners: .rpp.toml (its tracker entry does not record language 'Rust++' as an owner, so 'slopctl remove' would skip it)",
+        "Owners: .fake/commands/init-session.md (its tracker entry does not record agent 'fake' as an owner", "2 files with unrecorded owners",
+        "Run 'slopctl doctor --fix'"
+    ]
+    {
+        assert!(out.contains(expected) == true, "missing '{}' in: {}", expected, out);
+    }
+    assert!(out.contains("rpp-coding-conventions") == false, "update reconciles the owners of skill copies: {}", out);
+
+    manager.doctor(true, true, false, false)?;
+    assert!(captured.out.take().replace('\\', "/").contains("Would record the missing owners of: .rpp.toml") == true);
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
+    assert!(tracker.get_metadata(&language_file).is_some_and(|metadata| metadata.is_unreferenced() == true), "a dry run records nothing");
+
+    manager.doctor(true, false, false, false)?;
+    assert!(captured.out.take().replace('\\', "/").contains("Recorded the missing owners of: .fake/commands/init-session.md") == true);
+    let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
+    assert!(tracker.get_metadata(&language_file).is_some_and(|metadata| metadata.has_lang("Rust++") == true && metadata.ref_count == 1) == true);
+    assert!(tracker.get_metadata(&agent_file).is_some_and(|metadata| metadata.agent == ["fake"]) == true);
+
+    manager.doctor(false, false, false, false)?;
+    assert!(captured.out.text().contains("Owners:") == false, "the fix leaves nothing to report");
+    Ok(())
+}
+
+#[test]
 fn test_doctor_detects_modified_file() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;

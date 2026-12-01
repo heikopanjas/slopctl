@@ -332,7 +332,7 @@ Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `
 >
 > **Proposal.** Make the owner explicit. Add a `workspace` owner for files installed for every workspace (integration, sections, top-level skills). `ref_count == 0` then means only "nothing needs this file", and `remove` can rely on it.
 >
-> **Closed in v25.0.0 as superseded** (decision with user). Since tracks 2.1 to 2.4 no command decides by "no owners": skill copies follow the placement and their owners are informational ([section 10.2](#102-skill-placement-as-reconciliation)), `remove --lang`/`--agent` collect only files their owner owns, and `update` resolves integration and section files in every scope. "No owners" only marks registration leftovers when the tracker loads. No `workspace` owner was added; a `doctor` check for ownerless entries stays on the roadmap.
+> **Closed in v25.0.0 as superseded** (decision with user). Since tracks 2.1 to 2.4 no command decides by "no owners": skill copies follow the placement and their owners are informational ([section 10.2](#102-skill-placement-as-reconciliation)), `remove --lang`/`--agent` collect only files their owner owns, and `update` resolves integration and section files in every scope. "No owners" only marks registration leftovers when the tracker loads. No `workspace` owner was added. The `doctor` check that stayed on the roadmap shipped in v25.1.0 in a narrower form: an owner on an entry is installed by definition (10.1), integration and section files have no owners by design, and ownerless orphans were already `Unowned`, so doctor reports only a provided language or agent file whose entry lacks an owner the catalog provides it for (`Owners`), which `update` never repairs because it does not record owners for an up-to-date file. `test_doctor_records_owners_the_tracker_lacks_for_provided_files`.
 
 > <a id="spec-13"></a>**SPEC-13** · P2 · tracker format
 >
@@ -973,7 +973,7 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
 
 | Flag | Meaning |
 |---|---|
-| `-f`, `--fix` | Restore `Missing` files from the template cache, strip the marker from `Unmerged` AGENTS.md. |
+| `-f`, `--fix` | Restore `Missing` files from the template cache, strip the marker from `Unmerged` AGENTS.md, record the missing owners of `Owners` entries. |
 | `-n`, `--dry-run` | Preview `--fix`. Requires `--fix` (since v25.0.0). |
 | `-v`, `--verbose` | Print every checked file. |
 | `--smart` | After the checks, lint AGENTS.md with the LLM. Runs regardless of `--fix` and `--dry-run`. Errors are warnings. |
@@ -982,6 +982,7 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
 |---|---|---|
 | Missing | tracked, not on disk | restore from the cache; prune the entry when the catalog no longer provides the file; AGENTS.md is left to `merge`; without a resolvable catalog the entry is kept |
 | Unmerged | `main` file, unmodified, still has the template marker | strip the marker, keep line endings, record the new SHA; `merge` then assembles the file |
+| Owners | tracked, on disk, not `main` or `skill`, provided by the catalog for a language or agent its entry does not record (needs the cache; since v25.1.0) | add the missing owners (`FileTracker::add_owners`); the file is not touched |
 | Modified | not `main`, not changelog-protected, SHA differs | none (`update --force` overwrites) |
 | Orphaned | tracked, not `main`, not provided by the catalog for the installed set (needs the cache) | none |
 | Unowned | an orphan no language or agent owns, so no `remove` reaches it | none |

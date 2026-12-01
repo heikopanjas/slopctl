@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-30 (v25.0.0, dry runs, versions and directories)
+**Last updated:** 2026-12-01 (v25.1.0, doctor owner check)
 
 <!-- {mission} -->
 
@@ -17,8 +17,8 @@ slopctl is a Rust CLI tool that manages coding agent instruction files (AGENTS.m
 - **Serialization:** serde + serde_yaml for templates.yml, agent-defaults.yml, model-defaults.yml, and file tracker, serde_json for legacy migration
 - **Version Control:** Git
 - **Package Manager:** Cargo
-- **CI/CD:** GitHub Actions (build.yml on develop and feature/** branches, push and pull request, Linux/macOS/Windows matrix; release.yml on main)
-- **License:** MIT
+- **CI/CD:** GitHub Actions (build.yml on develop and feature/** branches, push and pull request, Linux/macOS/Windows matrix; release.yml on main; its `licenses` job runs cargo-about with `about.toml` and `about.hbs` and attaches `THIRD-PARTY-LICENSES.html` to every stable release)
+- **License:** MIT (`license = "MIT"` in `Cargo.toml`)
 - **Website:** <https://slopctl.me> (also set as `homepage` in `Cargo.toml`)
 
 ## Session Protocol
@@ -145,7 +145,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - An unreadable `.slopctl/tracker.yml` (e.g. the obsolete scalar format) still loads as empty, but warns, and the next save moves it to `tracker.yml.bak` instead of overwriting it
 - slopctl installs only into the workspace (decided 2026-11-26, roadmap 3.1). Since v24.0.0 a `$userprofile` target in `templates.yml`, a layer or an overlay, and a `userprofile_skill_dir` in `agent-defaults.yml`, is a hard error (`agent_defaults::reject_userprofile`); every catalog path must start with `$workspace`. Do not add code, catalog entries or tests that write outside the workspace. The outside-workspace protection below stays for files an older slopctl installed into the home directory
 - Every `remove` mode (`--agent`, `--lang`, `--all`, `--source`, `--purge`) passes its candidates through `split_user_owned` (`template_manager/remove.rs`) right before deletion: untracked files and files outside the workspace (`FileTracker::is_outside_workspace`, e.g. home-directory skills an older slopctl installed and every project shares) are never deleted, not even with `--force`; modified and merged files only with `--force`. `update`'s stale-skill pruning skips files outside the workspace for the same reason. Collection code may gather broadly (BoM targets, skill-directory scans); the gate is what protects user files, so it must stay the last step before deleting and every new removal path must use it. Kept files are reported with the reason. Delete a file first, then drop its tracker entry. Candidate and directory paths are normalized before deduplicating, and catalog (BoM) paths are joined with the workspace, never resolved against the process working directory (SPEC-43)
-- `doctor` reports tracked files the current catalog no longer provides as `Orphaned` (informational, no automatic fix), or `Unowned` when no language or agent owns them; `update` keeps leaving them alone and `remove` owns their cleanup. Doctor resolves the catalog once per run (`catalog_view`, through `resolve_workspace_sets` and `candidates_of` like `update`), so both agree on what the catalog provides; when it cannot be resolved the catalog checks are skipped with a warning. `doctor --fix` restores a missing file from the cache and prunes its entry only when the catalog no longer provides it (`plan_missing`); a missing AGENTS.md is left to `merge`, and without a resolved catalog the entry is kept. Hints name the verb that fixes the case (`update --force`, `merge`, `templates --update`), never `init` for an installed workspace
+- `doctor` reports tracked files the current catalog no longer provides as `Orphaned` (informational, no automatic fix), or `Unowned` when no language or agent owns them; `update` keeps leaving them alone and `remove` owns their cleanup. Doctor resolves the catalog once per run (`catalog_view`, through `resolve_workspace_sets` and `candidates_of` like `update`), so both agree on what the catalog provides; when it cannot be resolved the catalog checks are skipped with a warning. `doctor --fix` restores a missing file from the cache and prunes its entry only when the catalog no longer provides it (`plan_missing`); a missing AGENTS.md is left to `merge`, and without a resolved catalog the entry is kept. A provided language or agent file whose entry lacks an owner the catalog provides it for is reported as `Owners` (`missing_owners`), and `doctor --fix` adds them with `FileTracker::add_owners`; skill copies are left out because placement reconciles their owners, and integration and section files have no owners by design. Hints name the verb that fixes the case (`update --force`, `merge`, `templates --update`), never `init` for an installed workspace
 - `merge` sends a file to the LLM only when the user changed it: `settle_tracked` turns an unedited copy into a plain `Refresh` and an identical file with a stale SHA into a `Resync`, and the provider is resolved only when some diverged file plans a merge. A failed or truncated merge (`ChatResponse::is_truncated`) makes the command fail after the tracker is saved. A leftover `.partial` is skipped unless `--resume` or `--discard-partial` (`PartialHandling`) says what to do
 
 ### Template Layers
@@ -183,6 +183,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - LLM providers are tested the same way: `LlmClient` takes its chat endpoint from the model catalog, so tests write a catalog that points at a `mockito` server (`test_support::write_ollama_model_defaults` plus `mock_ollama_reply` for `merge`/`doctor --smart`; provider-specific SSE bodies in `src/llm/tests.rs`). There is no chat test hook; never add one. `mockito` pools its servers, so dropping a `Server` does not close it: a refused-connection test must use a closed port such as `http://127.0.0.1:1`. All HTTP goes through the shared `http::client()`
 - Git template sources are cloned with the user's installed `git` (`src/git.rs`); authentication for private repositories is delegated to the user's SSH keys and credential helpers. slopctl never reads, stores, or passes credentials
 - Template marker detection prevents accidental overwrites of user-customized files
+- Dependency licenses: `accepted` in `about.toml` (MIT, Apache-2.0, BSD-3-Clause, Unicode-3.0, MPL-2.0) is the license policy for crates compiled into the binary, and the release fails on any other license. Adding a license there is a decision logged in `UPDATES.md`; never accept GPL, AGPL, or licenses with non-commercial or field-of-use limits. MPL-2.0 is accepted for unmodified crates only (`option-ext` via `dirs`)
 
 ### Testing
 

@@ -1,0 +1,14 @@
+# cargo-about configuration for THIRD-PARTY-LICENSES.html (release asset, see release.yml).
+# The accepted list is the dependency license policy: a crate that needs any other license fails
+# the release. Order matters, cargo-about picks the first accepted license of an OR expression.
+accepted = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "MPL-2.0"]
+
+# The three shipped platforms, so platform-specific crates (TLS backends) are all listed.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+
+# Only crates compiled into the binary.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# slopctl's own LICENSE is bundled separately.
+private = { ignore = true }
