@@ -1,6 +1,6 @@
 # slopctl Roadmap
 
-**Last updated:** 2026-11-30 (v25.0.0)
+**Last updated:** 2026-12-01 (v25.1.0)
 
 The single list of planned and open work for slopctl. Each item names where
 its detail lives, so this file stays short: behavior issues are specified in
@@ -25,26 +25,7 @@ are not listed here.
 
 None. SPEC-02, 03, 04, 07, 08, 09, 13, 28, 29, 33, 35, 37, 41, 42, 43, 44, 45, 47, 49, 50 and 51 were resolved in v25.0.0.
 
-Deferred since v22.5.0: a `doctor` check for tracker entries whose owners
-are not installed. Reconciliation rewrites the owners of skill copies since
-v25.0.0, so the check is left for agent, language and integration files.
-
 ## 3. Feature decisions
-
-### 3.2 Third-party license manifest (optional)
-
-Generate a transitive dependency license manifest in CI (e.g. via
-`cargo-about`) and attach it as a release asset such as
-`THIRD-PARTY-LICENSES.html` for SBOM-style review by downstream legal and
-security teams.
-
-- **Status:** open, optional. The MIT `LICENSE` is already bundled into
-  every release archive (templates zip and per-OS binary zips), so the
-  core licensing need is met; this item only adds transitive-dependency
-  transparency.
-- **Hook:** add a `cargo-about` step to
-  `.github/workflows/release.yml` and attach the generated file as a
-  release asset.
 
 ### 3.3 Agent-agnostic config and subagent support (design note)
 
@@ -74,4 +55,7 @@ placement as reconciliation (SPEC-20, 21, 23, 24 and 27, v25.0.0), and item
 2.3, URL skills and identity (SPEC-05, 06 and 26, v25.0.0), and item 2.4,
 AGENTS.md and protected files (SPEC-15, 16, 17 and 36, v25.0.0), and item
 2.5, the remaining P1 issues (SPEC-01, 14, 34 and 40; SPEC-12 closed as
-superseded, v25.0.0).
+superseded, v25.0.0), and item 3.2, the third-party license manifest
+attached to every release (v25.0.1), and the `doctor` check deferred since
+v22.5.0, which reports provided files whose tracker entry lacks an owner
+(v25.1.0).

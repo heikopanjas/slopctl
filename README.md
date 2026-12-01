@@ -649,6 +649,7 @@ slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
 | --- | --- | --- |
 | **Missing** | File is tracked but no longer exists on disk | `✗` |
 | **Unmerged** | AGENTS.md (main file) exists but still contains the template marker | `✗` |
+| **Owners** | The catalog provides the file for an installed language or agent that its tracker entry does not record, so `remove --lang`/`--agent` would skip it (an older slopctl or a hand-edited tracker); skill copies are not checked, because `update` sets their owners | `✗` |
 | **Modified** | File exists but SHA changed since installation (informational; main files like AGENTS.md and changelog-marker files like UPDATES.md are excluded since customization is expected) | `!` |
 | **Orphaned** | File is tracked and present, but the current template catalog no longer provides it for the installed languages and agents (e.g. a skill dropped upstream); checked only when the global template cache exists | `!` |
 | **Unowned** | An orphaned file that no language or agent owns, so no `remove` reaches it | `!` |
@@ -660,6 +661,7 @@ Doctor also reports, as warnings: a backed-up tracker (`.slopctl/tracker.yml.bak
 **What `--fix` repairs:**
 
 - **Missing** — Restores the file from the local template cache. When the catalog no longer provides it, the tracker entry is pruned instead; a missing AGENTS.md is left for `slopctl merge`, which recreates it. Without a usable template cache the entry is kept.
+- **Owners** — Adds the missing languages and agents to the tracker entry; the file itself is not touched.
 - **Unmerged** — Strips the template marker from the file in place, keeping its line endings, and records its new checksum. Run `slopctl merge` afterward to assemble AGENTS.md from the installed templates.
 - **Modified** — No automatic fix; shown as informational. Use `slopctl merge` to combine, or `slopctl update --force` to overwrite if intended.
 - **Orphaned** — No automatic fix; `update` deliberately leaves such files alone. Remove them with `slopctl remove --lang`/`--agent`/`--source`, or delete them manually.
@@ -1742,7 +1744,7 @@ Run `slopctl remove --purge` to remove all agent files and AGENTS.md, or `slopct
 Run `slopctl remove --lang <language>` (e.g. `slopctl remove --lang rust`). This removes disk files like `.rustfmt.toml` and `.editorconfig` but does NOT remove language fragments already merged into AGENTS.md.
 
 **How do I fix stale or broken managed files?**
-Run `slopctl doctor` to list issues, or `slopctl doctor --fix` to repair them automatically. Issues detected: missing tracked files (stale tracker entries), unmerged AGENTS.md templates, and modified and orphaned files (informational). Use `--verbose` to see the result for every tracked file.
+Run `slopctl doctor` to list issues, or `slopctl doctor --fix` to repair them automatically. Issues detected: missing tracked files (stale tracker entries), unmerged AGENTS.md templates, tracker entries missing an owner, and modified and orphaned files (informational). Use `--verbose` to see the result for every tracked file.
 
 **How do I preview changes before applying?**
 Use the `--dry-run` flag on any command: `slopctl init --lang rust --dry-run` or `slopctl init --agent cursor --dry-run`
@@ -1784,6 +1786,8 @@ It depends on how the skill is defined and which agents are installed. See the [
 ## License
 
 MIT License - See [LICENSE](LICENSE) for details.
+
+Each release also carries `THIRD-PARTY-LICENSES.html`, which lists every crate compiled into the binary with its license text and a link to its source.
 
 ## Building from Source
 
