@@ -160,9 +160,37 @@ jobs:
       - name: Require 100% coverage
         run: scripts/coverage-gate.sh
 
+  licenses:
+    name: Third-Party Licenses
+    # about.toml lists the accepted licenses and the shipped targets, so one Linux run covers every
+    # platform; a dependency under any other license fails here.
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Generate license manifest
+        run: cargo about generate --locked --fail -o THIRD-PARTY-LICENSES.html about.hbs
+
+      - name: Upload license manifest
+        uses: actions/upload-artifact@v6
+        with:
+          name: third-party-licenses
+          path: THIRD-PARTY-LICENSES.html
+          if-no-files-found: error
+
   release:
     name: Create Release
-    needs: [build, coverage]
+    needs: [build, coverage, licenses]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -212,3 +240,4 @@ jobs:
             artifacts/slopctl-ubuntu-latest/slopctl-linux.zip
             artifacts/slopctl-macos-latest/slopctl-macos.zip
             artifacts/slopctl-windows-latest/slopctl-windows.zip
+            artifacts/third-party-licenses/THIRD-PARTY-LICENSES.html

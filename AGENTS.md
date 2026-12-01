@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-11-30 (v25.0.0, dry runs, versions and directories)
+**Last updated:** 2026-12-01 (v25.0.1, third-party license manifest)
 
 <!-- {mission} -->
 
@@ -17,8 +17,8 @@ slopctl is a Rust CLI tool that manages coding agent instruction files (AGENTS.m
 - **Serialization:** serde + serde_yaml for templates.yml, agent-defaults.yml, model-defaults.yml, and file tracker, serde_json for legacy migration
 - **Version Control:** Git
 - **Package Manager:** Cargo
-- **CI/CD:** GitHub Actions (build.yml on develop and feature/** branches, push and pull request, Linux/macOS/Windows matrix; release.yml on main)
-- **License:** MIT
+- **CI/CD:** GitHub Actions (build.yml on develop and feature/** branches, push and pull request, Linux/macOS/Windows matrix; release.yml on main; its `licenses` job runs cargo-about with `about.toml` and `about.hbs` and attaches `THIRD-PARTY-LICENSES.html` to every stable release)
+- **License:** MIT (`license = "MIT"` in `Cargo.toml`)
 - **Website:** <https://slopctl.me> (also set as `homepage` in `Cargo.toml`)
 
 ## Session Protocol
@@ -183,6 +183,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - LLM providers are tested the same way: `LlmClient` takes its chat endpoint from the model catalog, so tests write a catalog that points at a `mockito` server (`test_support::write_ollama_model_defaults` plus `mock_ollama_reply` for `merge`/`doctor --smart`; provider-specific SSE bodies in `src/llm/tests.rs`). There is no chat test hook; never add one. `mockito` pools its servers, so dropping a `Server` does not close it: a refused-connection test must use a closed port such as `http://127.0.0.1:1`. All HTTP goes through the shared `http::client()`
 - Git template sources are cloned with the user's installed `git` (`src/git.rs`); authentication for private repositories is delegated to the user's SSH keys and credential helpers. slopctl never reads, stores, or passes credentials
 - Template marker detection prevents accidental overwrites of user-customized files
+- Dependency licenses: `accepted` in `about.toml` (MIT, Apache-2.0, BSD-3-Clause, Unicode-3.0, MPL-2.0) is the license policy for crates compiled into the binary, and the release fails on any other license. Adding a license there is a decision logged in `UPDATES.md`; never accept GPL, AGPL, or licenses with non-commercial or field-of-use limits. MPL-2.0 is accepted for unmodified crates only (`option-ext` via `dirs`)
 
 ### Testing
 

@@ -1785,6 +1785,8 @@ It depends on how the skill is defined and which agents are installed. See the [
 
 MIT License - See [LICENSE](LICENSE) for details.
 
+Each release also carries `THIRD-PARTY-LICENSES.html`, which lists every crate compiled into the binary with its license text and a link to its source.
+
 ## Building from Source
 
 ```bash

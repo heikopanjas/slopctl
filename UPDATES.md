@@ -4,6 +4,26 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-01 (v25.0.1, third-party license manifest)
+
+- roadmap 3.2: stable releases attach `THIRD-PARTY-LICENSES.html`, made
+  by cargo-about 0.9.3 in a new `licenses` job in `release.yml` from
+  `about.toml` and `about.hbs`; the job also runs on pull requests to
+  main, so a license problem shows before the merge
+- rationale: the item was listed as optional, but it closes a compliance
+  gap; MIT, BSD-3-Clause, Apache-2.0 and Unicode-3.0 require their
+  notices to travel with redistributed binaries, and MPL-2.0 requires
+  telling recipients where the source is, while the zips carried only
+  slopctl's own `LICENSE`
+- license policy (decision with user): `about.toml` accepts MIT,
+  Apache-2.0, BSD-3-Clause, Unicode-3.0 and MPL-2.0, the minimum the
+  binary needs (BSD-3-Clause for `encoding_rs`, MPL-2.0 for `option-ext`);
+  any other license fails the release; build and dev dependencies are
+  not listed because they are not shipped
+- `Cargo.toml` declares `license = "MIT"`, which cargo-about needs
+- version bump: 25.0.0 to 25.0.1 (PATCH - release packaging only, no
+  CLI change; v25.0.0 is already tagged)
+
 ### 2026-11-30 (v25.0.0, dry runs, versions and directories)
 
 - last batch of the P2 issues (roadmap 2.6); part of the unreleased 25.0.0
