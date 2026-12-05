@@ -242,7 +242,10 @@ impl TemplateManager
         // the catalog are untouched; 'remove' owns that case.
         let stale = stale_skill_copies(&tracker, &catalog_skill_names(config), &target_set(&workspace_sets));
         let owners_changed = assign_skill_owners(&mut tracker, &candidates.values().copied().collect::<Vec<_>>());
-        let RefreshPlan { to_refresh, stale: stale_to_remove, skips, up_to_date, origin_switches } = plan_refresh(&tracker, workspace, &candidates, &stale, force)?;
+        let RefreshPlan { to_refresh, stale: stale_to_remove, mut skips, up_to_date, origin_switches } =
+            plan_refresh(&tracker, workspace, &candidates, &stale, force)?;
+        // AGENTS.md is assembled from every installed language and agent, so only 'merge' updates it.
+        skips.main.extend(workspace_sets.first().map(|set| display_path(&set.context.target, workspace)));
 
         for switch in &origin_switches
         {
@@ -254,7 +257,6 @@ impl TemplateManager
             let checked = up_to_date + skips.total();
             self.ui.ok(&format!("Workspace is up to date ({} file{} checked)", checked, plural(checked, "", "s")));
             skips.print(&self.ui);
-            self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
             // Only the owners of skill copies changed: record them, unless this is a dry run.
             return if owners_changed == true && dry_run == false
             {
@@ -278,7 +280,6 @@ impl TemplateManager
 
         skips.print(&self.ui);
         self.ui.ok(&format!("Refreshed {} file{}; {} already up to date", to_refresh.len(), plural(to_refresh.len(), "", "s"), up_to_date));
-        self.ui.info("AGENTS.md is not refreshed by update; use 'slopctl merge' to update it");
         Ok(())
     }
 }
@@ -287,6 +288,8 @@ impl TemplateManager
 #[derive(Default)]
 pub(super) struct SkipReport
 {
+    /// The assembled main file, AGENTS.md (`merge` only; full `update` never writes it)
+    main:      Vec<String>,
     /// Locally modified or untracked files (`--force` overwrites)
     modified:  Vec<String>,
     /// Merged files whose template changed (`merge` updates, `--force` overwrites)
@@ -304,12 +307,16 @@ impl SkipReport
     /// Number of skipped files
     pub(super) fn total(&self) -> usize
     {
-        self.modified.len() + self.merged.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
+        self.main.len() + self.modified.len() + self.merged.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
     }
 
     /// Prints one line per skipped file
     pub(super) fn print(&self, ui: &Ui)
     {
+        for path in &self.main
+        {
+            ui.item(Mark::Skip, &format!("{} (skipped - assembled from the installed templates; use 'slopctl merge')", path.yellow()));
+        }
         for path in &self.modified
         {
             ui.item(Mark::Skip, &format!("{} (skipped - local modifications preserved; use 'slopctl merge' or --force)", path.yellow()));

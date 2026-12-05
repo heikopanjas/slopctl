@@ -486,7 +486,11 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     run_args(&manager, &["doctor"])?;
     assert_eq!(captured.out.take(), "✓ No issues found\n");
     run_args(&manager, &["update", "--dry-run"])?;
-    assert_eq!(captured.out.take(), "✓ Workspace is up to date (0 files checked)\n→ AGENTS.md is not refreshed by update; use 'slopctl merge' to update it\n");
+    // AGENTS.md is listed like every other file update leaves alone (no separate note).
+    assert_eq!(
+        captured.out.take(),
+        "✓ Workspace is up to date (1 file checked)\n  ○ AGENTS.md (skipped - assembled from the installed templates; use 'slopctl merge')\n"
+    );
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
     run_args(&manager, &["merge", "--dry-run"])?;
     run_args(&manager, &["merge", "--dry-run", "--resume"])?;

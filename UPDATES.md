@@ -4,6 +4,19 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-05 (v25.3.1, AGENTS.md in the update skip report)
+
+- bare `update` lists AGENTS.md as a skipped file, in the same indented
+  form as UPDATES.md and other skips, and counts it in the files
+  checked; the separate `AGENTS.md is not refreshed by update` note is
+  gone
+- rationale: both files are left to `merge` for the same user-facing
+  reason, but came from two code paths (a `SkipReport` entry and a fixed
+  `ui.info` line), so they looked different (decision with user); the
+  line is still printed every run, because telling whether `merge`
+  would change AGENTS.md needs the assembly only `merge` does
+- version bump: 25.3.0 to 25.3.1 (PATCH - output wording only)
+
 ### 2026-12-05 (v25.3.0, starter served from slopctl.me)
 
 - the built-in default source is the starter archive
