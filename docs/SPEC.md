@@ -51,7 +51,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | **Global config dir** | `$XDG_CONFIG_HOME/slopctl`, else `~/.config/slopctl`. Holds `config.yml` and global agent overlays. |
 | **Cache** | `$XDG_CACHE_HOME/slopctl/templates`, else `~/.cache/slopctl/templates`. Holds the fetched baseline, `agent-defaults.yml`, `model-defaults.yml` and the legacy tracker. Layers are cached in `layers/<id>/` beside it. |
 | **Template system** | A complete catalog: `templates.yml`, the files and skills it references, and optionally `agent-defaults.yml`. |
-| **Baseline** | The template system configured by `templates.uri`. Default: `heikopanjas/slopctl-starter`. |
+| **Baseline** | The template system configured by `templates.uri`. Default: the built-in starter catalog (`starter/` in the slopctl repository, served from slopctl.me since v25.3.0). |
 | **Layer** | An extra template system configured under `templates.layers`, merged over the baseline in order. |
 | **Overlay** | A user-defined agent in `agents/<name>/agent.yml`, in the global config dir or in `.slopctl/agents/`. |
 | **Effective catalog** | The result of merging baseline, layers and overlays (`agent_overlay::load_effective_catalogs`). Every command that needs the catalog MUST load it this way. |
@@ -110,6 +110,8 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 - Layers concatenate: global layers first, then workspace layers. The same id in both scopes is an error.
 - Template source for a fetch: `--from` (uri only), then the effective config, then the built-in default. The fallback is tried only after the primary fails.
 - Agent or model catalog source: `--from`, then `<section>.uri`, then the file the baseline catalog ships (fetched from the baseline's source), then the built-in default (since v25.0.0, [SPEC-07](#spec-07)).
+- Built-in default (`src/starter.rs`, since v25.3.0): the archive `https://slopctl.me/starter/slopctl-starter.tar.gz` with `path: templates` for the template catalog and `path: defaults` for both defaults catalogs. Its fallback is the same folder on GitHub (`https://github.com/heikopanjas/slopctl/tree/main/starter/templates`, `.../starter/defaults`) unless `<section>.fallbackUri` is set; a configured `uri` gets no built-in fallback. The site host is `GitHub::site_base`, so tests point it at a mock server like every other host.
+- Publishing: the `starter` job of `release.yml` checks `starter/` with `templates --verify --strict` (and the defaults catalogs) and packs it reproducibly; the release on `main` attaches `slopctl-starter.tar.gz` and sends a `slopctl-release` dispatch to `slopctl-site`, whose Pages build copies the latest release's archive to `/starter/`. A missing archive only warns there, and clients fall back to GitHub.
 - LLM provider: `merge.provider`, else the first API key found in the environment in the order Anthropic, OpenAI, Mistral. Model: `merge.model`, else the provider's default from `model-defaults.yml`.
 
 > <a id="spec-01"></a>**SPEC-01** · P1 · config
@@ -194,7 +196,7 @@ Parsed into `AgentCatalog { version: 2, agents: [...] }`. Agent order is the det
 
 The cross-client directory is fixed: `$workspace/.agents/skills` (`agent_defaults::CROSS_CLIENT_SKILL_DIR`).
 
-Shipped agents (slopctl-starter):
+Shipped agents (starter catalog):
 
 | Kind | Agents |
 |---|---|

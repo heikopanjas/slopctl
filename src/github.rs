@@ -31,6 +31,9 @@ pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// GitHub raw file content base URL
 pub const GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
 
+/// The slopctl website, which serves the starter catalog archive
+pub const SITE_BASE: &str = "https://slopctl.me";
+
 /// Returns seconds to wait from a GitHub `Retry-After` header, or a default backoff
 fn retry_after_secs(response: &reqwest::blocking::Response) -> u64
 {
@@ -54,15 +57,17 @@ fn throttle_delay(last: Option<Instant>, now: Instant) -> Option<Duration>
 pub struct GitHub
 {
     /// REST API base URL (tarballs), without a trailing slash
-    pub(crate) api_base: String,
+    pub(crate) api_base:  String,
     /// Raw file content base URL, without a trailing slash
-    pub(crate) raw_base: String,
+    pub(crate) raw_base:  String,
+    /// slopctl website base URL (the starter archive), without a trailing slash
+    pub(crate) site_base: String,
     /// Waits between retries and between throttled raw downloads
-    pub(crate) sleep:    fn(Duration),
+    pub(crate) sleep:     fn(Duration),
     /// Current time, for the gap between raw downloads
-    pub(crate) now:      fn() -> Instant,
+    pub(crate) now:       fn() -> Instant,
     /// When the last raw download started
-    pub(crate) throttle: Arc<Mutex<Option<Instant>>>
+    pub(crate) throttle:  Arc<Mutex<Option<Instant>>>
 }
 
 impl Default for GitHub
@@ -70,11 +75,12 @@ impl Default for GitHub
     fn default() -> Self
     {
         Self {
-            api_base: GITHUB_API_BASE.to_string(),
-            raw_base: GITHUB_RAW_BASE.to_string(),
-            sleep:    thread::sleep,
-            now:      Instant::now,
-            throttle: Arc::default()
+            api_base:  GITHUB_API_BASE.to_string(),
+            raw_base:  GITHUB_RAW_BASE.to_string(),
+            site_base: SITE_BASE.to_string(),
+            sleep:     thread::sleep,
+            now:       Instant::now,
+            throttle:  Arc::default()
         }
     }
 }

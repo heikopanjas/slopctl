@@ -59,7 +59,7 @@ slopctl uses the V5 template format following the [agents.md](https://agents.md)
 - GitHub URL support: `source` fields in templates.yml accept full GitHub URLs for remote files
 - Skills are declared in `templates.yml` and installed automatically with the selected language, agent, or top-level template set
 - Cross-client skill directory: template-defined non-agent skills install to `.agents/skills/` for agents that support the agentskills.io convention
-- URL: `https://github.com/heikopanjas/slopctl-starter/tree/develop/templates`
+- Default catalog: the starter archive `https://slopctl.me/starter/slopctl-starter.tar.gz` (built from [`starter/`](starter/)), with the same folder on GitHub as fallback
 
 **Usage:**
 
@@ -425,9 +425,10 @@ slopctl templates --update --verify --list
 
 **Behavior:**
 
-- Downloads templates from specified source or default GitHub repository
-- If `--from` is not specified, downloads from:
-  - **Default**: `https://github.com/heikopanjas/slopctl-starter/tree/develop/templates` (agents.md standard)
+- Downloads templates from the specified source, the configured `templates.uri`, or the built-in starter catalog
+- If neither `--from` nor `templates.uri` is set, downloads from:
+  - **Default**: `https://slopctl.me/starter/slopctl-starter.tar.gz` (folder `templates`), published from [`starter/`](starter/) with every release
+  - **Fallback**: `https://github.com/heikopanjas/slopctl/tree/main/starter/templates`, unless `templates.fallbackUri` names another
 - Downloads `templates.yml` configuration file and all template files
 - Stores templates in the global cache directory: `$HOME/.cache/slopctl/templates`
   (`$XDG_CACHE_HOME/slopctl/templates` if `XDG_CACHE_HOME` is set) — same on all platforms
@@ -469,7 +470,7 @@ slopctl agents --update --verify --list
 
 At least one of `--update`, `--verify`, or `--list` is required. All three can be combined; execution order is `--update` → `--verify` → `--list`.
 
-`templates --update` refreshes `agent-defaults.yml` too. Its source is `agents.uri` when set, else the copy the template catalog ships (if it ships one), else the default slopctl-starter catalog. `agents --update` refreshes it on its own.
+`templates --update` refreshes `agent-defaults.yml` too. Its source is `agents.uri` when set, else the copy the template catalog ships (if it ships one), else the built-in starter catalog (folder `defaults` of the starter archive, with `starter/defaults` on GitHub as fallback). `agents --update` refreshes it on its own.
 
 ### `init` - Initialize Agent Instructions and Skills
 
@@ -952,12 +953,12 @@ slopctl config --delete templates.uri
 slopctl config --global --delete templates.uri
 
 # Use a git repository as the baseline (cloned with your git, so private repos work)
-slopctl config --global --set templates.uri git@github.com:heikopanjas/slopctl-starter.git
-slopctl config --global --set templates.path templates
+slopctl config --global --set templates.uri git@github.com:heikopanjas/slopctl.git
+slopctl config --global --set templates.path starter/templates
 slopctl config --global --set templates.ref develop
 
 # Set fallback source for resilience (global)
-slopctl config --global --set templates.fallbackUri https://github.com/heikopanjas/slopctl-starter/tree/develop/templates
+slopctl config --global --set templates.fallbackUri https://github.com/heikopanjas/slopctl/tree/main/starter/templates
 
 # Set an independent agent defaults source
 slopctl config --global --set agents.uri https://github.com/myteam/templates/tree/main/defaults
@@ -1016,7 +1017,7 @@ Consumer commands (`templates --update`, `agents --update`, `models --update`, `
 - If primary source fails and `templates.fallbackUri` is configured, automatically tries the fallback
 - `templates --update` also fetches every configured template layer; `init` fetches layers that were never fetched or whose configuration changed
 - Template layers are not shadowed per key: global layers come first, then workspace layers; the same id in both scopes is an error
-- `templates --update` refreshes `agent-defaults.yml` (and `model-defaults.yml`) from `agents.uri` (`models.uri`) with its fallback, else from the copy the template catalog ships, else from the default `slopctl-starter` catalog; when that fails and a cached copy exists, the copy is kept with a warning
+- `templates --update` refreshes `agent-defaults.yml` (and `model-defaults.yml`) from `agents.uri` (`models.uri`) with its fallback, else from the copy the template catalog ships, else from the built-in starter catalog (with its GitHub fallback); when that fails and a cached copy exists, the copy is kept with a warning
 - Empty configuration file is valid (all defaults used)
 - `--list` (without `--global`) annotates each key with `[workspace]` or `[global]` to show its origin
 
@@ -1050,7 +1051,7 @@ One AGENTS.md for all agents. Agent-specific files (e.g. command prompts) refere
 
 ## Supported Languages
 
-The default [`templates.yml`](https://github.com/heikopanjas/slopctl-starter/blob/develop/templates/templates.yml) is a starter catalog, not a hard-coded language list. It ships useful examples for common languages, but language support is data-driven: add a new entry under `languages:` and provide the referenced files or skills in your template source.
+The default [`templates.yml`](starter/templates/templates.yml) is a starter catalog, not a hard-coded language list. It ships useful examples for common languages, but language support is data-driven: add a new entry under `languages:` and provide the referenced files or skills in your template source.
 
 Currently configured in the default template catalog:
 
@@ -1224,7 +1225,7 @@ Each entry in `directories` has a single field:
 
 The `templates.yml` file defines the template structure with a version field and multiple sections:
 
-The [bundled `templates.yml`](https://github.com/heikopanjas/slopctl-starter/blob/develop/templates/templates.yml) should be read as an example catalog. It demonstrates how to model languages, shared groups, agent prompts, integrations, and skills. You can replace or extend the language section for your own stack without changing slopctl itself, as long as the referenced source files exist in your template cache or use explicit full GitHub URLs.
+The [bundled `templates.yml`](starter/templates/templates.yml) should be read as an example catalog. It demonstrates how to model languages, shared groups, agent prompts, integrations, and skills. You can replace or extend the language section for your own stack without changing slopctl itself, as long as the referenced source files exist in your template cache or use explicit full GitHub URLs.
 
 **Version Field:**
 

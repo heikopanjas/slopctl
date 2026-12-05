@@ -188,9 +188,56 @@ jobs:
           path: THIRD-PARTY-LICENSES.html
           if-no-files-found: error
 
+  starter:
+    name: Starter Archive
+    # Checks the starter catalog with slopctl itself and packs it; the release attaches the archive
+    # and slopctl.me serves it as the default catalog (src/starter.rs).
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build slopctl
+        run: cargo build
+
+      - name: Verify the starter catalog
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/starter-cache
+          XDG_CONFIG_HOME: ${{ runner.temp }}/starter-config
+        run: |
+          slopctl=target/debug/slopctl
+          $slopctl config --global --set agents.uri "$GITHUB_WORKSPACE/starter/defaults"
+          $slopctl config --global --set models.uri "$GITHUB_WORKSPACE/starter/defaults"
+          $slopctl templates --update --from "$GITHUB_WORKSPACE/starter/templates"
+          $slopctl templates --verify --strict
+          $slopctl agents --verify --strict
+          $slopctl models --verify --strict
+
+      - name: Pack the starter archive
+        # Sorted entries, fixed times and owners: unchanged content gives an identical archive.
+        run: |
+          mkdir -p pack/slopctl-starter
+          cp -R starter/templates starter/defaults starter/LICENSE pack/slopctl-starter/
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -C pack -cf - slopctl-starter | gzip -n -9 > slopctl-starter.tar.gz
+          tar -tzf slopctl-starter.tar.gz | head -5
+
+      - name: Upload starter archive
+        uses: actions/upload-artifact@v6
+        with:
+          name: starter-archive
+          path: slopctl-starter.tar.gz
+          if-no-files-found: error
+
   release:
     name: Create Release
-    needs: [build, coverage, licenses]
+    needs: [build, coverage, licenses, starter]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -241,3 +288,13 @@ jobs:
             artifacts/slopctl-macos-latest/slopctl-macos.zip
             artifacts/slopctl-windows-latest/slopctl-windows.zip
             artifacts/third-party-licenses/THIRD-PARTY-LICENSES.html
+            artifacts/starter-archive/slopctl-starter.tar.gz
+
+      - name: Notify the website
+        # slopctl-site rebuilds and serves this release's starter archive at
+        # https://slopctl.me/starter/slopctl-starter.tar.gz. Its daily build is the safety net, so a
+        # failed dispatch does not fail the release.
+        continue-on-error: true
+        run: gh api repos/heikopanjas/slopctl-site/dispatches -f event_type=slopctl-release
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}

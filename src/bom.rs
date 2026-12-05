@@ -504,8 +504,9 @@ pub fn require_supported_version(version: u32) -> Result<()>
     require!(
         version != 1,
         Err(anyhow::anyhow!(
-        "V1 templates are no longer supported. Migrate to V5: slopctl config --set templates.uri https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"
-    ))
+            "V1 templates are no longer supported. Point templates.uri at a V5 catalog, or remove it with 'slopctl config --delete templates.uri' to use the \
+             built-in starter catalog"
+        ))
     );
     require!(
         SUPPORTED_VERSIONS.contains(&version) == true,

@@ -28,11 +28,31 @@ fn test_resolve_mission_content_missing_file()
 }
 
 #[test]
-fn test_resolve_source_returns_default_when_no_args() -> Result<()>
+fn test_resolve_source_returns_the_starter_archive_with_its_github_fallback() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    let source = resolve_source(&temp_manager(&dir), None)?;
-    assert!(source.uri.is_empty() == false);
+    let manager = temp_manager(&dir);
+    let source = resolve_source(&manager, None)?;
+    assert_eq!(source.uri, "http://127.0.0.1:1/starter/slopctl-starter.tar.gz", "the archive lives on the manager's site");
+    assert_eq!(source.path.as_deref(), Some(starter::TEMPLATES.path));
+    assert_eq!(starter::TEMPLATES.uri(&crate::github::GitHub::default()), "https://slopctl.me/starter/slopctl-starter.tar.gz");
+    assert_eq!(source.origin, SourceOrigin::Default);
+    assert_eq!(source.fallback.as_deref(), Some(starter::TEMPLATES.fallback), "the built-in source falls back to GitHub");
+    Ok(())
+}
+
+#[test]
+fn test_resolve_source_prefers_a_configured_fallback_and_gives_a_configured_uri_none() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let manager = temp_manager(&dir);
+    handle_config(&manager, ConfigAction::Set("templates.fallbackUri".into(), "/tmp/fallback".into()), false)?;
+    assert_eq!(resolve_source(&manager, None)?.fallback.as_deref(), Some("/tmp/fallback"), "a configured fallback wins");
+
+    handle_config(&manager, ConfigAction::Delete("templates.fallbackUri".into()), false)?;
+    handle_config(&manager, ConfigAction::Set("templates.uri".into(), "/tmp/my-templates".into()), false)?;
+    let configured = resolve_source(&manager, None)?;
+    assert_eq!((configured.origin, configured.fallback), (SourceOrigin::Configured, None), "a configured source gets no built-in fallback");
     Ok(())
 }
 
@@ -52,9 +72,11 @@ fn test_resolve_defaults_source_returns_the_default() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
     {
-        let source = resolve_defaults_source(&temp_manager(&dir), defaults, None)?;
-        assert_eq!(source.uri, defaults.default_uri);
+        let manager = temp_manager(&dir);
+        let source = resolve_defaults_source(&manager, defaults, None)?;
+        assert_eq!((source.uri, source.path.as_deref()), (starter::DEFAULTS.uri(&manager.github), Some(starter::DEFAULTS.path)));
         assert_eq!(source.origin, SourceOrigin::Default);
+        assert_eq!(source.fallback.as_deref(), Some(starter::DEFAULTS.fallback));
     }
     Ok(())
 }
@@ -326,6 +348,33 @@ fn test_templates_update_uses_configured_sources_fallbacks_and_bootstraps_defaul
         manager.config_dir.join(AGENT_DEFAULTS_FILE).is_file() == true && manager.config_dir.join(MODEL_DEFAULTS_FILE).is_file() == true,
         "both defaults are fetched"
     );
+    Ok(())
+}
+
+#[test]
+fn test_templates_update_falls_back_to_the_starter_on_github_when_the_site_fails() -> Result<()>
+{
+    let mut server = mockito::Server::new();
+    let site = server.mock("GET", "/starter/slopctl-starter.tar.gz").with_status(500).expect(3).create();
+    let templates: &[u8] = b"version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages: {}\n";
+    let repo = crate::test_support::tarball(&[
+        ("owner-repo-deadbeef/starter/templates/templates.yml", templates),
+        ("owner-repo-deadbeef/starter/templates/AGENTS.md", b"# Project\n")
+    ]);
+    server.mock("GET", "/repos/heikopanjas/slopctl/tarball/main").with_body(repo).create();
+    server.mock("GET", "/heikopanjas/slopctl/main/starter/defaults/agent-defaults.yml").with_body(AGENT_DEFAULTS).create();
+    server.mock("GET", "/heikopanjas/slopctl/main/starter/defaults/model-defaults.yml").with_body(MODEL_DEFAULTS).create();
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    manager.github = crate::test_support::mock_github(&server);
+    let captured = crate::test_support::capture(&mut manager);
+
+    run_args(&manager, &["templates", "--update"])?;
+    site.assert();
+    assert!(manager.has_global_templates() == true);
+    assert_eq!(fs::read_to_string(manager.config_dir.join(AGENT_DEFAULTS_FILE))?, AGENT_DEFAULTS);
+    assert_eq!(fs::read_to_string(manager.config_dir.join(MODEL_DEFAULTS_FILE))?, MODEL_DEFAULTS);
+    assert!(captured.out.text().contains("Trying fallback source: https://github.com/heikopanjas/slopctl/tree/main/starter/templates") == true);
     Ok(())
 }
 
