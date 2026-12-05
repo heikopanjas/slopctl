@@ -4,6 +4,29 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-05 (v25.1.1, starter catalog in repo)
+
+- the starter catalog moves from the separate `slopctl-starter`
+  repository into `starter/` (plain copy of its `main` at 730ad66,
+  content identical to its `develop`): `templates/`, `defaults/` and
+  `LICENSE`; the catalog keeps `id: slopctl-starter`
+- rationale: first step of serving the starter from slopctl.me (decision
+  with user): the starter is maintained here, the release on `main` will
+  publish it as one tarball to the GitHub Pages site, and the GitHub tree
+  URL of `starter/` becomes the built-in fallback; the 15 commits of
+  starter history are not worth a subtree merge
+- the `.rustfmt.toml` invariant is now in-repo: it must equal
+  `starter/templates/rust-format-instructions.toml`, changed in the same
+  commit and checked by hand; a CI `cmp` step was considered and dropped
+  (decision with user); AGENTS.md no longer claims drift blocks
+  `update`/`init`, since the file keeps its `rust` owner and is only kept
+  as modified
+- `Cargo.toml` excludes `starter/` from the crate package
+- no behavior change yet: the default source still points at
+  `slopctl-starter` until archive sources ship
+- version bump: 25.1.0 to 25.1.1 (PATCH - catalog data, CI and packaging
+  only)
+
 ### 2026-12-01 (v25.1.0, doctor owner check)
 
 - the `doctor` check deferred since v22.5.0 ships in a narrower form

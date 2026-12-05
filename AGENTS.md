@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-12-01 (v25.1.0, doctor owner check)
+**Last updated:** 2026-12-05 (v25.1.1, starter catalog in repo)
 
 <!-- {mission} -->
 
@@ -20,6 +20,7 @@ slopctl is a Rust CLI tool that manages coding agent instruction files (AGENTS.m
 - **CI/CD:** GitHub Actions (build.yml on develop and feature/** branches, push and pull request, Linux/macOS/Windows matrix; release.yml on main; its `licenses` job runs cargo-about with `about.toml` and `about.hbs` and attaches `THIRD-PARTY-LICENSES.html` to every stable release)
 - **License:** MIT (`license = "MIT"` in `Cargo.toml`)
 - **Website:** <https://slopctl.me> (also set as `homepage` in `Cargo.toml`)
+- **Starter catalog:** `starter/` (`templates/`, `defaults/`, `LICENSE`) is the default template catalog, moved here from the retired `slopctl-starter` repository (catalog `id: slopctl-starter` kept, because it is the recorded origin of installed files). It is catalog data, not instructions for this repository: `starter/templates/AGENTS.md`, `UPDATES.md` and the skills there are templates slopctl installs elsewhere. `Cargo.toml` excludes it from the crate package. Plan: slopctl.me serves it as one tarball published from `main`, with the GitHub tree URL as built-in fallback (rollout in progress; until it ships, the default source is still the `slopctl-starter` URL)
 
 ## Session Protocol
 
@@ -453,7 +454,7 @@ Load the `rust-build-commands` skill when building or running the project.
 
 **Formatting Configuration (.rustfmt.toml):**
 
-- This repo's root `.rustfmt.toml` is dogfooded from `templates/rust-format-instructions.toml` in the separate [`slopctl-starter`](https://github.com/heikopanjas/slopctl-starter) repository — the same file slopctl installs as `.rustfmt.toml` into every downstream workspace that adds Rust language support. The two must stay byte-identical; editing one without the other desyncs this workspace's tracked SHA from the template SHA, which trips the shared-ownership preflight check and blocks `slopctl update`/`init` on this repo's own `rust` language files. This is now a cross-repo invariant with nothing enforcing it automatically — check by hand when either file changes
+- This repo's root `.rustfmt.toml` is dogfooded from `starter/templates/rust-format-instructions.toml` — the same file slopctl installs as `.rustfmt.toml` into every downstream workspace that adds Rust language support. The two must stay byte-identical, so this repo's `cargo fmt --check` exercises exactly the config users receive. Editing only the local copy makes the tracker report it as `Modified`: `slopctl update` keeps it and points to `merge`, and the change never reaches users; editing only the template ships a config this codebase never formatted with. Change both in the same commit and check by hand (nothing enforces it)
 - Do NOT add `required_version` (or other CI-environment-specific settings) to either copy — a hardcoded version pin breaks `cargo fmt` for any downstream user whose local rustfmt doesn't match exactly, since they don't get this repo's `rust-toolchain.toml`. Version consistency for this repo's own CI is handled entirely by the toolchain pin (see "Toolchain Pinning" above)
 - Key formatting rules:
   - `max_width = 167` - Allow longer lines for readability

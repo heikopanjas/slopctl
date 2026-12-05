@@ -1,10 +1,11 @@
 [package]
 name = "slopctl"
-version = "25.1.0"
+version = "25.1.1"
 edition = "2024"
 license = "MIT"
 homepage = "https://slopctl.me"
 repository = "https://github.com/heikopanjas/slopctl"
+exclude = ["starter/"]
 
 [dependencies]
 clap = { version = "4.5.20", features = ["derive"] }
