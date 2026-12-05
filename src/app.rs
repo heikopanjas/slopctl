@@ -10,14 +10,12 @@ use crate::{
     CatalogSource, Config, EffectiveConfig, MergeOptions, PartialHandling, Result, TemplateManager, UpdateOptions,
     cli::{Cli, Commands},
     config::ConfiguredSource,
+    starter::{self, DefaultSource},
     template_layer::SourceManifest,
     template_manager::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND},
     ui::Ui,
     utils::{AssumeYes, LinePrompt, Prompt}
 };
-
-/// Default template source URL (V5 templates - agents.md standard)
-const DEFAULT_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/templates";
 
 /// Where a resolved catalog source comes from, in precedence order
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +27,7 @@ enum SourceOrigin
     Configured,
     /// A defaults catalog the baseline template catalog ships itself (SPEC-07)
     Baseline,
-    /// The built-in default URL
+    /// The built-in starter catalog ([`starter`])
     Default
 }
 
@@ -57,6 +55,18 @@ impl SourceChoice
         Self { uri: source.uri, git_ref: source.git_ref, path: source.path, origin, fallback }
     }
 
+    /// The built-in source on the site `manager` uses; a configured fallback wins over the built-in one
+    fn built_in(manager: &TemplateManager, source: &DefaultSource, fallback: Option<String>) -> Self
+    {
+        Self {
+            uri:      source.uri(&manager.github),
+            git_ref:  None,
+            path:     Some(source.path.to_string()),
+            origin:   SourceOrigin::Default,
+            fallback: fallback.or_else(|| Some(source.fallback.to_string()))
+        }
+    }
+
     fn catalog(&self) -> CatalogSource<'_>
     {
         CatalogSource { uri: &self.uri, git_ref: self.git_ref.as_deref(), path: self.path.as_deref(), expected_id: None }
@@ -72,7 +82,8 @@ impl SourceChoice
 /// Resolves the baseline template source from CLI argument, config, or default
 ///
 /// Priority: CLI `from` argument > effective config `templates.uri` (with `templates.ref` and
-/// `templates.path` from the same scope) > default URL. The fallback is `templates.fallbackUri`.
+/// `templates.path` from the same scope) > the built-in starter catalog. The fallback is
+/// `templates.fallbackUri`; the built-in source falls back to the starter on GitHub without one.
 fn resolve_source(manager: &TemplateManager, from: Option<String>) -> Result<SourceChoice>
 {
     let effective = manager.effective_config()?;
@@ -85,7 +96,7 @@ fn resolve_source(manager: &TemplateManager, from: Option<String>) -> Result<Sou
     Ok(match effective.configured_source("templates")
     {
         | Some(baseline) => SourceChoice::located(baseline, SourceOrigin::Configured, fallback),
-        | None => SourceChoice::plain(DEFAULT_SOURCE_URL.to_string(), SourceOrigin::Default, fallback)
+        | None => SourceChoice::built_in(manager, &starter::TEMPLATES, fallback)
     })
 }
 
@@ -131,8 +142,9 @@ fn with_fallback(manager: &TemplateManager, source: &SourceChoice, what: &str, p
 /// Resolves a defaults catalog source (SPEC-07)
 ///
 /// Priority: CLI `from` > config `<command>.uri` with its `ref` and `path` > the file the baseline
-/// template catalog ships, fetched from the baseline's source > the default URL. The fallback is
-/// `<command>.fallbackUri`.
+/// template catalog ships, fetched from the baseline's source > the built-in starter catalog. The
+/// fallback is `<command>.fallbackUri`; the built-in source falls back to the starter on GitHub
+/// without one.
 fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand, from: Option<String>) -> Result<SourceChoice>
 {
     let effective = manager.effective_config()?;
@@ -150,7 +162,7 @@ fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand
     {
         | Some(baseline) =>
             SourceChoice::located(ConfiguredSource { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path }, SourceOrigin::Baseline, fallback),
-        | None => SourceChoice::plain(defaults.default_uri.to_string(), SourceOrigin::Default, fallback)
+        | None => SourceChoice::built_in(manager, &starter::DEFAULTS, fallback)
     })
 }
 

@@ -191,7 +191,7 @@ jobs:
           echo "version=$version" >> $GITHUB_OUTPUT
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: R${{ steps.build_info.outputs.version }}_BUILD_${{ github.run_number }}_${{ steps.build_info.outputs.date_compact }}
           name: slopctl-build-${{ github.run_number }}-${{ steps.build_info.outputs.date_compact }}

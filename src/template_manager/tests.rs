@@ -371,12 +371,66 @@ fn test_fetch_catalog_downloads_github_tree_urls_as_one_tarball() -> anyhow::Res
     assert_eq!(fs::read_to_string(dest.join("templates.yml"))?, "version: 5\nlanguages: {}\n");
 
     let with_ref = CatalogSource { git_ref: Some("main"), ..CatalogSource::uri("https://github.com/user/repo") };
-    assert!(fetch_catalog(&fetcher(&github), &with_ref, &dest).is_err_and(|e| e.to_string().contains("only apply to git sources")) == true);
+    assert!(fetch_catalog(&fetcher(&github), &with_ref, &dest).is_err_and(|e| e.to_string().contains("'ref' only applies to git sources")) == true);
+    let with_path = CatalogSource { path: Some("templates"), ..CatalogSource::uri("https://github.com/user/repo") };
+    assert!(fetch_catalog(&fetcher(&github), &with_path, &dest).is_err_and(|e| e.to_string().contains("'path' does not apply")) == true);
     let not_github = fetch_catalog(&fetcher(&github), &CatalogSource::uri("https://example.com/catalog"), &dest);
     assert!(not_github.is_err_and(|e| e.to_string().contains("Invalid GitHub URL")) == true);
     assert!(fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri("http://github.com/user/repo"), &dest).is_err() == true);
     let no_catalog = fetch_catalog(&fetcher(&github), &CatalogSource::uri("https://github.com/user/repo/tree/main/elsewhere"), &dest);
     assert!(no_catalog.is_err_and(|e| e.to_string().contains("does not exist")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_source_kind_classifies_catalog_uris()
+{
+    let cases = [
+        ("git@github.com:user/repo.git", SourceKind::Git),
+        ("https://example.com/user/repo.git", SourceKind::Git),
+        ("https://example.com/starter/catalog.tar.gz", SourceKind::Archive),
+        ("http://127.0.0.1:1/catalog.tgz", SourceKind::Archive),
+        ("https://github.com/user/repo/tree/main/templates", SourceKind::GitHubTree),
+        ("/some/local/catalog.tar.gz", SourceKind::Local)
+    ];
+    for (uri, kind) in cases
+    {
+        assert_eq!(SourceKind::of(uri), kind, "{}", uri);
+    }
+}
+
+#[test]
+fn test_fetch_catalog_downloads_archives_and_records_their_hash() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let catalog: &[u8] = b"version: 5\nlanguages: {}\n";
+    let archive = crate::test_support::tarball(&[("catalog/templates/templates.yml", catalog), ("catalog/templates/AGENTS.md", b"# Template\n")]);
+    server.mock("GET", "/catalog.tar.gz").with_body(archive).create();
+    server.mock("GET", "/missing.tar.gz").with_status(404).create();
+    server.mock("GET", "/corrupt.tgz").with_body("not gzip").create();
+    let two_roots = crate::test_support::tarball(&[("one/templates.yml", catalog), ("two/templates.yml", catalog)]);
+    server.mock("GET", "/two-roots.tar.gz").with_body(two_roots).create();
+    let cache = tempfile::TempDir::new()?;
+    let dest = cache.path().join("templates");
+    let github = crate::test_support::mock_github(&server);
+    let url = |name: &str| format!("{}/{}", server.url(), name);
+    let archive_url = url("catalog.tar.gz");
+    let source = CatalogSource { path: Some("templates"), ..CatalogSource::uri(&archive_url) };
+
+    fetch_catalog(&fetcher(&github), &source, &dest)?;
+    assert_eq!(fs::read(dest.join("templates.yml"))?, catalog);
+    let manifest = SourceManifest::read(&dest)?.ok_or_else(|| anyhow::anyhow!("no manifest"))?;
+    assert_eq!(manifest.commit, None, "an archive has no commit");
+    assert!(manifest.content_hash.is_some() == true, "an archive is identified by a hash over its files");
+    assert_eq!(manifest.path.as_deref(), Some("templates"));
+
+    let fetch = |source: CatalogSource| fetch_catalog(&fetcher(&github), &source, &dest).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(fetch(CatalogSource { git_ref: Some("main"), ..source }).contains("'ref' only applies to git sources"));
+    assert!(fetch(CatalogSource::uri(&archive_url)).contains("has no templates.yml"), "without 'path' the archive root is the catalog");
+    assert!(fetch(CatalogSource::uri(&url("missing.tar.gz"))).contains("HTTP 404"));
+    assert!(fetch(CatalogSource::uri(&url("corrupt.tgz"))).is_empty() == false);
+    assert!(fetch(CatalogSource::uri(&url("two-roots.tar.gz"))).contains("one root directory"));
+    assert_eq!(fs::read(dest.join("templates.yml"))?, catalog, "a failed fetch keeps the previous cache");
     Ok(())
 }
 

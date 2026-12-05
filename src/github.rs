@@ -1,7 +1,8 @@
-//! GitHub access for template and skill downloads
+//! GitHub access for template and skill downloads, and archive downloads from any host
 //!
 //! [`GitHub`] holds the API and raw-content endpoints plus the clock and sleep function used
-//! for retries and throttling. Production uses [`GitHub::default`]; tests point it at a local
+//! for retries and throttling; catalog archives (`.tar.gz` URLs) are fetched through it too, so
+//! they share the retry handling. Production uses [`GitHub::default`]; tests point it at a local
 //! mock server, fix the clock and skip the waits. URL parsing, tarball extraction, and local skill
 //! discovery are plain functions.
 
@@ -22,13 +23,16 @@ use crate::{Result, ui::Ui, utils::copy_dir_all};
 
 const MAX_HTTP_RETRIES: u32 = 5;
 const RAW_DOWNLOAD_MIN_GAP: Duration = Duration::from_millis(150);
-const RATE_LIMIT_MESSAGE: &str = "GitHub rate limit exceeded; wait and retry 'slopctl templates --update'";
+const RATE_LIMIT_MESSAGE: &str = "Server rate limit exceeded; wait and retry 'slopctl templates --update'";
 
 /// GitHub REST API base URL
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 
 /// GitHub raw file content base URL
 pub const GITHUB_RAW_BASE: &str = "https://raw.githubusercontent.com";
+
+/// The slopctl website, which serves the starter catalog archive
+pub const SITE_BASE: &str = "https://slopctl.me";
 
 /// Returns seconds to wait from a GitHub `Retry-After` header, or a default backoff
 fn retry_after_secs(response: &reqwest::blocking::Response) -> u64
@@ -53,15 +57,17 @@ fn throttle_delay(last: Option<Instant>, now: Instant) -> Option<Duration>
 pub struct GitHub
 {
     /// REST API base URL (tarballs), without a trailing slash
-    pub(crate) api_base: String,
+    pub(crate) api_base:  String,
     /// Raw file content base URL, without a trailing slash
-    pub(crate) raw_base: String,
+    pub(crate) raw_base:  String,
+    /// slopctl website base URL (the starter archive), without a trailing slash
+    pub(crate) site_base: String,
     /// Waits between retries and between throttled raw downloads
-    pub(crate) sleep:    fn(Duration),
+    pub(crate) sleep:     fn(Duration),
     /// Current time, for the gap between raw downloads
-    pub(crate) now:      fn() -> Instant,
+    pub(crate) now:       fn() -> Instant,
     /// When the last raw download started
-    pub(crate) throttle: Arc<Mutex<Option<Instant>>>
+    pub(crate) throttle:  Arc<Mutex<Option<Instant>>>
 }
 
 impl Default for GitHub
@@ -69,11 +75,12 @@ impl Default for GitHub
     fn default() -> Self
     {
         Self {
-            api_base: GITHUB_API_BASE.to_string(),
-            raw_base: GITHUB_RAW_BASE.to_string(),
-            sleep:    thread::sleep,
-            now:      Instant::now,
-            throttle: Arc::default()
+            api_base:  GITHUB_API_BASE.to_string(),
+            raw_base:  GITHUB_RAW_BASE.to_string(),
+            site_base: SITE_BASE.to_string(),
+            sleep:     thread::sleep,
+            now:       Instant::now,
+            throttle:  Arc::default()
         }
     }
 }
@@ -134,7 +141,7 @@ impl GitHub
             }
             else if status.is_success() == false
             {
-                return Err(anyhow::anyhow!("GitHub request failed: HTTP {} for {}", status, url));
+                return Err(anyhow::anyhow!("Request failed: HTTP {} for {}", status, url));
             }
             else
             {
@@ -162,6 +169,18 @@ impl GitHub
     pub fn download_repo_tarball_bytes(&self, owner: &str, repo: &str, branch: &str) -> Result<Vec<u8>>
     {
         self.get_bytes_with_retry(&self.repo_tarball_url(owner, repo, branch), Some("application/vnd.github+json"))
+    }
+
+    /// Downloads a `.tar.gz` archive and extracts it into a new temporary directory
+    ///
+    /// Returns the directory, deleted when dropped, and the archive's single top-level directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the download fails or the archive is invalid
+    pub fn download_archive(&self, url: &str) -> Result<(tempfile::TempDir, PathBuf)>
+    {
+        self.get_bytes_with_retry(url, None).and_then(|bytes| extract_to_temp(&bytes))
     }
 
     /// Returns the id of the newest commit on the URL's branch that changed its path
@@ -259,10 +278,7 @@ impl RepoTarballCache
     {
         if self.roots.contains_key(key) == false
         {
-            let bytes = github.download_repo_tarball_bytes(&key.owner, &key.repo, &key.branch)?;
-            // Creating the temp dir cannot fail in tests; chaining it with the extraction shares one error path.
-            let extracted =
-                tempfile::TempDir::new().map_err(anyhow::Error::from).and_then(|temp_dir| extract_tarball_gz(&bytes, temp_dir.path()).map(|root| (temp_dir, root)))?;
+            let extracted = github.download_repo_tarball_bytes(&key.owner, &key.repo, &key.branch).and_then(|bytes| extract_to_temp(&bytes))?;
             self.roots.insert(key.clone(), extracted);
         }
 
@@ -278,10 +294,17 @@ impl Default for RepoTarballCache
     }
 }
 
-/// Extracts a `.tar.gz` archive into `dest`, returning the GitHub root directory path
+/// Extracts a `.tar.gz` archive into a new temporary directory, returning it with the archive's root directory
+fn extract_to_temp(archive: &[u8]) -> Result<(tempfile::TempDir, PathBuf)>
+{
+    // Creating the temp dir cannot fail in tests; chaining it with the extraction shares one error path.
+    tempfile::TempDir::new().map_err(anyhow::Error::from).and_then(|temp_dir| extract_tarball_gz(archive, temp_dir.path()).map(|root| (temp_dir, root)))
+}
+
+/// Extracts a `.tar.gz` archive into `dest`, returning its single top-level directory
 ///
-/// GitHub tarballs contain a single top-level directory (`owner-repo-<sha>/`). Symlinks and
-/// special entries are skipped for cross-platform safety.
+/// GitHub tarballs (`owner-repo-<sha>/`) and catalog archives both hold exactly one top-level
+/// directory. Symlinks and special entries are skipped for cross-platform safety.
 ///
 /// # Errors
 ///
@@ -309,7 +332,7 @@ pub fn extract_tarball_gz(archive: &[u8], dest: &Path) -> Result<PathBuf>
     single_subdirectory(dest)
 }
 
-/// Finds the sole top-level directory GitHub adds to repository tarballs
+/// Finds the sole top-level directory of an extracted archive
 fn single_subdirectory(dest: &Path) -> Result<PathBuf>
 {
     let mut children: Vec<PathBuf> = crate::utils::read_dir_lenient(dest).map(|entry| entry.path()).filter(|path| path.is_dir() == true).collect();
@@ -319,7 +342,7 @@ fn single_subdirectory(dest: &Path) -> Result<PathBuf>
         return Ok(children.remove(0));
     }
 
-    Err(anyhow::anyhow!("Expected one root directory in GitHub tarball, found {}", children.len()))
+    Err(anyhow::anyhow!("Expected one root directory in the archive, found {}", children.len()))
 }
 
 /// Discovers the skills a GitHub URL points at inside its extracted repository

@@ -10,8 +10,8 @@ fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
     let result = manager.verify_from(
-        Some(&crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates")),
-        &crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"),
+        Some(&crate::CatalogSource::uri("https://github.com/user/catalog/tree/main/templates")),
+        &crate::CatalogSource::uri("https://github.com/user/catalog/tree/main/templates"),
         false
     );
 
@@ -297,6 +297,46 @@ fn test_verify_overlay_target_collides_with_shipped_reports_duplicate() -> anyho
     let (data_dir, _ws, catalogs) = catalogs_with_overlay(CATALOG_TEMPLATES, Some(&overlay))?;
     let issues = agent_catalog_issues(&catalogs, data_dir.path(), &[]);
     assert!(issues.iter().any(|i| i.contains("duplicate target")) == true, "{:?}", issues);
+    Ok(())
+}
+
+#[test]
+fn test_freshness_of_an_archive_source_compares_the_hash_of_its_catalog() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let archive = server
+        .mock("GET", "/starter.tar.gz")
+        .with_body(crate::test_support::tarball(&[("starter/templates/templates.yml", b"version: 5\nlanguages: {}\n")]))
+        .expect(2)
+        .create();
+    let data_dir = tempfile::TempDir::new()?;
+    let mut manager = crate::test_support::manager(data_dir.path().to_path_buf());
+    manager.github = crate::test_support::mock_github(&server);
+    let uri = format!("{}/starter.tar.gz", server.url());
+    let source = CatalogSource { path: Some("templates"), ..CatalogSource::uri(&uri) };
+    let expected = tempfile::TempDir::new()?;
+    fs::write(expected.path().join("templates.yml"), "version: 5\nlanguages: {}\n")?;
+
+    SourceManifest { content_hash: Some(crate::utils::hash_tree(expected.path())?), ..Default::default() }.write(data_dir.path())?;
+    let mut issues = Vec::new();
+    manager.verify_source_freshness(&source, false, &mut issues);
+    assert!(issues.is_empty() == true, "{:?}", issues);
+
+    SourceManifest { content_hash: Some("old".into()), ..Default::default() }.write(data_dir.path())?;
+    manager.verify_source_freshness(&source, false, &mut issues);
+    assert!(issues.iter().any(|issue| issue.contains("differ from source")) == true);
+    archive.assert();
+
+    // An unreachable archive warns, or fails with --strict; so does a source with a 'ref' it cannot take.
+    let mut offline = Vec::new();
+    let unreachable = CatalogSource::uri("http://127.0.0.1:1/starter.tar.gz");
+    manager.verify_source_freshness(&unreachable, false, &mut offline);
+    assert!(offline.is_empty() == true);
+    manager.verify_source_freshness(&unreachable, true, &mut offline);
+    assert!(offline.iter().any(|issue| issue.contains("could not compare with source")) == true);
+    let with_ref = CatalogSource { git_ref: Some("main"), ..source };
+    manager.verify_source_freshness(&with_ref, true, &mut offline);
+    assert!(offline.iter().any(|issue| issue.contains("'ref' only applies to git sources")) == true);
     Ok(())
 }
 

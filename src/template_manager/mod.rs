@@ -384,11 +384,51 @@ pub(crate) fn require_global_templates(config_dir: &Path) -> Result<()>
     Ok(())
 }
 
+/// How a catalog source is fetched, decided by its URI alone
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind
+{
+    /// A git repository, cloned with the user's `git`
+    Git,
+    /// An `http(s)` URL of a `.tar.gz` or `.tgz` archive with one top-level directory
+    Archive,
+    /// Any other `http(s)` URL: a GitHub tree URL, downloaded as one repository tarball
+    GitHubTree,
+    /// A directory (or, for a defaults catalog, a file) on the local file system
+    Local
+}
+
+impl SourceKind
+{
+    /// Classifies a catalog source URI
+    ///
+    /// Git URLs come first, because an `http(s)` URL ending in `.git` names a repository.
+    pub fn of(uri: &str) -> Self
+    {
+        if git::is_git_url(uri) == true
+        {
+            Self::Git
+        }
+        else if github::is_url(uri) == false
+        {
+            Self::Local
+        }
+        else if uri.ends_with(".tar.gz") == true || uri.ends_with(".tgz") == true
+        {
+            Self::Archive
+        }
+        else
+        {
+            Self::GitHubTree
+        }
+    }
+}
+
 /// Where a template catalog is fetched from
 ///
-/// `uri` is a local path, a GitHub tree URL, or a git URL; `ref` (git only) and `path` select a
-/// branch/tag and the subdirectory holding `templates.yml`. Layers also carry the id their
-/// `templates.yml` must declare.
+/// `uri` is a local path, a git URL, an archive URL or a GitHub tree URL ([`SourceKind`]); `ref`
+/// (git only) and `path` (not for GitHub tree URLs) select a branch/tag and the subdirectory
+/// holding `templates.yml`. Layers also carry the id their `templates.yml` must declare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogSource<'a>
 {
@@ -410,6 +450,22 @@ impl<'a> CatalogSource<'a>
     pub fn layer(spec: &'a LayerSpec) -> Self
     {
         Self { uri: &spec.uri, git_ref: spec.git_ref.as_deref(), path: spec.path.as_deref(), expected_id: Some(&spec.id) }
+    }
+
+    /// Classifies the source and rejects a `ref` or `path` its kind does not take
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a `ref` on anything but a git source, or a `path` on a GitHub tree URL
+    pub fn checked_kind(&self) -> Result<SourceKind>
+    {
+        let kind = SourceKind::of(self.uri);
+        require!(kind == SourceKind::Git || self.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to '{}'", self.uri)));
+        require!(
+            kind != SourceKind::GitHubTree || self.path.is_none() == true,
+            Err(anyhow::anyhow!("'path' does not apply to a GitHub tree URL, which already names its directory: '{}'", self.uri))
+        );
+        Ok(kind)
     }
 
     /// The source for display, e.g. `git@host:org/repo.git (path: templates, ref: develop)`
@@ -492,53 +548,64 @@ fn swap_dirs(staging: &Path, dest: &Path, retired: &Path, rename: fn(&Path, &Pat
     rename(staging, dest).or_else(|error| rename(&previous, dest).and(Err(error)))
 }
 
+/// Parses a GitHub tree URL catalog source
+///
+/// # Errors
+///
+/// Returns an error naming the expected format when `uri` is not a GitHub URL
+fn github_tree_url(uri: &str) -> Result<github::GitHubUrl>
+{
+    github::parse_github_url(uri).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))
+}
+
 /// Fetches a validated catalog into an empty directory, writes its manifest and returns the catalog
 ///
-/// Git URLs are cloned with the user's `git`, other `http(s)` URLs are GitHub tree URLs downloaded
-/// over HTTP, and anything else is a local directory. URL-based skills are cached in every case.
+/// Git URLs are cloned with the user's `git`, archive URLs downloaded and extracted, GitHub tree
+/// URLs downloaded as one repository tarball, and anything else is a local directory
+/// ([`SourceKind`]). URL-based skills are cached in every case.
 fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &Path) -> Result<crate::bom::TemplateConfig>
 {
     let (ui, github) = (&manager.ui, &manager.github);
+    let kind = source.checked_kind()?;
     let mut tarballs = RepoTarballCache::new();
-    // The clone lives until the catalog is copied out of it.
-    let checkout: tempfile::TempDir;
     let parsed: github::GitHubUrl;
-    let (commit, root, path) = if git::is_git_url(source.uri) == true
+    // A clone or an extracted archive lives until the catalog is copied out of it.
+    let (_scratch, commit, root, path) = match kind
     {
-        ui.info(&format!("Cloning {}...", source.uri.yellow()));
-        // Creating the checkout directory cannot fail on its own; it shares the clone's error path.
-        let commit;
-        (checkout, commit) = tempfile::TempDir::new()
-            .map_err(anyhow::Error::from)
-            .and_then(|checkout| git::clone_shallow(source.uri, source.git_ref, checkout.path()).map(|commit| (checkout, commit)))?;
-        (Some(commit), checkout.path().to_path_buf(), source.path)
-    }
-    else if source.uri.starts_with("http://") == true || source.uri.starts_with("https://") == true
-    {
-        require!(
-            source.git_ref.is_none() == true && source.path.is_none() == true,
-            Err(anyhow::anyhow!("'ref' and 'path' only apply to git sources; a GitHub tree URL already names its branch and directory"))
-        );
-        parsed = github::parse_github_url(source.uri)
-            .ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))?;
-        ui.info(&format!("Downloading {}/{} (branch: {})...", parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow()));
-        // URL skills from the same repository reuse the tarball the catalog came from.
-        let root = tarballs.repo_root(github, &RepoTarballKey::from_github_url(&parsed))?.to_path_buf();
-        // The newest commit of the catalog directory lets --verify notice any changed file; without it
-        // (e.g. rate limited) --verify reports the freshness as unknown (SPEC-08).
-        (github.latest_commit(&parsed).ok(), root, Some(parsed.path.as_str()))
-    }
-    else
-    {
-        require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to the local path '{}'", source.uri)));
-        (None, PathBuf::from(source.uri), source.path)
+        | SourceKind::Git =>
+        {
+            ui.info(&format!("Cloning {}...", source.uri.yellow()));
+            // Creating the checkout directory cannot fail on its own; it shares the clone's error path.
+            let (checkout, commit) = tempfile::TempDir::new()
+                .map_err(anyhow::Error::from)
+                .and_then(|checkout| git::clone_shallow(source.uri, source.git_ref, checkout.path()).map(|commit| (checkout, commit)))?;
+            let root = checkout.path().to_path_buf();
+            (Some(checkout), Some(commit), root, source.path)
+        }
+        | SourceKind::Archive =>
+        {
+            ui.info(&format!("Downloading {}...", source.uri.yellow()));
+            let (archive, root) = github.download_archive(source.uri)?;
+            (Some(archive), None, root, source.path)
+        }
+        | SourceKind::GitHubTree =>
+        {
+            parsed = github_tree_url(source.uri)?;
+            ui.info(&format!("Downloading {}/{} (branch: {})...", parsed.owner.green(), parsed.repo.green(), parsed.branch.yellow()));
+            // URL skills from the same repository reuse the tarball the catalog came from.
+            let root = tarballs.repo_root(github, &RepoTarballKey::from_github_url(&parsed))?.to_path_buf();
+            // The newest commit of the catalog directory lets --verify notice any changed file; without it
+            // (e.g. rate limited) --verify reports the freshness as unknown (SPEC-08).
+            (None, github.latest_commit(&parsed).ok(), root, Some(parsed.path.as_str()))
+        }
+        | SourceKind::Local => (None, None, PathBuf::from(source.uri), source.path)
     };
     let catalog = catalog_root(&root, path)?;
-    // Only a local source is hashed; git and GitHub sources are identified by their commit. A
-    // catalog that was just copied can be hashed, so both share the copy's error path.
-    let local = git::is_git_url(source.uri) == false && github::is_url(source.uri) == false;
+    // Local and archive sources are hashed; git and GitHub sources are identified by their commit.
+    // A catalog that was just copied can be hashed, so both share the copy's error path.
+    let hashed = matches!(kind, SourceKind::Local | SourceKind::Archive);
     let (config, content_hash) = copy_validated_catalog(ui, &catalog, dest, source.uri)
-        .and_then(|config| local.then(|| crate::utils::hash_tree(&catalog)).transpose().map(|hash| (config, hash)))?;
+        .and_then(|config| hashed.then(|| crate::utils::hash_tree(&catalog)).transpose().map(|hash| (config, hash)))?;
     let url_skills = cache_url_skills(manager, dest, &mut tarballs, &config)?;
     let ships = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE].into_iter().filter(|name| catalog.join(name).is_file() == true).map(str::to_string).collect();
 

@@ -4,6 +4,84 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-05 (v25.3.0, starter served from slopctl.me)
+
+- the built-in default source is the starter archive
+  `https://slopctl.me/starter/slopctl-starter.tar.gz` (`path: templates`
+  for the template catalog, `path: defaults` for agent and model
+  defaults), defined once in `src/starter.rs`
+- without a configured `fallbackUri`, the built-in source falls back to
+  the same folder on GitHub (`slopctl/tree/main/starter/...`); a
+  configured `uri` gets no built-in fallback
+- rationale: step 3 of serving the starter from slopctl.me (decisions with
+  user: built-in GitHub fallback, stable releases only)
+- the site host is `GitHub::site_base`, injectable like the API and raw
+  hosts, so no test reaches slopctl.me; the test clients point it at the
+  mock server or a closed port
+- `release.yml` gains a `starter` job that verifies `starter/` with the
+  freshly built slopctl (`--strict`) and packs a reproducible archive;
+  the release attaches it and sends the `slopctl-release` dispatch to
+  `slopctl-site` (`SITE_DISPATCH_TOKEN`, a failed dispatch does not fail
+  the release)
+- publishing decision with user: the site pulls the archive from the
+  latest release during its Pages build instead of slopctl committing it
+  to the site repository; a missing archive warns and still deploys
+- the V1 template error now points to `config --delete templates.uri`
+  instead of the retired `slopctl-starter` URL
+- `softprops/action-gh-release` moves from v2 to v3 in `build.yml` and
+  `release.yml`; v3 only switches the action runtime from Node 20 to
+  Node 24, which removes the Node 20 deprecation warning (slopctl-site
+  got the same treatment for its Pages actions)
+- version bump: 25.2.0 to 25.3.0 (MINOR - new default source with a
+  built-in fallback, backward compatible)
+
+### 2026-12-05 (v25.2.0, archive catalog sources)
+
+- template, layer and defaults catalog sources accept an `http(s)` URL of
+  a `.tar.gz` or `.tgz` archive: it is downloaded, extracted (one
+  top-level directory, unsafe entries skipped), `path` selects the
+  catalog folder inside it, and `ref` is rejected
+- rationale: step 2 of serving the starter from slopctl.me (GitHub Pages
+  serves static files only, decision with user: one fixed tarball);
+  until now every `http(s)` URL that was not a git URL was assumed to be
+  a GitHub tree URL
+- `SourceKind` with `SourceKind::of` classifies a catalog URI once, and
+  `CatalogSource::checked_kind` rejects a `ref` or `path` the kind does
+  not take; `fetch_catalog_into`, `CatalogFile::fetch` and
+  `check_freshness` match on it instead of three separate if chains
+- archive sources record `content_hash` like local ones; `--verify`
+  downloads the archive again and compares the hash
+- a defaults catalog `path` may now name the file itself for git and
+  archive sources too, as it already could for local sources (one
+  `CatalogFile::read_below` for all three)
+- HTTP error texts no longer say GitHub (`Request failed`,
+  `Server rate limit exceeded`), since archives come from any host
+- version bump: 25.1.1 to 25.2.0 (MINOR - new source kind, backward
+  compatible; the default source is unchanged)
+
+### 2026-12-05 (v25.1.1, starter catalog in repo)
+
+- the starter catalog moves from the separate `slopctl-starter`
+  repository into `starter/` (plain copy of its `main` at 730ad66,
+  content identical to its `develop`): `templates/`, `defaults/` and
+  `LICENSE`; the catalog keeps `id: slopctl-starter`
+- rationale: first step of serving the starter from slopctl.me (decision
+  with user): the starter is maintained here, the release on `main` will
+  publish it as one tarball to the GitHub Pages site, and the GitHub tree
+  URL of `starter/` becomes the built-in fallback; the 15 commits of
+  starter history are not worth a subtree merge
+- the `.rustfmt.toml` invariant is now in-repo: it must equal
+  `starter/templates/rust-format-instructions.toml`, changed in the same
+  commit and checked by hand; a CI `cmp` step was considered and dropped
+  (decision with user); AGENTS.md no longer claims drift blocks
+  `update`/`init`, since the file keeps its `rust` owner and is only kept
+  as modified
+- `Cargo.toml` excludes `starter/` from the crate package
+- no behavior change yet: the default source still points at
+  `slopctl-starter` until archive sources ship
+- version bump: 25.1.0 to 25.1.1 (PATCH - catalog data, CI and packaging
+  only)
+
 ### 2026-12-01 (v25.1.0, doctor owner check)
 
 - the `doctor` check deferred since v22.5.0 ships in a narrower form

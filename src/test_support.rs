@@ -79,13 +79,14 @@ impl crate::utils::Prompt for ScriptedPrompt
 /// instead of contacting GitHub.
 pub(crate) fn offline_github() -> crate::github::GitHub
 {
-    crate::github::GitHub { api_base: "http://127.0.0.1:1".to_string(), raw_base: "http://127.0.0.1:1".to_string(), ..quiet_github() }
+    let closed = "http://127.0.0.1:1".to_string();
+    crate::github::GitHub { api_base: closed.clone(), raw_base: closed.clone(), site_base: closed, ..quiet_github() }
 }
 
 /// GitHub client whose API and raw-content requests go to a local mock server, without waits
 pub(crate) fn mock_github(server: &mockito::Server) -> crate::github::GitHub
 {
-    crate::github::GitHub { api_base: server.url(), raw_base: server.url(), ..quiet_github() }
+    crate::github::GitHub { api_base: server.url(), raw_base: server.url(), site_base: server.url(), ..quiet_github() }
 }
 
 /// GitHub client with a fixed clock, no waits and its own throttle; the base for the test clients
@@ -221,22 +222,29 @@ pub(crate) fn manager(config_dir: impl Into<std::path::PathBuf>) -> crate::Templ
     manager_in(config_dir, workspace)
 }
 
-/// Builds a GitHub-style tarball containing a file at `repo_relative_path`
-pub(crate) fn github_tarball_at(repo_relative_path: &str, content: &[u8]) -> Vec<u8>
+/// Builds a `.tar.gz` archive holding `files` (path inside the archive, content)
+pub(crate) fn tarball(files: &[(&str, &[u8])]) -> Vec<u8>
 {
     use flate2::{Compression, write::GzEncoder};
 
-    let gz = GzEncoder::new(Vec::new(), Compression::default());
-    let mut builder = tar::Builder::new(gz);
-    let path = format!("owner-repo-deadbeef/{}", repo_relative_path);
-    let mut header = tar::Header::new_gnu();
-    header.set_size(content.len() as u64);
-    header.set_mode(0o644);
-    header.set_entry_type(tar::EntryType::Regular);
-    header.set_cksum();
-    builder.append_data(&mut header, &path, content).expect("append file to tarball");
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for (path, content) in files
+    {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        builder.append_data(&mut header, path, *content).expect("append file to tarball");
+    }
     builder.finish().expect("finish tarball");
     builder.into_inner().expect("unwrap gzip encoder").finish().expect("finish gzip")
+}
+
+/// Builds a GitHub-style tarball containing a file at `repo_relative_path`
+pub(crate) fn github_tarball_at(repo_relative_path: &str, content: &[u8]) -> Vec<u8>
+{
+    tarball(&[(&format!("owner-repo-deadbeef/{}", repo_relative_path), content)])
 }
 
 /// Builds a GitHub-style tarball with a skill directory at the repository root

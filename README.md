@@ -59,7 +59,7 @@ slopctl uses the V5 template format following the [agents.md](https://agents.md)
 - GitHub URL support: `source` fields in templates.yml accept full GitHub URLs for remote files
 - Skills are declared in `templates.yml` and installed automatically with the selected language, agent, or top-level template set
 - Cross-client skill directory: template-defined non-agent skills install to `.agents/skills/` for agents that support the agentskills.io convention
-- URL: `https://github.com/heikopanjas/slopctl-starter/tree/develop/templates`
+- Default catalog: the starter archive `https://slopctl.me/starter/slopctl-starter.tar.gz` (built from [`starter/`](starter/)), with the same folder on GitHub as fallback
 
 **Usage:**
 
@@ -425,9 +425,10 @@ slopctl templates --update --verify --list
 
 **Behavior:**
 
-- Downloads templates from specified source or default GitHub repository
-- If `--from` is not specified, downloads from:
-  - **Default**: `https://github.com/heikopanjas/slopctl-starter/tree/develop/templates` (agents.md standard)
+- Downloads templates from the specified source, the configured `templates.uri`, or the built-in starter catalog
+- If neither `--from` nor `templates.uri` is set, downloads from:
+  - **Default**: `https://slopctl.me/starter/slopctl-starter.tar.gz` (folder `templates`), published from [`starter/`](starter/) with every release
+  - **Fallback**: `https://github.com/heikopanjas/slopctl/tree/main/starter/templates`, unless `templates.fallbackUri` names another
 - Downloads `templates.yml` configuration file and all template files
 - Stores templates in the global cache directory: `$HOME/.cache/slopctl/templates`
   (`$XDG_CACHE_HOME/slopctl/templates` if `XDG_CACHE_HOME` is set) — same on all platforms
@@ -440,7 +441,7 @@ slopctl templates --update --verify --list
   - **Local file integrity** – every non-URL `source` file referenced in `templates.yml` must exist in the local cache
   - **Template layers** – per configured layer: fetched and in sync with its config, id and version match, file integrity, and freshness (git layers compare the fetched commit with the remote); then every baseline item a layer overrides is listed
   - **Agent catalogs** – every agent is known to both `templates.yml` and `agent-defaults.yml`; overlay agents are checked
-  - **Source freshness** – compares the cache with its source: git sources by commit, GitHub tree URLs by the newest commit of the catalog folder, local folders by a hash over every file, so any changed file counts; a mismatch recommends `slopctl templates --update`. An unreachable source is a warning, or an issue with `--strict`
+  - **Source freshness** – compares the cache with its source: git sources by commit, GitHub tree URLs by the newest commit of the catalog folder, local folders and archives by a hash over every file (an archive is downloaded again for this), so any changed file counts; a mismatch recommends `slopctl templates --update`. An unreachable source is a warning, or an issue with `--strict`
 
 **Note:** Run `templates --update` first to download templates before using `init` to set up a project.
 
@@ -469,7 +470,7 @@ slopctl agents --update --verify --list
 
 At least one of `--update`, `--verify`, or `--list` is required. All three can be combined; execution order is `--update` → `--verify` → `--list`.
 
-`templates --update` refreshes `agent-defaults.yml` too. Its source is `agents.uri` when set, else the copy the template catalog ships (if it ships one), else the default slopctl-starter catalog. `agents --update` refreshes it on its own.
+`templates --update` refreshes `agent-defaults.yml` too. Its source is `agents.uri` when set, else the copy the template catalog ships (if it ships one), else the built-in starter catalog (folder `defaults` of the starter archive, with `starter/defaults` on GitHub as fallback). `agents --update` refreshes it on its own.
 
 ### `init` - Initialize Agent Instructions and Skills
 
@@ -925,7 +926,7 @@ slopctl config --global --delete <k>  # Delete from global configuration
 
 Configuration keys follow the convention `<command>.<parameter>`, e.g. `templates.uri` configures the `templates` command and `merge.provider` configures the `merge` command.
 
-Every `uri` and `fallbackUri` key accepts a GitHub tree URL, a git URL, or a local filesystem path. Git sources take a `ref`, and every source can take a `path` below it (see [Adding Template Systems](#adding-template-systems-layers)).
+Every `uri` and `fallbackUri` key accepts a GitHub tree URL, a git URL, an `http(s)` URL of a `.tar.gz` or `.tgz` archive, or a local filesystem path. Git sources take a `ref`; git, archive and local sources can take a `path` below their root (a GitHub tree URL names its folder itself; see [Adding Template Systems](#adding-template-systems-layers)). An archive must hold exactly one top-level directory, which `path` is relative to.
 
 **Examples:**
 
@@ -952,12 +953,12 @@ slopctl config --delete templates.uri
 slopctl config --global --delete templates.uri
 
 # Use a git repository as the baseline (cloned with your git, so private repos work)
-slopctl config --global --set templates.uri git@github.com:heikopanjas/slopctl-starter.git
-slopctl config --global --set templates.path templates
+slopctl config --global --set templates.uri git@github.com:heikopanjas/slopctl.git
+slopctl config --global --set templates.path starter/templates
 slopctl config --global --set templates.ref develop
 
 # Set fallback source for resilience (global)
-slopctl config --global --set templates.fallbackUri https://github.com/heikopanjas/slopctl-starter/tree/develop/templates
+slopctl config --global --set templates.fallbackUri https://github.com/heikopanjas/slopctl/tree/main/starter/templates
 
 # Set an independent agent defaults source
 slopctl config --global --set agents.uri https://github.com/myteam/templates/tree/main/defaults
@@ -982,12 +983,12 @@ slopctl config --global --set merge.model claude-sonnet-4-6
 - `templates.fallbackUri` - Fallback source (URL or local filesystem path) used when the primary source fails or is unreachable
 - `templates.ref` - Branch or tag when `templates.uri` is a git URL (default: the remote's default branch)
 - `templates.path` - Subdirectory of `templates.uri` that holds `templates.yml` (e.g. `templates` in a repository); `ref` and `path` are read from the same config scope as `templates.uri`, and `--from` and `templates.fallbackUri` do not use them
-- `templates.layers.<id>.uri` - Source of template layer `<id>` (local path, GitHub tree URL, or git URL); setting it for a new id appends the layer
+- `templates.layers.<id>.uri` - Source of template layer `<id>` (local path, GitHub tree URL, git URL, or archive URL); setting it for a new id appends the layer
 - `templates.layers.<id>.ref` - Branch or tag of a git layer (default: the remote's default branch)
 - `templates.layers.<id>.path` - Subdirectory of the repository or folder that holds the layer's `templates.yml`
-- `agents.uri` - Agent defaults source (GitHub tree URL, git URL, or local file or folder) used by `agents --update` and `templates --update`
+- `agents.uri` - Agent defaults source (GitHub tree URL, git URL, archive URL, or local file or folder) used by `agents --update` and `templates --update`
 - `agents.fallbackUri` - Fallback source for agent defaults when the primary source fails or is unreachable
-- `agents.ref`, `agents.path` - Branch or tag of a git `agents.uri`, and the folder holding `agent-defaults.yml`; read from the same config scope as `agents.uri`
+- `agents.ref`, `agents.path` - Branch or tag of a git `agents.uri`, and the folder holding `agent-defaults.yml` (or the file itself); read from the same config scope as `agents.uri`
 - `merge.provider` - Default LLM provider for the `merge` command (openai, anthropic, ollama, mistral)
 - `merge.model` - Default model for the `merge` command (e.g., `gpt-5.6-terra`, `claude-sonnet-5`)
 - `mission` - Mission statement for AGENTS.md; set by `init --mission` and `merge --mission`, read from the workspace configuration only
@@ -1016,7 +1017,7 @@ Consumer commands (`templates --update`, `agents --update`, `models --update`, `
 - If primary source fails and `templates.fallbackUri` is configured, automatically tries the fallback
 - `templates --update` also fetches every configured template layer; `init` fetches layers that were never fetched or whose configuration changed
 - Template layers are not shadowed per key: global layers come first, then workspace layers; the same id in both scopes is an error
-- `templates --update` refreshes `agent-defaults.yml` (and `model-defaults.yml`) from `agents.uri` (`models.uri`) with its fallback, else from the copy the template catalog ships, else from the default `slopctl-starter` catalog; when that fails and a cached copy exists, the copy is kept with a warning
+- `templates --update` refreshes `agent-defaults.yml` (and `model-defaults.yml`) from `agents.uri` (`models.uri`) with its fallback, else from the copy the template catalog ships, else from the built-in starter catalog (with its GitHub fallback); when that fails and a cached copy exists, the copy is kept with a warning
 - Empty configuration file is valid (all defaults used)
 - `--list` (without `--global`) annotates each key with `[workspace]` or `[global]` to show its origin
 
@@ -1050,7 +1051,7 @@ One AGENTS.md for all agents. Agent-specific files (e.g. command prompts) refere
 
 ## Supported Languages
 
-The default [`templates.yml`](https://github.com/heikopanjas/slopctl-starter/blob/develop/templates/templates.yml) is a starter catalog, not a hard-coded language list. It ships useful examples for common languages, but language support is data-driven: add a new entry under `languages:` and provide the referenced files or skills in your template source.
+The default [`templates.yml`](starter/templates/templates.yml) is a starter catalog, not a hard-coded language list. It ships useful examples for common languages, but language support is data-driven: add a new entry under `languages:` and provide the referenced files or skills in your template source.
 
 Currently configured in the default template catalog:
 
@@ -1224,7 +1225,7 @@ Each entry in `directories` has a single field:
 
 The `templates.yml` file defines the template structure with a version field and multiple sections:
 
-The [bundled `templates.yml`](https://github.com/heikopanjas/slopctl-starter/blob/develop/templates/templates.yml) should be read as an example catalog. It demonstrates how to model languages, shared groups, agent prompts, integrations, and skills. You can replace or extend the language section for your own stack without changing slopctl itself, as long as the referenced source files exist in your template cache or use explicit full GitHub URLs.
+The [bundled `templates.yml`](starter/templates/templates.yml) should be read as an example catalog. It demonstrates how to model languages, shared groups, agent prompts, integrations, and skills. You can replace or extend the language section for your own stack without changing slopctl itself, as long as the referenced source files exist in your template cache or use explicit full GitHub URLs.
 
 **Version Field:**
 
@@ -1554,15 +1555,17 @@ slopctl init --lang c++ --agent claude
 
 ### Creating New Templates
 
-Templates live in the separate [`slopctl-starter`](https://github.com/heikopanjas/slopctl-starter) repository (formerly `slopctl-templates`), not here. It is a starter catalog: use it as is, fork it for your own templates, or stack your own template systems on top of it as [layers](#adding-template-systems-layers). To build your own catalog from it:
+The default catalog lives in [`starter/`](starter/) in this repository (it moved here from the retired `slopctl-starter` repository). It is a starter catalog: use it as is, copy it for your own templates, or stack your own template systems on top of it as [layers](#adding-template-systems-layers). To build your own catalog from it:
 
-1. Fork [`slopctl-starter`](https://github.com/heikopanjas/slopctl-starter) and change the `id` in `templates/templates.yml` (it is recorded as the origin of installed files)
+1. Copy `starter/` into a repository of your own and change the `id` in `templates/templates.yml` (it is recorded as the origin of installed files)
 2. Add your template under `templates/`
 3. For languages: Create coding conventions and build commands markdown files
 4. For agents: Create `agent-name/` directory with instructions and prompts
 5. Update `templates/templates.yml` with the new entries
 6. For agents, also add an entry to `defaults/agent-defaults.yml`; an agent that is only in `templates.yml` is rejected by `init` and reported by `templates --verify`
-7. Submit a pull request there
+7. Point slopctl at it: `slopctl config --global --set templates.uri git@github.com:you/your-catalog.git`, then `slopctl config --global --set templates.path templates`
+
+To improve the default catalog for everyone, change `starter/` here and open a pull request.
 
 To add an agent for yourself only, without forking, use an [agent overlay](#adding-a-custom-agent).
 
@@ -1681,7 +1684,7 @@ slopctl templates --list        # shows the systems, where each skill comes from
 slopctl init --lang swift       # installs baseline and layer content together
 ```
 
-**Sources.** A layer `uri` can be a local folder, a public GitHub tree URL (same format as `templates.uri`), or a git URL (`git@host:org/repo.git`, `ssh://`, `https://….git`, `file://`) for public or private repositories on any host. Git sources are cloned with your installed `git`, so your SSH keys or credential helper authenticate; slopctl never handles credentials. `ref` applies to git sources only; a GitHub tree URL already names its branch and directory. Layer file sources must be relative paths inside the layer; URL sources are supported for skills.
+**Sources.** A layer `uri` can be a local folder, a public GitHub tree URL (same format as `templates.uri`), an `http(s)` URL of a `.tar.gz`/`.tgz` archive, or a git URL (`git@host:org/repo.git`, `ssh://`, `https://….git`, `file://`) for public or private repositories on any host. Git sources are cloned with your installed `git`, so your SSH keys or credential helper authenticate; slopctl never handles credentials. `ref` applies to git sources only; a GitHub tree URL already names its branch and directory. Layer file sources must be relative paths inside the layer; URL sources are supported for skills.
 
 **Merge rules.** Layers are applied in configuration order (global, then workspace); for every item the later system wins:
 
@@ -1781,7 +1784,7 @@ It depends on how the skill is defined and which agents are installed. See the [
 
 - Website: [slopctl.me](https://slopctl.me)
 - Source: [github.com/heikopanjas/slopctl](https://github.com/heikopanjas/slopctl)
-- Starter templates: [github.com/heikopanjas/slopctl-starter](https://github.com/heikopanjas/slopctl-starter)
+- Starter templates: [`starter/`](starter/)
 
 ## License
 
