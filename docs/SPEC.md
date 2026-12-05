@@ -91,12 +91,12 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 
 | Key | Meaning |
 |---|---|
-| `templates.uri` | Baseline source: local folder, GitHub tree URL, or git URL. |
-| `templates.ref`, `templates.path` | Git ref and sub-path of the baseline. Read only from the scope that set `templates.uri`. |
+| `templates.uri` | Baseline source: local folder, GitHub tree URL, git URL, or `.tar.gz`/`.tgz` archive URL (since v25.2.0). |
+| `templates.ref`, `templates.path` | Git ref and sub-path of the baseline (`path` also below a local folder or inside an archive). Read only from the scope that set `templates.uri`. |
 | `templates.fallbackUri` | Source tried when the primary fetch fails. Used with no ref or path. |
 | `templates.layers.<id>.uri` / `.ref` / `.path` | One layer. A bare `templates.layers.<id>` gets or deletes the whole layer. Setting ref or path requires an existing uri. |
-| `agents.uri`, `agents.fallbackUri` | Source of `agent-defaults.yml`: local file or folder, GitHub tree URL, or git URL (since v25.0.0, [SPEC-07](#spec-07)). |
-| `agents.ref`, `agents.path` | Git ref and the folder holding the file. Read only from the scope that set `agents.uri` (since v25.0.0). |
+| `agents.uri`, `agents.fallbackUri` | Source of `agent-defaults.yml`: local file or folder, GitHub tree URL, git URL (since v25.0.0, [SPEC-07](#spec-07)), or archive URL (since v25.2.0). |
+| `agents.ref`, `agents.path` | Git ref, and the folder holding the file (or the file itself). Read only from the scope that set `agents.uri` (since v25.0.0). |
 | `models.uri`, `models.fallbackUri`, `models.ref`, `models.path` | Source of `model-defaults.yml`, same forms and rules. |
 | `merge.provider`, `merge.model` | LLM provider and model for `merge` and `doctor --smart`. |
 | `mission` | Mission statement for AGENTS.md. Read from the workspace configuration only; `init` and `merge` store a given `--mission` there (since v25.0.0, [SPEC-16](#spec-16)). |
@@ -233,9 +233,10 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 ### 4.6 Fetching and the cache
 
 - `fetch_catalog(&CatalogSource, dest)` is the only way a catalog enters a cache directory. It stages into a sibling directory and swaps it in after success, so files dropped upstream disappear and a failed fetch keeps the old cache.
-- Source kinds: git URLs (`git::is_git_url`) are cloned with the user's `git`; other `http(s)` URLs are treated as GitHub tree URLs and fetched as one repository tarball; anything else is a local folder. All three copy the catalog directory the same way, without `.git` and `.DS_Store`.
+- Source kinds (`SourceKind::of`, decided by the URI alone): git URLs (`git::is_git_url`) are cloned with the user's `git`; `http(s)` URLs ending in `.tar.gz` or `.tgz` are archives, downloaded and extracted (one top-level directory, symlinks and `..` entries skipped; since v25.2.0); other `http(s)` URLs are treated as GitHub tree URLs and fetched as one repository tarball; anything else is a local folder. All four copy the catalog directory the same way, without `.git` and `.DS_Store`.
+- `CatalogSource::checked_kind` rejects a `ref` on anything but a git source and a `path` on a GitHub tree URL (which names its folder itself); `path` selects a folder below a git checkout, an extracted archive or a local folder. The template catalog, both defaults catalogs and `--verify` use this one check.
 - URL skills are downloaded at fetch time and cached under `skills/<discovered name>`.
-- Each fetch writes `.slopctl-source.yml` (uri, ref, path, commit, fetch time, URL skills).
+- Each fetch writes `.slopctl-source.yml` (uri, ref, path, commit for git and GitHub sources, content hash for local and archive sources, fetch time, URL skills).
 - `agent-defaults.yml`, `model-defaults.yml` and the legacy tracker survive a fetch.
 
 > <a id="spec-05"></a>**SPEC-05** · P1 · URL skills
@@ -642,7 +643,7 @@ At least one of `--update`, `--list`, `--verify` is required. When several are g
 2. File integrity: every referenced source exists.
 3. Each layer: manifest matches config, id matches, version equals the baseline's, URL skills cached, integrity, freshness. Prints the override report.
 4. Agent catalogs: mismatches between `templates.yml` and the agent catalog, overlays.
-5. Baseline freshness, against `--from` or else the source recorded in the manifest; a recorded source that is not the configured one is noted. Git sources compare commits with `git ls-remote`, GitHub tree URLs the recorded commit with the newest commit of the catalog folder, local sources the recorded hash with a hash over every file (since v25.0.0). An unreachable source is a warning, an issue with `--strict`.
+5. Baseline freshness, against `--from` or else the source recorded in the manifest; a recorded source that is not the configured one is noted. Git sources compare commits with `git ls-remote`, GitHub tree URLs the recorded commit with the newest commit of the catalog folder, local sources the recorded hash with a hash over every file (since v25.0.0), and archive sources the same hash after downloading and extracting the archive again (since v25.2.0). An unreachable source is a warning, an issue with `--strict`.
 
 Any issue makes the exit code non-zero.
 
@@ -671,7 +672,7 @@ slopctl models [-u] [-l] [-V] [--strict] [-f <FROM>] [-n]
 
 Same flags and rules as `templates`.
 
-- `--update` copies one YAML file from a local file, a local folder, a GitHub tree URL, or a git URL (with `ref` and `path`), chosen by the precedence in section 3.3, falling back to `*.fallbackUri`. The source is recorded next to the file.
+- `--update` copies one YAML file from a local file, a local folder, a GitHub tree URL, a git URL (with `ref` and `path`), or an archive URL (with `path`, since v25.2.0), chosen by the precedence in section 3.3, falling back to `*.fallbackUri`. The source is recorded next to the file.
 - `--list` prints the merged agent catalog including overlays (lenient loader), or the provider list.
 - `--verify` parses the local file and compares it byte for byte with `--from` or else the recorded source. An unreachable source is a warning, an issue with `--strict`.
 

@@ -221,22 +221,29 @@ pub(crate) fn manager(config_dir: impl Into<std::path::PathBuf>) -> crate::Templ
     manager_in(config_dir, workspace)
 }
 
-/// Builds a GitHub-style tarball containing a file at `repo_relative_path`
-pub(crate) fn github_tarball_at(repo_relative_path: &str, content: &[u8]) -> Vec<u8>
+/// Builds a `.tar.gz` archive holding `files` (path inside the archive, content)
+pub(crate) fn tarball(files: &[(&str, &[u8])]) -> Vec<u8>
 {
     use flate2::{Compression, write::GzEncoder};
 
-    let gz = GzEncoder::new(Vec::new(), Compression::default());
-    let mut builder = tar::Builder::new(gz);
-    let path = format!("owner-repo-deadbeef/{}", repo_relative_path);
-    let mut header = tar::Header::new_gnu();
-    header.set_size(content.len() as u64);
-    header.set_mode(0o644);
-    header.set_entry_type(tar::EntryType::Regular);
-    header.set_cksum();
-    builder.append_data(&mut header, &path, content).expect("append file to tarball");
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for (path, content) in files
+    {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        builder.append_data(&mut header, path, *content).expect("append file to tarball");
+    }
     builder.finish().expect("finish tarball");
     builder.into_inner().expect("unwrap gzip encoder").finish().expect("finish gzip")
+}
+
+/// Builds a GitHub-style tarball containing a file at `repo_relative_path`
+pub(crate) fn github_tarball_at(repo_relative_path: &str, content: &[u8]) -> Vec<u8>
+{
+    tarball(&[(&format!("owner-repo-deadbeef/{}", repo_relative_path), content)])
 }
 
 /// Builds a GitHub-style tarball with a skill directory at the repository root

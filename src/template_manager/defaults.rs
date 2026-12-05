@@ -8,12 +8,12 @@ use std::{fs, path::Path};
 
 use owo_colors::OwoColorize;
 
-use super::{CatalogSource, TemplateManager, catalog_root};
+use super::{CatalogSource, SourceKind, TemplateManager, catalog_root, github_tree_url};
 use crate::{
     Result,
     agent_defaults::{self, AGENT_DEFAULTS_FILE},
     git,
-    github::{self, GitHub},
+    github::GitHub,
     model_defaults::{self, MODEL_DEFAULTS_FILE},
     template_layer::SourceManifest,
     ui::Mark
@@ -48,40 +48,41 @@ impl CatalogFile
 {
     /// Reads the catalog from a source, returning its content and, for a git source, the commit
     ///
-    /// Sources are what template sources are (SPEC-07): a git URL (cloned at `ref`, the file in
-    /// `path`), a GitHub tree URL, or a local catalog file or directory (with `path` below it).
+    /// Sources are what template sources are (SPEC-07): a git URL (cloned at `ref`), an archive URL,
+    /// a GitHub tree URL, or a local directory. `path` selects the directory holding the file, or
+    /// the file itself, below a git, archive or local root.
     ///
     /// # Errors
     ///
     /// Returns an error if the source is invalid, the clone or download fails, or the file cannot be read
     pub fn fetch(&self, github: &GitHub, source: &CatalogSource) -> Result<(String, Option<String>)>
     {
-        if git::is_git_url(source.uri) == true
+        match source.checked_kind()?
         {
             // Creating the checkout and cloning share one error path, as for template catalogs.
-            return tempfile::TempDir::new().map_err(anyhow::Error::from).and_then(|checkout| {
+            | SourceKind::Git => tempfile::TempDir::new().map_err(anyhow::Error::from).and_then(|checkout| {
                 let commit = git::clone_shallow(source.uri, source.git_ref, checkout.path())?;
-                let file = catalog_root(checkout.path(), source.path)?.join(self.file_name);
-                let content = fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("Cannot read {} from {}: {}", self.file_name, source.uri, e))?;
-                Ok((content, Some(commit)))
-            });
+                self.read_below(checkout.path(), source.path).map(|content| (content, Some(commit)))
+            }),
+            | SourceKind::Archive =>
+                github.download_archive(source.uri).and_then(|(_archive, root)| self.read_below(&root, source.path)).map(|content| (content, None)),
+            | SourceKind::GitHubTree => github_tree_url(source.uri)
+                .and_then(|parsed| github.download_text(&github.raw_file_url(&parsed, self.file_name)))
+                .map(|content| (content, None))
+                .map_err(|e| anyhow::anyhow!("Failed to download {}: {}", self.file_name, e)),
+            | SourceKind::Local => self.read_below(Path::new(source.uri), source.path).map(|content| (content, None))
         }
-        require!(source.git_ref.is_none() == true, Err(anyhow::anyhow!("'ref' only applies to git sources, not to '{}'", source.uri)));
-        if github::is_url(source.uri) == true
-        {
-            require!(
-                source.path.is_none() == true,
-                Err(anyhow::anyhow!("'path' does not apply to a GitHub tree URL, which already names its directory: '{}'", source.uri))
-            );
-            let parsed = github::parse_github_url(source.uri)
-                .ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL format. Expected: https://github.com/owner/repo/tree/branch/path"))?;
-            let content =
-                github.download_text(&github.raw_file_url(&parsed, self.file_name)).map_err(|e| anyhow::anyhow!("Failed to download {}: {}", self.file_name, e))?;
-            return Ok((content, None));
-        }
+    }
 
-        let root = catalog_root(Path::new(source.uri), source.path)?;
-        let path = if root.is_file() == true
+    /// Reads the catalog file below `root`: in the directory `path` names, or the file it names
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `path` leaves `root` or the file cannot be read
+    fn read_below(&self, root: &Path, path: Option<&str>) -> Result<String>
+    {
+        let root = catalog_root(root, path)?;
+        let file = if root.is_file() == true
         {
             root
         }
@@ -89,8 +90,7 @@ impl CatalogFile
         {
             root.join(self.file_name)
         };
-        let content = fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path.display(), e))?;
-        Ok((content, None))
+        fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", file.display(), e))
     }
 
     /// Validates the catalog from `source`, writes it into the config directory and records its source

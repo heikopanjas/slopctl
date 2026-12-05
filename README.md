@@ -440,7 +440,7 @@ slopctl templates --update --verify --list
   - **Local file integrity** – every non-URL `source` file referenced in `templates.yml` must exist in the local cache
   - **Template layers** – per configured layer: fetched and in sync with its config, id and version match, file integrity, and freshness (git layers compare the fetched commit with the remote); then every baseline item a layer overrides is listed
   - **Agent catalogs** – every agent is known to both `templates.yml` and `agent-defaults.yml`; overlay agents are checked
-  - **Source freshness** – compares the cache with its source: git sources by commit, GitHub tree URLs by the newest commit of the catalog folder, local folders by a hash over every file, so any changed file counts; a mismatch recommends `slopctl templates --update`. An unreachable source is a warning, or an issue with `--strict`
+  - **Source freshness** – compares the cache with its source: git sources by commit, GitHub tree URLs by the newest commit of the catalog folder, local folders and archives by a hash over every file (an archive is downloaded again for this), so any changed file counts; a mismatch recommends `slopctl templates --update`. An unreachable source is a warning, or an issue with `--strict`
 
 **Note:** Run `templates --update` first to download templates before using `init` to set up a project.
 
@@ -925,7 +925,7 @@ slopctl config --global --delete <k>  # Delete from global configuration
 
 Configuration keys follow the convention `<command>.<parameter>`, e.g. `templates.uri` configures the `templates` command and `merge.provider` configures the `merge` command.
 
-Every `uri` and `fallbackUri` key accepts a GitHub tree URL, a git URL, or a local filesystem path. Git sources take a `ref`, and every source can take a `path` below it (see [Adding Template Systems](#adding-template-systems-layers)).
+Every `uri` and `fallbackUri` key accepts a GitHub tree URL, a git URL, an `http(s)` URL of a `.tar.gz` or `.tgz` archive, or a local filesystem path. Git sources take a `ref`; git, archive and local sources can take a `path` below their root (a GitHub tree URL names its folder itself; see [Adding Template Systems](#adding-template-systems-layers)). An archive must hold exactly one top-level directory, which `path` is relative to.
 
 **Examples:**
 
@@ -982,12 +982,12 @@ slopctl config --global --set merge.model claude-sonnet-4-6
 - `templates.fallbackUri` - Fallback source (URL or local filesystem path) used when the primary source fails or is unreachable
 - `templates.ref` - Branch or tag when `templates.uri` is a git URL (default: the remote's default branch)
 - `templates.path` - Subdirectory of `templates.uri` that holds `templates.yml` (e.g. `templates` in a repository); `ref` and `path` are read from the same config scope as `templates.uri`, and `--from` and `templates.fallbackUri` do not use them
-- `templates.layers.<id>.uri` - Source of template layer `<id>` (local path, GitHub tree URL, or git URL); setting it for a new id appends the layer
+- `templates.layers.<id>.uri` - Source of template layer `<id>` (local path, GitHub tree URL, git URL, or archive URL); setting it for a new id appends the layer
 - `templates.layers.<id>.ref` - Branch or tag of a git layer (default: the remote's default branch)
 - `templates.layers.<id>.path` - Subdirectory of the repository or folder that holds the layer's `templates.yml`
-- `agents.uri` - Agent defaults source (GitHub tree URL, git URL, or local file or folder) used by `agents --update` and `templates --update`
+- `agents.uri` - Agent defaults source (GitHub tree URL, git URL, archive URL, or local file or folder) used by `agents --update` and `templates --update`
 - `agents.fallbackUri` - Fallback source for agent defaults when the primary source fails or is unreachable
-- `agents.ref`, `agents.path` - Branch or tag of a git `agents.uri`, and the folder holding `agent-defaults.yml`; read from the same config scope as `agents.uri`
+- `agents.ref`, `agents.path` - Branch or tag of a git `agents.uri`, and the folder holding `agent-defaults.yml` (or the file itself); read from the same config scope as `agents.uri`
 - `merge.provider` - Default LLM provider for the `merge` command (openai, anthropic, ollama, mistral)
 - `merge.model` - Default model for the `merge` command (e.g., `gpt-5.6-terra`, `claude-sonnet-5`)
 - `mission` - Mission statement for AGENTS.md; set by `init --mission` and `merge --mission`, read from the workspace configuration only
@@ -1683,7 +1683,7 @@ slopctl templates --list        # shows the systems, where each skill comes from
 slopctl init --lang swift       # installs baseline and layer content together
 ```
 
-**Sources.** A layer `uri` can be a local folder, a public GitHub tree URL (same format as `templates.uri`), or a git URL (`git@host:org/repo.git`, `ssh://`, `https://….git`, `file://`) for public or private repositories on any host. Git sources are cloned with your installed `git`, so your SSH keys or credential helper authenticate; slopctl never handles credentials. `ref` applies to git sources only; a GitHub tree URL already names its branch and directory. Layer file sources must be relative paths inside the layer; URL sources are supported for skills.
+**Sources.** A layer `uri` can be a local folder, a public GitHub tree URL (same format as `templates.uri`), an `http(s)` URL of a `.tar.gz`/`.tgz` archive, or a git URL (`git@host:org/repo.git`, `ssh://`, `https://….git`, `file://`) for public or private repositories on any host. Git sources are cloned with your installed `git`, so your SSH keys or credential helper authenticate; slopctl never handles credentials. `ref` applies to git sources only; a GitHub tree URL already names its branch and directory. Layer file sources must be relative paths inside the layer; URL sources are supported for skills.
 
 **Merge rules.** Layers are applied in configuration order (global, then workspace); for every item the later system wins:
 
