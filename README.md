@@ -1554,15 +1554,17 @@ slopctl init --lang c++ --agent claude
 
 ### Creating New Templates
 
-Templates live in the separate [`slopctl-starter`](https://github.com/heikopanjas/slopctl-starter) repository (formerly `slopctl-templates`), not here. It is a starter catalog: use it as is, fork it for your own templates, or stack your own template systems on top of it as [layers](#adding-template-systems-layers). To build your own catalog from it:
+The default catalog lives in [`starter/`](starter/) in this repository (it moved here from the retired `slopctl-starter` repository). It is a starter catalog: use it as is, copy it for your own templates, or stack your own template systems on top of it as [layers](#adding-template-systems-layers). To build your own catalog from it:
 
-1. Fork [`slopctl-starter`](https://github.com/heikopanjas/slopctl-starter) and change the `id` in `templates/templates.yml` (it is recorded as the origin of installed files)
+1. Copy `starter/` into a repository of your own and change the `id` in `templates/templates.yml` (it is recorded as the origin of installed files)
 2. Add your template under `templates/`
 3. For languages: Create coding conventions and build commands markdown files
 4. For agents: Create `agent-name/` directory with instructions and prompts
 5. Update `templates/templates.yml` with the new entries
 6. For agents, also add an entry to `defaults/agent-defaults.yml`; an agent that is only in `templates.yml` is rejected by `init` and reported by `templates --verify`
-7. Submit a pull request there
+7. Point slopctl at it: `slopctl config --global --set templates.uri git@github.com:you/your-catalog.git`, then `slopctl config --global --set templates.path templates`
+
+To improve the default catalog for everyone, change `starter/` here and open a pull request.
 
 To add an agent for yourself only, without forking, use an [agent overlay](#adding-a-custom-agent).
 
@@ -1781,7 +1783,7 @@ It depends on how the skill is defined and which agents are installed. See the [
 
 - Website: [slopctl.me](https://slopctl.me)
 - Source: [github.com/heikopanjas/slopctl](https://github.com/heikopanjas/slopctl)
-- Starter templates: [github.com/heikopanjas/slopctl-starter](https://github.com/heikopanjas/slopctl-starter)
+- Starter templates: [`starter/`](starter/)
 
 ## License
 

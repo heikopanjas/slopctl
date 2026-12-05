@@ -1,0 +1,70 @@
+version: 2
+
+agents:
+  - name: cursor
+    markers:
+      - .cursor
+    prompt_dir: '$workspace/.cursor/commands'
+    skill_dir: '$workspace/.cursor/skills'
+    reads_cross_client_skills: true
+
+  - name: claude
+    markers:
+      - .claude
+    prompt_dir: '$workspace/.claude/commands'
+    skill_dir: '$workspace/.claude/skills'
+    reads_cross_client_skills: false
+
+  - name: codex
+    markers:
+      - .codex
+    skill_dir: '$workspace/.agents/skills'
+    reads_cross_client_skills: true
+
+  - name: copilot
+    markers:
+      - .github/prompts
+    prompt_dir: '$workspace/.github/prompts'
+    skill_dir: '$workspace/.github/skills'
+    reads_cross_client_skills: true
+
+  - name: vibe
+    markers:
+      - .vibe
+    prompt_dir: '$workspace/.vibe/prompts'
+    skill_dir: '$workspace/.vibe/skills'
+    reads_cross_client_skills: true
+
+  - name: opencode
+    markers:
+      - .opencode
+    prompt_dir: '$workspace/.opencode/commands'
+    skill_dir: '$workspace/.opencode/skills'
+    reads_cross_client_skills: true
+
+  - name: pi
+    markers:
+      - .pi
+    prompt_dir: '$workspace/.pi/prompts'
+    skill_dir: '$workspace/.pi/skills'
+    reads_cross_client_skills: true
+
+  - name: kiro
+    markers:
+      - .kiro
+    prompt_dir: '$workspace/.kiro/prompts'
+    skill_dir: '$workspace/.kiro/skills'
+    reads_cross_client_skills: false
+
+  - name: goose
+    markers:
+      - .goose
+    skill_dir: '$workspace/.goose/skills'
+    reads_cross_client_skills: true
+
+  - name: cline
+    markers:
+      - .cline
+      - .clinerules
+    skill_dir: '$workspace/.cline/skills'
+    reads_cross_client_skills: false
