@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 
 use owo_colors::OwoColorize;
 
-use super::{CatalogSource, TemplateManager};
+use super::{CatalogSource, SourceKind, TemplateManager};
 use crate::{
     Result,
     agent_overlay::EffectiveCatalogs,
     bom::{self, TemplateConfig},
     config::{EffectiveConfig, LayerSpec},
     git,
-    github::{GitHub, is_url, parse_github_url},
+    github::{GitHub, is_url},
     template_layer::{self, SourceManifest},
     ui::{Mark, Ui},
     utils::{plural, sorted_keys}
@@ -324,30 +324,26 @@ pub(super) fn verification_source<'a>(
 /// Compares a cached catalog with its source and records a stale cache as an issue
 ///
 /// Git sources compare the cached commit with the remote ref (`git ls-remote`), GitHub tree URLs
-/// the cached commit with the newest commit of the catalog directory, and local sources the
-/// recorded hash with a hash over every file of the source (SPEC-08), so a change to any file is
-/// noticed. A cache without a recorded commit or hash counts as stale. An unreachable source is a
-/// warning, or an issue with `strict`.
+/// the cached commit with the newest commit of the catalog directory, and local and archive
+/// sources the recorded hash with a hash over every file of the source (SPEC-08), so a change to
+/// any file is noticed; an archive is downloaded again for this. A cache without a recorded commit
+/// or hash counts as stale. An unreachable source is a warning, or an issue with `strict`.
 fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path, strict: bool, issues: &mut Vec<String>)
 {
     let manifest = SourceManifest::read(dir).ok().flatten().unwrap_or_default();
-    let fresh = if git::is_git_url(source.uri) == true
-    {
-        git::remote_commit(source.uri, source.git_ref).map(|remote| manifest.commit.as_deref() == Some(remote.as_str()))
-    }
-    else if is_url(source.uri) == true
-    {
-        parse_github_url(source.uri)
-            .ok_or_else(|| anyhow::anyhow!("Cannot parse GitHub URL: {}", source.uri))
-            .and_then(|parsed| github.latest_commit(&parsed))
-            .map(|remote| manifest.commit.as_deref() == Some(remote.as_str()))
-    }
-    else
-    {
-        super::catalog_root(Path::new(source.uri), source.path)
-            .and_then(|root| crate::utils::hash_tree(&root))
+    let same_commit = |remote: String| manifest.commit.as_deref() == Some(remote.as_str());
+    let same_hash = |root: &Path| {
+        super::catalog_root(root, source.path)
+            .and_then(|catalog| crate::utils::hash_tree(&catalog))
             .map(|hash| manifest.content_hash.as_deref() == Some(hash.as_str()))
     };
+    let fresh = source.checked_kind().and_then(|kind| match kind
+    {
+        | SourceKind::Git => git::remote_commit(source.uri, source.git_ref).map(same_commit),
+        | SourceKind::Archive => github.download_archive(source.uri).and_then(|(_archive, root)| same_hash(&root)),
+        | SourceKind::GitHubTree => super::github_tree_url(source.uri).and_then(|parsed| github.latest_commit(&parsed)).map(same_commit),
+        | SourceKind::Local => same_hash(Path::new(source.uri))
+    });
 
     match fresh
     {

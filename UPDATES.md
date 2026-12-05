@@ -4,6 +4,30 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-05 (v25.2.0, archive catalog sources)
+
+- template, layer and defaults catalog sources accept an `http(s)` URL of
+  a `.tar.gz` or `.tgz` archive: it is downloaded, extracted (one
+  top-level directory, unsafe entries skipped), `path` selects the
+  catalog folder inside it, and `ref` is rejected
+- rationale: step 2 of serving the starter from slopctl.me (GitHub Pages
+  serves static files only, decision with user: one fixed tarball);
+  until now every `http(s)` URL that was not a git URL was assumed to be
+  a GitHub tree URL
+- `SourceKind` with `SourceKind::of` classifies a catalog URI once, and
+  `CatalogSource::checked_kind` rejects a `ref` or `path` the kind does
+  not take; `fetch_catalog_into`, `CatalogFile::fetch` and
+  `check_freshness` match on it instead of three separate if chains
+- archive sources record `content_hash` like local ones; `--verify`
+  downloads the archive again and compares the hash
+- a defaults catalog `path` may now name the file itself for git and
+  archive sources too, as it already could for local sources (one
+  `CatalogFile::read_below` for all three)
+- HTTP error texts no longer say GitHub (`Request failed`,
+  `Server rate limit exceeded`), since archives come from any host
+- version bump: 25.1.1 to 25.2.0 (MINOR - new source kind, backward
+  compatible; the default source is unchanged)
+
 ### 2026-12-05 (v25.1.1, starter catalog in repo)
 
 - the starter catalog moves from the separate `slopctl-starter`

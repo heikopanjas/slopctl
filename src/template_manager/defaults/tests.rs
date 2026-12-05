@@ -346,11 +346,30 @@ fn test_fetch_takes_git_sources_with_ref_and_path() -> anyhow::Result<()>
     assert_eq!(content, "valid from git");
     assert!(commit.is_some() == true, "a git source records its commit");
     let elsewhere = CatalogSource { path: Some("elsewhere"), ..CatalogSource::uri(&uri) };
-    assert!(FAKE_CATALOG.fetch(&github, &elsewhere).is_err_and(|e| e.to_string().contains("Cannot read fake-catalog.yml from")) == true);
+    assert!(FAKE_CATALOG.fetch(&github, &elsewhere).is_err_and(|e| e.to_string().contains("Cannot read") && e.to_string().contains("fake-catalog.yml")) == true);
     let escaping = CatalogSource { path: Some("../outside"), ..CatalogSource::uri(&uri) };
     assert!(FAKE_CATALOG.fetch(&github, &escaping).is_err() == true);
     let missing_repo = format!("{}-missing", uri);
     assert!(FAKE_CATALOG.fetch(&github, &CatalogSource::uri(&missing_repo)).is_err() == true);
+    Ok(())
+}
+
+#[test]
+fn test_fetch_reads_the_catalog_from_an_archive() -> anyhow::Result<()>
+{
+    let mut server = mockito::Server::new();
+    let archive = crate::test_support::tarball(&[("starter/defaults/fake-catalog.yml", b"valid from archive")]);
+    server.mock("GET", "/starter.tar.gz").with_body(archive).create();
+    let github = crate::test_support::mock_github(&server);
+    let uri = format!("{}/starter.tar.gz", server.url());
+
+    let source = CatalogSource { path: Some("defaults"), ..CatalogSource::uri(&uri) };
+    assert_eq!(FAKE_CATALOG.fetch(&github, &source)?, ("valid from archive".to_string(), None));
+    let file = CatalogSource { path: Some("defaults/fake-catalog.yml"), ..CatalogSource::uri(&uri) };
+    assert_eq!(FAKE_CATALOG.fetch(&github, &file)?.0, "valid from archive", "'path' may name the file itself");
+    assert!(FAKE_CATALOG.fetch(&github, &CatalogSource::uri(&uri)).is_err_and(|e| e.to_string().contains("Cannot read")) == true);
+    let offline = crate::test_support::offline_github();
+    assert!(FAKE_CATALOG.fetch(&offline, &CatalogSource::uri("http://127.0.0.1:1/starter.tar.gz")).is_err() == true);
     Ok(())
 }
 
