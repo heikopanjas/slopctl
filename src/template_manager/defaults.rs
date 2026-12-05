@@ -25,12 +25,6 @@ pub(crate) const AGENT_DEFAULTS_MANIFEST: &str = ".agent-defaults-source.yml";
 /// Manifest recording where `model-defaults.yml` was fetched from (SPEC-08)
 pub(crate) const MODEL_DEFAULTS_MANIFEST: &str = ".model-defaults-source.yml";
 
-/// Default agent defaults source URL
-const DEFAULT_AGENTS_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/defaults";
-
-/// Default model defaults source URL
-const DEFAULT_MODELS_SOURCE_URL: &str = "https://github.com/heikopanjas/slopctl-starter/tree/develop/defaults";
-
 /// A YAML catalog stored as one file in the config directory and refreshed from a source
 pub(crate) struct CatalogFile
 {
@@ -277,29 +271,18 @@ impl TemplateManager
 pub(crate) struct DefaultsCommand
 {
     /// Command name, also the config section (`agents.uri`, `agents.ref`, `agents.fallbackUri`)
-    pub(crate) command:     &'static str,
+    pub(crate) command: &'static str,
     /// Human-readable name, e.g. `agent defaults`
-    pub(crate) label:       &'static str,
-    pub(crate) default_uri: &'static str,
+    pub(crate) label:   &'static str,
     /// The catalog file, its manifest, fetching and verification
-    pub(crate) catalog:     &'static CatalogFile,
-    pub(crate) list:        fn(&TemplateManager) -> Result<()>
+    pub(crate) catalog: &'static CatalogFile,
+    pub(crate) list:    fn(&TemplateManager) -> Result<()>
 }
 
-pub(crate) const AGENTS_COMMAND: DefaultsCommand = DefaultsCommand {
-    command:     "agents",
-    label:       "agent defaults",
-    default_uri: DEFAULT_AGENTS_SOURCE_URL,
-    catalog:     &AGENT_CATALOG,
-    list:        TemplateManager::list_agents
-};
+pub(crate) const AGENTS_COMMAND: DefaultsCommand =
+    DefaultsCommand { command: "agents", label: "agent defaults", catalog: &AGENT_CATALOG, list: TemplateManager::list_agents };
 
-pub(crate) const MODELS_COMMAND: DefaultsCommand = DefaultsCommand {
-    command:     "models",
-    label:       "model defaults",
-    default_uri: DEFAULT_MODELS_SOURCE_URL,
-    catalog:     &MODEL_CATALOG,
-    list:        TemplateManager::list_models_catalog
-};
+pub(crate) const MODELS_COMMAND: DefaultsCommand =
+    DefaultsCommand { command: "models", label: "model defaults", catalog: &MODEL_CATALOG, list: TemplateManager::list_models_catalog };
 
 #[cfg(test)] mod tests;

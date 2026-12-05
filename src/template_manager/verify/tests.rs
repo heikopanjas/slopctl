@@ -10,8 +10,8 @@ fn test_verify_no_global_templates_returns_error() -> anyhow::Result<()>
 
     let manager = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path());
     let result = manager.verify_from(
-        Some(&crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates")),
-        &crate::CatalogSource::uri("https://github.com/heikopanjas/slopctl-starter/tree/develop/templates"),
+        Some(&crate::CatalogSource::uri("https://github.com/user/catalog/tree/main/templates")),
+        &crate::CatalogSource::uri("https://github.com/user/catalog/tree/main/templates"),
         false
     );
 

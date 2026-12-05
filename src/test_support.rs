@@ -79,13 +79,14 @@ impl crate::utils::Prompt for ScriptedPrompt
 /// instead of contacting GitHub.
 pub(crate) fn offline_github() -> crate::github::GitHub
 {
-    crate::github::GitHub { api_base: "http://127.0.0.1:1".to_string(), raw_base: "http://127.0.0.1:1".to_string(), ..quiet_github() }
+    let closed = "http://127.0.0.1:1".to_string();
+    crate::github::GitHub { api_base: closed.clone(), raw_base: closed.clone(), site_base: closed, ..quiet_github() }
 }
 
 /// GitHub client whose API and raw-content requests go to a local mock server, without waits
 pub(crate) fn mock_github(server: &mockito::Server) -> crate::github::GitHub
 {
-    crate::github::GitHub { api_base: server.url(), raw_base: server.url(), ..quiet_github() }
+    crate::github::GitHub { api_base: server.url(), raw_base: server.url(), site_base: server.url(), ..quiet_github() }
 }
 
 /// GitHub client with a fixed clock, no waits and its own throttle; the base for the test clients

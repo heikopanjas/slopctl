@@ -43,6 +43,7 @@ mod http;
 mod llm;
 mod model_defaults;
 mod placement;
+mod starter;
 mod template_engine;
 mod template_layer;
 mod template_manager;
