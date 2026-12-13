@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-12-05 (v25.3.1, AGENTS.md in the update skip report)
+**Last updated:** 2026-12-13 (v25.3.2, 187-column limit in starter templates)
 
 <!-- {mission} -->
 

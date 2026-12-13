@@ -4,6 +4,22 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-13 (v25.3.2, 187-column limit in starter templates)
+
+- every code line-length limit in `starter/templates` is 187: rustfmt
+  `max_width` and the width settings that matched it (`array_width`,
+  `attr_fn_like_width`, `chain_width`, `comment_width`,
+  `doc_comment_code_block_width`, `fn_call_width`,
+  `inline_attribute_width`), clang-format `ColumnLimit` for C and C++,
+  and the limits in the Rust, C, C++ and shell conventions docs and
+  skills (swift was already 187)
+- rustfmt thresholds at 133 (struct literal and variant widths,
+  alignment thresholds, short array elements) are unchanged; commit
+  message limits (50/72) are not code line lengths and stay
+- rationale: one line length across all languages (decision with user);
+  this repo's own `.rustfmt.toml` stays at 167
+- version bump: 25.3.1 to 25.3.2 (PATCH - template content only)
+
 ### 2026-12-05 (v25.3.1, AGENTS.md in the update skip report)
 
 - bare `update` lists AGENTS.md as a skipped file, in the same indented

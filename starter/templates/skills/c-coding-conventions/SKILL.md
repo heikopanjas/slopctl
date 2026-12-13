@@ -314,7 +314,7 @@ It covers naming, const-correctness, memory management, header organization, and
   }
   ```
 
-- Line length: Keep under 120 characters when practical
+- Line length: Keep under 187 characters when practical
 - Align related declarations for readability
 
 **Bit Manipulation:**
