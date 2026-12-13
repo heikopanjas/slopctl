@@ -94,7 +94,7 @@ BreakFunctionDefinitionParameters: false
 BreakInheritanceList: AfterComma
 BreakStringLiterals: true
 BreakTemplateDeclarations: No
-ColumnLimit: 160
+ColumnLimit: 187
 CommentPragmas: '^ FOOBAR pragma:'
 CompactNamespaces: true
 ConstructorInitializerIndentWidth: 4

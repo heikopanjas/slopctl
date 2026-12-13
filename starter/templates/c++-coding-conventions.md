@@ -461,7 +461,7 @@
   }
   ```
 
-- Line length: Keep under 120 characters when practical
+- Line length: Keep under 187 characters when practical
 - Use `.clang-format` configuration for automatic formatting
 
 **Modern C++ Features:**
