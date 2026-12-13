@@ -764,7 +764,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 | `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection. |
 | `-n`, `--dry-run` | Show the plan, write nothing. |
 
-`update` never touches AGENTS.md, never fetches, and reads only the local cache.
+`update` never touches AGENTS.md, never fetches, and reads only the local cache. Bare `update` lists AGENTS.md among the files it skipped, in the same form and count as a changelog file or a modified file (since v25.3.1), instead of printing a separate note.
 
 **Bare update** (`update_full`, `partial_update.rs:282`):
 1. Require the cache, migrate the legacy tracker, load the strict catalogs.

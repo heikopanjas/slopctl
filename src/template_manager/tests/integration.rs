@@ -1197,6 +1197,29 @@ fn test_init_installs_updates_file() -> anyhow::Result<()>
 }
 
 #[test]
+fn test_update_lists_agents_md_and_the_changelog_file_as_skipped_files_alike() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("bogus"), None)?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.update_full(None, None, false, false)?;
+    let out = captured.out.take();
+    let main = "  ○ AGENTS.md (skipped - assembled from the installed templates; use 'slopctl merge')\n";
+    let changelog = "  ○ UPDATES.md (skipped - changelog log preserved; use 'slopctl merge')\n";
+    assert!(out.contains(&format!("{}{}", main, changelog)) == true, "both files are listed the same way, AGENTS.md first: {}", out);
+    assert!(out.contains("→") == false, "no separate AGENTS.md note: {}", out);
+
+    // A dry run that would restore a file lists AGENTS.md too.
+    fs::remove_file(fixture.workspace().path().join("UPDATES.md"))?;
+    manager.update_full(None, None, false, true)?;
+    let preview = captured.out.take();
+    assert!(preview.contains(main) == true && preview.contains("UPDATES.md (would be created)") == true, "{}", preview);
+    Ok(())
+}
+
+#[test]
 fn test_reinit_after_updates_append_preserves_entries() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;

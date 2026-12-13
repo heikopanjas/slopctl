@@ -4,6 +4,35 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-13 (v25.3.2, 187-column limit in starter templates)
+
+- every code line-length limit in `starter/templates` is 187: rustfmt
+  `max_width` and the width settings that matched it (`array_width`,
+  `attr_fn_like_width`, `chain_width`, `comment_width`,
+  `doc_comment_code_block_width`, `fn_call_width`,
+  `inline_attribute_width`), clang-format `ColumnLimit` for C and C++,
+  and the limits in the Rust, C, C++ and shell conventions docs and
+  skills (swift was already 187)
+- rustfmt thresholds at 133 (struct literal and variant widths,
+  alignment thresholds, short array elements) are unchanged; commit
+  message limits (50/72) are not code line lengths and stay
+- rationale: one line length across all languages (decision with user);
+  this repo's own `.rustfmt.toml` stays at 167
+- version bump: 25.3.1 to 25.3.2 (PATCH - template content only)
+
+### 2026-12-05 (v25.3.1, AGENTS.md in the update skip report)
+
+- bare `update` lists AGENTS.md as a skipped file, in the same indented
+  form as UPDATES.md and other skips, and counts it in the files
+  checked; the separate `AGENTS.md is not refreshed by update` note is
+  gone
+- rationale: both files are left to `merge` for the same user-facing
+  reason, but came from two code paths (a `SkipReport` entry and a fixed
+  `ui.info` line), so they looked different (decision with user); the
+  line is still printed every run, because telling whether `merge`
+  would change AGENTS.md needs the assembly only `merge` does
+- version bump: 25.3.0 to 25.3.1 (PATCH - output wording only)
+
 ### 2026-12-05 (v25.3.0, starter served from slopctl.me)
 
 - the built-in default source is the starter archive

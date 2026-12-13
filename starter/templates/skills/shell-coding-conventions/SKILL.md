@@ -344,7 +344,7 @@ Use exactly three exit codes, consistently:
     -y "$output"
   ```
 
-- Target roughly 80 columns; long lines are acceptable when they are a single unavoidable
+- Target at most 187 columns; longer lines are acceptable when they are a single unavoidable
   token, such as an `ffprobe -show_entries` list or a filter graph
 
 **Common Idioms:**
