@@ -259,7 +259,8 @@ pub(crate) fn github_tarball_with_skill(skill_name: &str, skill_content: &[u8]) 
 pub(crate) fn write_ollama_model_defaults(config_dir: &std::path::Path, server: &mockito::Server) -> anyhow::Result<()>
 {
     let catalog = format!(
-        "version: 1\nproviders:\n  - name: ollama\n    endpoint: {url}/api/chat\n    models_endpoint: {url}/api/tags\n    default_model: test-ollama-model\n",
+        "version: 1\nproviders:\n  - name: ollama\n    endpoint: {url}/api/chat\n    models_endpoint: {url}/api/tags\n    default_model: test-ollama-model\n    api: \
+         ollama\n    max_tokens: 1024\n",
         url = server.url()
     );
     std::fs::write(config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE), catalog)?;

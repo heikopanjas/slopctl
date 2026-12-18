@@ -299,6 +299,10 @@ pub enum Commands
         #[arg(short, long, default_value = "false", conflicts_with = "delete")]
         list: bool,
 
+        /// With --list, also list every key that is not set
+        #[arg(short, long, default_value = "false", requires = "list")]
+        all: bool,
+
         /// Delete a configuration key
         #[arg(short, long)]
         delete: Option<String>,

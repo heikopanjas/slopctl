@@ -1,25 +1,27 @@
 version: 1
 
-providers:
-  - name: openai
-    api_key_env: OPENAI_API_KEY
-    endpoint: https://api.openai.com/v1/chat/completions
-    models_endpoint: https://api.openai.com/v1/models
-    default_model: gpt-5.6-terra
+# Every provider slopctl can use, and everything it needs to know about it.
+# Order matters: without merge.provider, the first provider whose api_key_env is set is used.
+#
+# api:         wire format of the chat endpoint: openai (Chat Completions), anthropic (Messages) or ollama
+# max_tokens:  upper bound of generated tokens per request
+# headers:     optional fixed headers sent with every request
 
+providers:
   - name: anthropic
+    api: anthropic
     api_key_env: ANTHROPIC_API_KEY
     endpoint: https://api.anthropic.com/v1/messages
     models_endpoint: https://api.anthropic.com/v1/models
     default_model: claude-sonnet-5
+    max_tokens: 32768
+    headers:
+      anthropic-version: "2023-06-01"
 
-  - name: ollama
-    endpoint: http://localhost:11434/api/chat
-    models_endpoint: http://localhost:11434/api/tags
-    default_model: llama3.2
-
-  - name: mistral
-    api_key_env: MISTRAL_API_KEY
-    endpoint: https://api.mistral.ai/v1/chat/completions
-    models_endpoint: https://api.mistral.ai/v1/models
-    default_model: mistral-large-latest
+  - name: openai
+    api: openai
+    api_key_env: OPENAI_API_KEY
+    endpoint: https://api.openai.com/v1/chat/completions
+    models_endpoint: https://api.openai.com/v1/models
+    default_model: gpt-5.6-terra
+    max_tokens: 32768

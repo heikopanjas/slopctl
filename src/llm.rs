@@ -1,107 +1,17 @@
-//! LLM provider abstraction for AI-assisted operations
+//! LLM client for AI-assisted operations
 //!
-//! Supports OpenAI, Anthropic, Ollama, and Mistral as backend providers.
-//! API keys are read from environment variables through an injected lookup; Ollama requires no key.
+//! Every provider detail comes from the model catalog (`model-defaults.yml`): the API format, the
+//! endpoint, the API key variable, the default model and the request settings. This module only
+//! knows the three wire formats of [`ApiFormat`]. API keys are read through an injected lookup.
 
 use std::io::{BufRead, BufReader};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, model_defaults, model_defaults::ModelCatalog};
-
-/// Supported LLM providers
-#[derive(Debug, Clone, PartialEq)]
-pub enum Provider
-{
-    OpenAi,
-    Anthropic,
-    Ollama,
-    Mistral
-}
-
-impl Provider
-{
-    /// Parses a provider name string into a `Provider` enum value
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the provider name is not recognized
-    pub fn from_name(name: &str) -> Result<Self>
-    {
-        match name.to_lowercase().as_str()
-        {
-            | "openai" => Ok(Self::OpenAi),
-            | "anthropic" => Ok(Self::Anthropic),
-            | "ollama" => Ok(Self::Ollama),
-            | "mistral" => Ok(Self::Mistral),
-            | _ => Err(anyhow::anyhow!("Unknown provider: {}\nSupported: openai, anthropic, ollama, mistral", name))
-        }
-    }
-
-    /// Returns the environment variable name that holds the API key for this provider
-    ///
-    /// Reads from a specific model defaults catalog. Returns `None` if the
-    /// provider is not in the catalog or requires no key (Ollama).
-    fn api_key_env_var<'a>(&self, catalog: &'a ModelCatalog) -> Option<&'a str>
-    {
-        model_defaults::get_api_key_env_from_catalog(catalog, self.name())
-    }
-
-    /// Detects a provider by checking which API key environment variables are set
-    ///
-    /// Checks in order: Anthropic, OpenAI, Mistral. Returns the first provider
-    /// whose API key `env` finds. Ollama is not auto-detected because it
-    /// requires no key and would always match.
-    pub fn detect_from_env(catalog: &ModelCatalog, env: fn(&str) -> Option<String>) -> Option<Self>
-    {
-        let candidates = [Self::Anthropic, Self::OpenAi, Self::Mistral];
-
-        for provider in candidates
-        {
-            if let Some(env_var) = provider.api_key_env_var(catalog) &&
-                env(env_var).is_some() == true
-            {
-                return Some(provider);
-            }
-        }
-
-        None
-    }
-
-    /// Returns the provider name as a lowercase string
-    pub fn name(&self) -> &'static str
-    {
-        match self
-        {
-            | Self::OpenAi => "openai",
-            | Self::Anthropic => "anthropic",
-            | Self::Ollama => "ollama",
-            | Self::Mistral => "mistral"
-        }
-    }
-
-    /// Returns the default model for this provider from a specific catalog
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the provider has no default model configured.
-    fn default_model<'a>(&self, catalog: &'a ModelCatalog) -> Result<&'a str>
-    {
-        model_defaults::get_default_model_from_catalog(catalog, self.name())
-            .ok_or_else(|| anyhow::anyhow!("no default model configured for provider '{}'; run slopctl models --update", self.name()))
-    }
-
-    /// Returns the base API endpoint URL for chat completions from a specific catalog
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the provider has no endpoint configured.
-    fn endpoint<'a>(&self, catalog: &'a ModelCatalog) -> Result<&'a str>
-    {
-        model_defaults::get_endpoint_from_catalog(catalog, self.name())
-            .ok_or_else(|| anyhow::anyhow!("no endpoint configured for provider '{}'; run slopctl models --update", self.name()))
-    }
-}
+use crate::{
+    Result,
+    model_defaults::{ApiFormat, ModelCatalog, ProviderEntry}
+};
 
 /// A message in the chat completion request
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,59 +62,46 @@ impl ChatResponse
 /// Client for making LLM API calls
 pub struct LlmClient
 {
-    provider: Provider,
+    provider: ProviderEntry,
     model:    String,
-    api_key:  Option<String>,
-    endpoint: String
+    api_key:  Option<String>
 }
 
 impl std::fmt::Debug for LlmClient
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result
     {
-        f.debug_struct("LlmClient").field("provider", &self.provider).field("model", &self.model).finish()
+        f.debug_struct("LlmClient").field("provider", &self.provider.name).field("model", &self.model).finish()
     }
 }
 
 impl LlmClient
 {
-    /// Creates a new LLM client for the given provider and model
+    /// Creates a new LLM client for a provider of the model catalog
     ///
-    /// Reads the API key from the provider's environment variable through `env`.
-    /// Ollama does not require an API key. Resolves the model and the chat
-    /// endpoint from the given model defaults catalog.
+    /// Reads the API key from the provider's `api_key_env` through `env`; a provider without one
+    /// needs no key.
     ///
     /// # Arguments
     ///
-    /// * `provider` - The LLM provider to use
-    /// * `model` - Optional model override; uses provider default if None
-    /// * `catalog` - Model defaults catalog to resolve endpoints/model from
+    /// * `provider` - Name of a provider in `catalog`
+    /// * `model` - Optional model override; uses the provider's `default_model` if None
+    /// * `catalog` - Model catalog that describes the provider
     /// * `env` - Environment lookup (`TemplateManager.env` in production)
     ///
     /// # Errors
     ///
-    /// Returns an error if the provider has no endpoint/default model
-    /// configured, or if a required API key is not set in the environment
-    pub fn new(provider: Provider, model: Option<&str>, catalog: &ModelCatalog, env: fn(&str) -> Option<String>) -> Result<Self>
+    /// Returns an error if the catalog has no such provider, or if its API key is not set in the environment
+    pub fn new(provider: &str, model: Option<&str>, catalog: &ModelCatalog, env: fn(&str) -> Option<String>) -> Result<Self>
     {
-        let api_key = if let Some(env_var) = provider.api_key_env_var(catalog)
-        {
-            let key = env(env_var).ok_or_else(|| anyhow::anyhow!("{} environment variable not set\nSet it with: export {}=<your-key>", env_var, env_var))?;
-            Some(key)
-        }
-        else
-        {
-            None
-        };
-
-        let model_name = match model
-        {
-            | Some(m) => m.to_string(),
-            | None => provider.default_model(catalog)?.to_string()
-        };
-        let endpoint = provider.endpoint(catalog)?.to_string();
-
-        Ok(Self { provider, model: model_name, api_key, endpoint })
+        let provider = catalog.provider(provider)?.clone();
+        let api_key = provider
+            .api_key_env
+            .as_deref()
+            .map(|var| env(var).ok_or_else(|| anyhow::anyhow!("{} environment variable not set\nSet it with: export {}=<your-key>", var, var)))
+            .transpose()?;
+        let model = model.unwrap_or(&provider.default_model).to_string();
+        Ok(Self { provider, model, api_key })
     }
 
     /// Sends a chat completion request and returns the response with usage metadata
@@ -217,95 +114,71 @@ impl LlmClient
 
     /// Sends a streaming chat completion request, invoking `on_chunk` for each content token
     ///
-    /// Returns the accumulated response with full content and usage metadata.
-    /// The `on_chunk` callback receives each content fragment as it arrives.
+    /// The request carries the catalog's fixed headers and the API key as the provider's format
+    /// expects it. Returns the accumulated response with full content and usage metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request fails, the provider answers with an error status, or the
+    /// stream cannot be read
     pub fn chat_stream(&self, messages: &[ChatMessage], on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
     {
-        match self.provider
+        let mut request = crate::http::client().post(&self.provider.endpoint).json(&self.request_body(messages));
+        for (name, value) in &self.provider.headers
         {
-            | Provider::Anthropic => self.stream_anthropic(messages, on_chunk),
-            | _ => self.stream_openai_compatible(messages, on_chunk)
+            request = request.header(name, value);
+        }
+        if let Some(key) = &self.api_key
+        {
+            request = match self.provider.api
+            {
+                | ApiFormat::Anthropic => request.header("x-api-key", key),
+                | ApiFormat::OpenAi | ApiFormat::Ollama => request.bearer_auth(key)
+            };
+        }
+
+        let mut reader = BufReader::new(check_status(request.send()?, &self.provider.name)?);
+        match self.provider.api
+        {
+            | ApiFormat::OpenAi => parse_openai_sse(&mut reader, on_chunk),
+            | ApiFormat::Anthropic => parse_anthropic_sse(&mut reader, on_chunk),
+            | ApiFormat::Ollama => parse_ollama_stream(&mut reader, on_chunk)
+        }
+    }
+
+    /// The request body in the provider's format, with the catalog's token limit
+    fn request_body(&self, messages: &[ChatMessage]) -> serde_json::Value
+    {
+        let max_tokens = self.provider.max_tokens;
+        match self.provider.api
+        {
+            | ApiFormat::OpenAi => serde_json::json!({
+                "model": self.model,
+                "messages": messages,
+                "max_completion_tokens": max_tokens,
+                "stream": true,
+                "stream_options": {"include_usage": true}
+            }),
+            | ApiFormat::Anthropic =>
+            {
+                let system = messages.iter().find(|m| m.role == "system").map(|m| m.content.as_str()).unwrap_or("");
+                let turns: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != "system").collect();
+                serde_json::json!({ "model": self.model, "max_tokens": max_tokens, "system": system, "messages": turns, "stream": true })
+            }
+            | ApiFormat::Ollama => serde_json::json!({ "model": self.model, "messages": messages, "stream": true, "options": { "num_predict": max_tokens } })
         }
     }
 
     /// Returns the provider name for display
     pub fn provider_name(&self) -> &str
     {
-        self.provider.name()
+        &self.provider.name
     }
 
     /// Returns the model name for display
     pub fn model_name(&self) -> &str
     {
         &self.model
-    }
-
-    /// Streaming OpenAI-compatible chat completion (OpenAI, Ollama, Mistral)
-    fn stream_openai_compatible(&self, messages: &[ChatMessage], on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
-    {
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": messages,
-            "temperature": 0.0,
-            "stream": true
-        });
-
-        if self.provider == Provider::Ollama
-        {
-            body["max_tokens"] = serde_json::json!(32768);
-        }
-        else
-        {
-            body["max_completion_tokens"] = serde_json::json!(32768);
-            body["stream_options"] = serde_json::json!({"include_usage": true});
-        }
-
-        let mut request = crate::http::client().post(&self.endpoint).json(&body);
-
-        if let Some(ref key) = self.api_key
-        {
-            request = request.bearer_auth(key);
-        }
-
-        let response = check_status(request.send()?, self.provider_name())?;
-        let mut reader = BufReader::new(response);
-        if self.provider == Provider::Ollama
-        {
-            parse_ollama_stream(&mut reader, on_chunk)
-        }
-        else
-        {
-            parse_openai_sse(&mut reader, on_chunk)
-        }
-    }
-
-    /// Streaming Anthropic Messages API
-    fn stream_anthropic(&self, messages: &[ChatMessage], on_chunk: &mut dyn FnMut(&str)) -> Result<ChatResponse>
-    {
-        let system_msg = messages.iter().find(|m| m.role == "system").map(|m| m.content.as_str()).unwrap_or("");
-
-        let api_messages: Vec<serde_json::Value> =
-            messages.iter().filter(|m| m.role != "system").map(|m| serde_json::json!({"role": m.role, "content": m.content})).collect();
-
-        let body = serde_json::json!({
-            "model": self.model,
-            "max_tokens": 32768,
-            "system": system_msg,
-            "messages": api_messages,
-            "stream": true
-        });
-
-        let key = self.api_key.as_deref().ok_or_else(|| anyhow::anyhow!("Anthropic API key not set"))?;
-
-        let response = crate::http::client()
-            .post(&self.endpoint)
-            .header("x-api-key", key)
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()?;
-
-        parse_anthropic_sse(&mut BufReader::new(check_status(response, "Anthropic")?), on_chunk)
     }
 }
 
@@ -377,7 +250,7 @@ fn parse_ollama_stream(reader: &mut dyn BufRead, on_chunk: &mut dyn FnMut(&str))
     Ok(response)
 }
 
-/// Reads an OpenAI-compatible event stream (OpenAI, Mistral): content deltas, finish reason, usage
+/// Reads a Chat Completions event stream: content deltas, finish reason, usage
 ///
 /// # Errors
 ///

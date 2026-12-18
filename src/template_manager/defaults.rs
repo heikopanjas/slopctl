@@ -254,12 +254,18 @@ impl TemplateManager
         for provider in &catalog.providers
         {
             self.ui.heading(&provider.name);
+            self.ui.item(Mark::Info, &format!("api: {}", provider.api.name().yellow()));
             self.ui.item(Mark::Info, &format!("default model: {}", provider.default_model.yellow()));
+            self.ui.item(Mark::Info, &format!("max tokens: {}", provider.max_tokens.to_string().yellow()));
             self.ui.item(Mark::Info, &format!("endpoint: {}", provider.endpoint.yellow()));
             self.ui.item(Mark::Info, &format!("models endpoint: {}", provider.models_endpoint.yellow()));
             if let Some(env_var) = &provider.api_key_env
             {
                 self.ui.item(Mark::Info, &format!("api key env: {}", env_var.yellow()));
+            }
+            for (name, value) in &provider.headers
+            {
+                self.ui.item(Mark::Info, &format!("header {}: {}", name, value.yellow()));
             }
         }
 
