@@ -86,18 +86,19 @@ fn test_config_action_from_flags_picks_by_precedence()
 {
     let pair = || vec!["merge.model".to_string(), "m".to_string()];
     let key = || Some("merge.provider".to_string());
-    assert_eq!(ConfigAction::from_flags(key(), pair(), true, key()), ConfigAction::List, "--list wins");
-    assert_eq!(ConfigAction::from_flags(key(), pair(), false, key()), ConfigAction::Set("merge.model".into(), "m".into()), "--set wins over --delete");
-    assert_eq!(ConfigAction::from_flags(None, vec![], false, Some("merge.model".into())), ConfigAction::Delete("merge.model".into()));
-    assert_eq!(ConfigAction::from_flags(key(), vec![], false, None), ConfigAction::Get("merge.provider".into()));
-    assert_eq!(ConfigAction::from_flags(None, vec![], false, None), ConfigAction::Help);
+    assert_eq!(ConfigAction::from_flags(key(), pair(), true, false, key()), ConfigAction::List { all: false }, "--list wins");
+    assert_eq!(ConfigAction::from_flags(None, vec![], true, true, None), ConfigAction::List { all: true });
+    assert_eq!(ConfigAction::from_flags(key(), pair(), false, false, key()), ConfigAction::Set("merge.model".into(), "m".into()), "--set wins over --delete");
+    assert_eq!(ConfigAction::from_flags(None, vec![], false, false, Some("merge.model".into())), ConfigAction::Delete("merge.model".into()));
+    assert_eq!(ConfigAction::from_flags(key(), vec![], false, false, None), ConfigAction::Get("merge.provider".into()));
+    assert_eq!(ConfigAction::from_flags(None, vec![], false, false, None), ConfigAction::Help);
 }
 
 #[test]
 fn test_handle_config_list_empty_workspace() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    handle_config(&temp_manager(&dir), ConfigAction::from_flags(None, vec![], true, None), false)
+    handle_config(&temp_manager(&dir), ConfigAction::from_flags(None, vec![], true, false, None), false)
 }
 
 #[test]
@@ -105,9 +106,9 @@ fn test_handle_config_set_and_get() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, None), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, false, None), false)?;
     assert!(crate::config::Config::get_workspace_path(&manager.workspace).exists() == true, "--set writes the workspace config");
-    handle_config(&manager, ConfigAction::from_flags(Some("merge.provider".into()), vec![], false, None), false)
+    handle_config(&manager, ConfigAction::from_flags(Some("merge.provider".into()), vec![], false, false, None), false)
 }
 
 #[test]
@@ -115,8 +116,8 @@ fn test_handle_config_delete() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, None), false)?;
-    handle_config(&manager, ConfigAction::from_flags(None, vec![], false, Some("merge.provider".into())), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, false, None), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], false, false, Some("merge.provider".into())), false)?;
     assert!(crate::config::Config::load_workspace(&manager.workspace)?.get("merge.provider").is_none() == true);
     Ok(())
 }
@@ -127,7 +128,7 @@ fn test_handle_config_global_list() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     let global = tempfile::TempDir::new()?;
     let manager = TemplateManager { global_dir: Some(global.path().to_path_buf()), ..temp_manager(&dir) };
-    handle_config(&manager, ConfigAction::from_flags(None, vec![], true, None), true)
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], true, false, None), true)
 }
 
 /// Command-line arguments as `run_with_manager` takes them
@@ -255,7 +256,7 @@ fn test_completions_write_to_the_ui_stdout() -> Result<()>
 const AGENT_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
                               $workspace/.bogus/skills\n    reads_cross_client_skills: false\n";
 const MODEL_DEFAULTS: &str = "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://127.0.0.1:1/api/chat\n    models_endpoint: \
-                              http://127.0.0.1:1/api/tags\n    default_model: test-model\n";
+                              http://127.0.0.1:1/api/tags\n    default_model: test-model\n    api: ollama\n    max_tokens: 1024\n";
 
 /// A local template source with a minimal catalog; agent and model defaults only when `with_defaults`
 fn catalog_source(with_defaults: bool) -> Result<tempfile::TempDir>
@@ -663,7 +664,7 @@ fn test_config_set_checks_values_before_storing_them() -> Result<()>
     let global = dir.path().join("global");
     manager.global_dir = Some(global.clone());
     let set = |manager: &TemplateManager, key: &str, value: &str, global: bool| {
-        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, None), global)
+        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, false, None), global)
     };
 
     // Regression (SPEC-07): agents and models sources could not be git URLs.
@@ -681,7 +682,7 @@ fn test_config_set_checks_values_before_storing_them() -> Result<()>
     std::fs::write(
         manager.config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE),
         "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://127.0.0.1:1/api/chat\n    models_endpoint: http://127.0.0.1:1/api/tags\n    default_model: \
-         m\n"
+         m\n    api: ollama\n    max_tokens: 1024\n"
     )?;
     let unknown = set(&manager, "merge.provider", "nope", false);
     assert!(unknown.is_err_and(|e| e.to_string().contains("Unknown provider 'nope'. Providers in model-defaults.yml: ollama")) == true);
@@ -697,7 +698,7 @@ fn test_config_list_marks_values_that_have_no_effect() -> Result<()>
     let mut manager = temp_manager(&dir);
     manager.global_dir = Some(dir.path().join("global"));
     let set = |manager: &TemplateManager, key: &str, value: &str, global: bool| {
-        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, None), global)
+        handle_config(manager, ConfigAction::from_flags(None, vec![key.into(), value.into()], false, false, None), global)
     };
     set(&manager, "templates.uri", "https://example.invalid/templates.git", true)?;
     set(&manager, "templates.ref", "main", false)?;
@@ -705,13 +706,43 @@ fn test_config_list_marks_values_that_have_no_effect() -> Result<()>
     set(&manager, "mission", "Build it", false)?;
     let captured = crate::test_support::capture(&mut manager);
 
-    handle_config(&manager, ConfigAction::from_flags(None, vec![], true, None), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], true, false, None), false)?;
 
     let out = captured.out.text();
     assert!(out.contains("templates.ref = main [workspace] (inactive: templates.uri is set in another scope or not at all)") == true, "{}", out);
     assert!(out.contains("agents.path = defaults [workspace] (inactive: agents.uri is set in another scope or not at all)") == true, "{}", out);
     assert!(out.contains("mission = Build it [workspace]\n") == true, "a key without a source is never inactive: {}", out);
     assert!(out.contains("templates.uri = https://example.invalid/templates.git [global]\n") == true, "{}", out);
+    Ok(())
+}
+
+#[test]
+fn test_config_list_all_shows_unset_keys_next_to_set_ones() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    manager.global_dir = Some(dir.path().join("global"));
+    run_args(&manager, &["config", "--global", "--set", "templates.layers.fake-layer.uri", "/tmp/fake-layer"])?;
+    run_args(&manager, &["config", "--set", "merge.model", "test-model"])?;
+    let captured = crate::test_support::capture(&mut manager);
+
+    run_args(&manager, &["config", "--list"])?;
+    let out = captured.out.take();
+    assert!(out.contains("merge.provider") == false, "plain --list shows set keys only: {}", out);
+
+    run_args(&manager, &["config", "--list", "--all"])?;
+    let out = captured.out.take();
+    assert!(out.contains("merge.model = test-model [workspace]\n") == true, "{}", out);
+    assert!(out.contains("templates.layers.fake-layer.uri = /tmp/fake-layer [global]\n") == true, "{}", out);
+    for key in ["merge.provider", "mission", "templates.uri", "templates.layers.fake-layer.ref"]
+    {
+        assert!(out.contains(&format!("{} = (not set)\n", key)) == true, "{}: {}", key, out);
+    }
+
+    run_args(&manager, &["config", "--global", "--list", "-a"])?;
+    let out = captured.out.take();
+    assert!(out.contains("templates.layers.fake-layer.uri = /tmp/fake-layer\n") == true, "{}", out);
+    assert!(out.contains("merge.model = (not set)\n") == true, "the workspace value is not part of the global view: {}", out);
     Ok(())
 }
 

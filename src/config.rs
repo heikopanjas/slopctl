@@ -8,7 +8,7 @@
 //! per-key Git-style precedence: workspace wins, global is the fallback.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt, fs,
     path::{Path, PathBuf}
 };
@@ -159,10 +159,10 @@ pub struct CatalogSourceConfig
 #[serde(deny_unknown_fields)]
 pub struct MergeConfig
 {
-    /// LLM provider name (openai, anthropic, ollama, mistral)
+    /// LLM provider name: a provider of `model-defaults.yml`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Model identifier (e.g. gpt-4o, claude-sonnet-4-20250514, llama3)
+    /// Model identifier; the provider's `default_model` when unset
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model:    Option<String>
 }
@@ -325,22 +325,17 @@ impl Config
     /// Returns a HashMap of dotted keys to their values
     pub fn list(&self) -> HashMap<String, String>
     {
-        let mut values: HashMap<String, String> = SCALAR_KEYS.into_iter().filter_map(|key| self.get(key).map(|value| (key.to_string(), value))).collect();
+        self.keys().into_iter().filter_map(|key| self.get(&key).map(|value| (key, value))).collect()
+    }
 
-        for layer in &self.templates.layers
-        {
-            values.insert(format!("{}{}.uri", LAYER_KEY_PREFIX, layer.id), layer.uri.clone());
-            if let Some(git_ref) = &layer.git_ref
-            {
-                values.insert(format!("{}{}.ref", LAYER_KEY_PREFIX, layer.id), git_ref.clone());
-            }
-            if let Some(path) = &layer.path
-            {
-                values.insert(format!("{}{}.path", LAYER_KEY_PREFIX, layer.id), path.clone());
-            }
-        }
-
-        values
+    /// Every key that can hold a value in this config, set or not
+    ///
+    /// The single-value keys in display order, then the `uri`, `ref` and `path` keys of each configured
+    /// template layer; layer ids that are not configured have no keys yet.
+    pub fn keys(&self) -> Vec<String>
+    {
+        let layer_keys = self.templates.layers.iter().flat_map(|layer| LAYER_FIELDS.iter().map(move |field| format!("{}{}.{}", LAYER_KEY_PREFIX, layer.id, field)));
+        SCALAR_KEYS.iter().map(|key| key.to_string()).chain(layer_keys).collect()
     }
 
     /// Sets one field of a template layer; `uri` on an unknown id appends a new layer
@@ -558,6 +553,12 @@ impl EffectiveConfig
                 inactive.then_some((key, uri_key))
             })
             .collect()
+    }
+
+    /// Every key either scope can hold a value for, set or not, sorted and without duplicates
+    pub fn keys(&self) -> BTreeSet<String>
+    {
+        self.global.keys().into_iter().chain(self.workspace.keys()).collect()
     }
 
     /// Merged list of all set keys with their origin scope (deterministic order)

@@ -404,7 +404,7 @@ fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
     std::fs::write(
         config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE),
         "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
-         default_model: test-ollama-model\n"
+         default_model: test-ollama-model\n    api: ollama\n    max_tokens: 1024\n"
     )?;
 
     let mut tracker = crate::file_tracker::FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
@@ -451,7 +451,7 @@ fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
     std::fs::write(
         config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE),
         "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
-         default_model: test-ollama-model\n"
+         default_model: test-ollama-model\n    api: ollama\n    max_tokens: 1024\n"
     )?;
 
     let mut tracker = crate::file_tracker::FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
@@ -513,11 +513,9 @@ fn test_smart_doctor_reports_setup_errors() -> anyhow::Result<()>
     std::fs::remove_file(no_catalog.config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE))?;
     assert!(no_catalog.smart_doctor().is_err_and(|e| e.to_string().contains("slopctl models --update")) == true);
 
+    // A provider is known only through the catalog.
     let (_dir, unknown) = smart_setup(&server, "bogus")?;
-    assert!(unknown.smart_doctor().is_err_and(|e| e.to_string().contains("Unknown provider: bogus")) == true);
-
-    let (_dir, not_in_catalog) = smart_setup(&server, "mistral")?;
-    assert!(not_in_catalog.smart_doctor().is_err_and(|e| e.to_string().contains("no default model configured for provider 'mistral'")) == true);
+    assert!(unknown.smart_doctor().is_err_and(|e| e.to_string().contains("Unknown provider 'bogus'. Providers in model-defaults.yml: ollama")) == true);
     Ok(())
 }
 

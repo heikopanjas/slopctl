@@ -130,6 +130,24 @@ fn test_config_list_populated() -> anyhow::Result<()>
 }
 
 #[test]
+fn test_config_keys_list_every_scalar_then_each_layer_field() -> anyhow::Result<()>
+{
+    let mut config = Config::default();
+    assert_eq!(config.keys(), SCALAR_KEYS.map(String::from).to_vec(), "no layer, no layer keys");
+    config.set("templates.layers.fake-layer.uri", "/tmp/fake-layer")?;
+    let keys = config.keys();
+    assert_eq!(keys[SCALAR_KEYS.len()..], ["templates.layers.fake-layer.uri", "templates.layers.fake-layer.ref", "templates.layers.fake-layer.path"]);
+
+    let mut workspace = Config::default();
+    workspace.set("templates.layers.bogus-layer.uri", "/tmp/bogus-layer")?;
+    let effective = EffectiveConfig { workspace, global: config };
+    let all = effective.keys();
+    assert_eq!(all.len(), SCALAR_KEYS.len() + 6, "scalar keys once, the fields of both layers");
+    assert!(all.contains("templates.layers.bogus-layer.path") == true && all.contains("templates.layers.fake-layer.ref") == true);
+    Ok(())
+}
+
+#[test]
 fn test_config_valid_keys()
 {
     let keys = Config::valid_keys();

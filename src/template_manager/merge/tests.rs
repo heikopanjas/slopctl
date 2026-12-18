@@ -8,9 +8,7 @@ fn rc(content: &str) -> ResolvedContent
     ResolvedContent { content: content.to_string(), provenance: Provenance { category: "language".to_string(), ..Default::default() } }
 }
 
-/// Synthetic model catalog covering the real `Provider` enum's supported
-/// providers, for tests exercising `Provider::detect_from_env` /
-/// `resolve_provider_and_model` against real provider names.
+/// Synthetic model catalog for `resolve_provider_and_model`; detection follows the catalog order
 fn test_model_catalog() -> ModelCatalog
 {
     model_defaults::parse_model_catalog(
@@ -22,16 +20,22 @@ providers:
     endpoint: https://api.openai.com/v1/chat/completions
     models_endpoint: https://api.openai.com/v1/models
     default_model: test-openai-model
+    api: openai
+    max_tokens: 1024
   - name: anthropic
     api_key_env: ANTHROPIC_API_KEY
     endpoint: https://api.anthropic.com/v1/messages
     models_endpoint: https://api.anthropic.com/v1/models
     default_model: test-anthropic-model
+    api: anthropic
+    max_tokens: 1024
   - name: mistral
     api_key_env: MISTRAL_API_KEY
     endpoint: https://api.mistral.ai/v1/chat/completions
     models_endpoint: https://api.mistral.ai/v1/models
     default_model: test-mistral-model
+    api: openai
+    max_tokens: 1024
 "#
     )
     .expect("synthetic model catalog should parse")
@@ -72,7 +76,9 @@ fn test_resolve_provider_no_env_no_config_returns_error()
 {
     let config_temp = tempfile::tempdir().unwrap();
     let result = manager_with_env(&config_temp, |_| None).resolve_provider_and_model(&test_model_catalog());
-    assert!(result.is_err_and(|e| e.to_string().contains("No LLM provider") == true) == true);
+    let hint = "Set an API key env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, MISTRAL_API_KEY),\nor configure: slopctl config --set merge.provider <name>\nProviders in \
+                model-defaults.yml: openai, anthropic, mistral";
+    assert!(result.is_err_and(|e| e.to_string().contains(hint) == true) == true, "the hint is built from the catalog");
 }
 
 #[test]

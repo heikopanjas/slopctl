@@ -153,6 +153,8 @@ providers:
     endpoint: http://localhost:11434/api/chat
     models_endpoint: http://localhost:11434/api/tags
     default_model: test-ollama-model
+    api: ollama
+    max_tokens: 1024
 "#
         )?;
 
