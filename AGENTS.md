@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-12-18 (v26.0.1, no temperature in model catalog)
+**Last updated:** 2026-12-18 (commit directly on develop)
 
 <!-- {mission} -->
 
@@ -87,7 +87,8 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 ### Development Guidelines
 
 - Use debug builds (`cargo build`) during development; reserve release builds for CI and deployment
-- Branch model: `develop` is the active branch; `main` receives stable merges only
+- Branch model: `develop` is the active branch; `main` receives stable merges only (through a pull request from `develop`)
+- Commit every change directly on `develop`. Do not create a feature branch unless the user asks for one; the user says when to switch to a feature branch
 - Always use `--dry-run` to verify CLI behavior before writing destructive tests
 - A dry run and a read-only command (`status`, `doctor` without `--fix`, `doctor --smart`) must not write any file, in the workspace or outside it. Pass `apply = false` to `try_migrate_tracker` from them, and never call `FileTracker::save()` on a dry-run path; `test_dry_runs_and_read_only_commands_write_nothing` guards this, so add new dry-run commands to it
 - `main.rs` only calls `slopctl::app::run_from_args(std::env::args_os())`. Argument parsing, command dispatch, and error reporting live in `src/app.rs`, so tests can run any command line through `run_with_manager` with an injected `TemplateManager`. Library code never calls `std::process::exit`: it returns an error, and a usage error that already printed its hints returns the `Reported` marker so `report` does not print it twice. Business logic belongs in library modules

@@ -4,6 +4,15 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-18 (commit directly on develop)
+
+- changes are committed directly on `develop`; feature branches only
+  when the user asks for one
+- the merged local feature branches were deleted (none existed on the
+  remote)
+- rationale: decision with user; short-lived feature branches piled up
+  without adding anything
+
 ### 2026-12-18 (v26.0.1, no temperature in model catalog)
 
 - the `temperature` catalog field and the code that sent it are gone;
