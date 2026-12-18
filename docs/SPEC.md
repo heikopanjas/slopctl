@@ -112,7 +112,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 - Agent or model catalog source: `--from`, then `<section>.uri`, then the file the baseline catalog ships (fetched from the baseline's source), then the built-in default (since v25.0.0, [SPEC-07](#spec-07)).
 - Built-in default (`src/starter.rs`, since v25.3.0): the archive `https://slopctl.me/starter/slopctl-starter.tar.gz` with `path: templates` for the template catalog and `path: defaults` for both defaults catalogs. Its fallback is the same folder on GitHub (`https://github.com/heikopanjas/slopctl/tree/main/starter/templates`, `.../starter/defaults`) unless `<section>.fallbackUri` is set; a configured `uri` gets no built-in fallback. The site host is `GitHub::site_base`, so tests point it at a mock server like every other host.
 - Publishing: the `starter` job of `release.yml` checks `starter/` with `templates --verify --strict` (and the defaults catalogs) and packs it reproducibly; the release on `main` attaches `slopctl-starter.tar.gz` and sends a `slopctl-release` dispatch to `slopctl-site`, whose Pages build copies the latest release's archive to `/starter/`. A missing archive only warns there, and clients fall back to GitHub.
-- LLM provider: `merge.provider`, else the first API key found in the environment in the order Anthropic, OpenAI, Mistral. Model: `merge.model`, else the provider's default from `model-defaults.yml`.
+- LLM provider: `merge.provider`, else the first provider of `model-defaults.yml`, in catalog order, whose `api_key_env` is set. Model: `merge.model`, else the provider's default from `model-defaults.yml`.
 
 > <a id="spec-01"></a>**SPEC-01** · P1 · config
 >
@@ -208,7 +208,17 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 
 ### 4.3 `model-defaults.yml`
 
-`{version, providers: [{name, api_key_env?, endpoint, models_endpoint, default_model}]}`. The provider list in code is a fixed enum (Anthropic, OpenAI, Mistral); other entries in the file cannot be used.
+`{version, providers: [{name, api, api_key_env?, endpoint, models_endpoint, default_model, max_tokens, headers?}]}`.
+
+The catalog is the only source of provider and model knowledge (since v26.0.0); code names no provider or model. `api` selects one of three wire formats (`model_defaults::ApiFormat`), which decide the request body, how the key is sent and how the stream is read:
+
+| `api` | Request | Key | Stream |
+| --- | --- | --- | --- |
+| `openai` | Chat Completions; `max_completion_tokens`, `stream_options.include_usage` | `Authorization: Bearer` | server-sent events, `choices[0].delta` |
+| `anthropic` | Messages; system message as `system`, `max_tokens` | `x-api-key` | typed server-sent events |
+| `ollama` | `/api/chat`; `options.num_predict` | `Authorization: Bearer` | one JSON object per line |
+
+No request sets a temperature: current models of the shipped providers do not accept one. `headers` are added to every request; the shipped `anthropic` entry sets `anthropic-version` there. A provider without `api_key_env` sends no key and is never auto-detected. Validation requires a non-empty name, endpoints and default model, and `max_tokens` greater than 0; an entry without `api` or `max_tokens` does not load. The version stays 1: older slopctl releases ignore the new fields, so the published starter catalog works for them too. The shipped catalog (`starter/defaults/model-defaults.yml`) lists `anthropic`, then `openai`.
 
 ### 4.4 Layers
 
@@ -1037,10 +1047,12 @@ Prints the cache location, its version and the available agents and languages; w
 ### 8.9 `config`
 
 ```text
-slopctl config [KEY] [-s|--set <KEY> <VALUE>] [-l|--list] [-d|--delete <KEY>] [-g|--global]
+slopctl config [KEY] [-s|--set <KEY> <VALUE>] [-l|--list [-a|--all]] [-d|--delete <KEY>] [-g|--global]
 ```
 
 Modes are checked in the order list, set, delete, get; with none of them, help is printed. See section 3 and [SPEC-03](#spec-03).
+
+`--list` shows set keys only. `--all` (only with `--list`) adds every other key of the listed scope as `(not set)`: the single-value keys and the `uri`, `ref` and `path` of each configured template layer (`Config::keys`, and `EffectiveConfig::keys` for the merged view). Layer ids that are not configured have no keys to list.
 
 ### 8.10 `completions`
 

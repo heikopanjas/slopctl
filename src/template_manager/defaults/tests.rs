@@ -247,7 +247,7 @@ fn test_list_agents_reports_an_invalid_agent_catalog() -> anyhow::Result<()>
 
 static TEST_MODEL_YAML: &str =
     "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
-     default_model: llama3.2\n";
+     default_model: llama3.2\n    api: ollama\n    max_tokens: 1024\n";
 
 #[test]
 fn test_list_models_catalog_succeeds() -> anyhow::Result<()>
@@ -280,7 +280,7 @@ fn test_verify_models_detects_stale_local() -> anyhow::Result<()>
     std::fs::write(config_dir.path().join(MODEL_DEFAULTS_FILE), TEST_MODEL_YAML)?;
     let different =
         "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
-         default_model: llama4\n";
+         default_model: llama4\n    api: ollama\n    max_tokens: 1024\n";
     std::fs::write(source_dir.path().join(MODEL_DEFAULTS_FILE), different)?;
 
     let source = source_dir.path().to_string_lossy().to_string();
@@ -321,15 +321,22 @@ fn test_download_or_copy_model_defaults_from_github_url() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_list_models_catalog_shows_api_key_variables_and_needs_a_catalog() -> anyhow::Result<()>
+fn test_list_models_catalog_shows_every_provider_setting_and_needs_a_catalog() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
+    let mut manager = crate::test_support::manager(config_dir.path().to_path_buf());
     assert!(manager.list_models_catalog().is_err() == true, "a missing catalog is reported");
 
-    let with_key = format!("{}    api_key_env: FAKE_API_KEY\n", TEST_MODEL_YAML);
-    std::fs::write(config_dir.path().join(MODEL_DEFAULTS_FILE), with_key)?;
+    let full = format!("{}    api_key_env: FAKE_API_KEY\n    headers:\n      fake-version: '7'\n", TEST_MODEL_YAML);
+    std::fs::write(config_dir.path().join(MODEL_DEFAULTS_FILE), full)?;
+    let captured = crate::test_support::capture(&mut manager);
     manager.list_models_catalog()?;
+
+    let out = captured.out.text();
+    for line in ["api: ollama", "max tokens: 1024", "api key env: FAKE_API_KEY", "header fake-version: 7"]
+    {
+        assert!(out.contains(line) == true, "{}: {}", line, out);
+    }
     Ok(())
 }
 

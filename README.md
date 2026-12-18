@@ -25,7 +25,7 @@ slopctl is a command-line tool that helps you:
 - **Custom agents without forking** – Add your own agent with a small `agent.yml` overlay in the workspace or your global config ([example](#example-add-an-agent-called-acme))
 - **Layered template systems** – Stack your own or private template systems (local folders, public or private git repos) on a baseline catalog; every installed file records which system it came from ([details](#adding-template-systems-layers))
 - **Keep catalogs synchronized** – Update global templates and agent defaults from remote sources
-- **AI-assisted merge** – Merge customized files with updated templates using LLM providers (OpenAI, Anthropic, Ollama, Mistral)
+- **AI-assisted merge** – Merge customized files with updated templates using any LLM provider the model catalog describes (Anthropic and OpenAI ship; add others such as Ollama or Mistral to your own catalog)
 - **Append-only decision log** – `UPDATES.md` keeps the "Recent Updates & Decisions" history below a changelog marker that init, update, and merge never overwrite
 - **Workspace health checks** – Detect and fix stale or broken managed files with `doctor --fix`; run `doctor --smart` for AI-assisted linting of `AGENTS.md`
 - **Enforce governance** – Built-in guardrails for no auto-commits and human confirmation
@@ -796,7 +796,7 @@ slopctl completions powershell > slopctl.ps1
 
 Merge customized workspace files with updated templates using AI assistance. `merge` runs the same workflow as `init` but resolves conflicts via an LLM instead of prompting the user. By default, merged content replaces the original file directly. Use `--preview` to write `.merged` sidecar files for manual review instead.
 
-The provider is resolved from the `merge.provider` config key, or auto-detected from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY` — checked in that order). The model is resolved from the `merge.model` config key, or the provider's default. There are no `--provider`/`--model` CLI flags; configure them via `slopctl config --set merge.provider <name>` or env vars.
+The provider is resolved from the `merge.provider` config key, or auto-detected from environment variables (the `api_key_env` of each provider in `model-defaults.yml`, in catalog order; the shipped catalog checks `ANTHROPIC_API_KEY`, then `OPENAI_API_KEY`). The model is resolved from the `merge.model` config key, or the provider's default. There are no `--provider`/`--model` CLI flags; configure them via `slopctl config --set merge.provider <name>` or env vars.
 
 **Usage:**
 
@@ -878,7 +878,31 @@ A `--file` path that lives inside a skill directory is rejected with a hint to u
 
 ### `models` - Manage Global Model Defaults Catalog
 
-Download, update, verify, or browse the global model defaults catalog (`model-defaults.yml`). It defines LLM provider configurations used by `merge` and `doctor --smart`: API endpoints, API key environment variables, and default model identifiers.
+Download, update, verify, or browse the global model defaults catalog (`model-defaults.yml`). It holds everything `merge` and `doctor --smart` know about LLM providers; slopctl names no provider or model in code.
+
+Each provider entry has these fields:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `name` | yes | Provider name, used by `merge.provider` |
+| `api` | yes | Wire format of the chat endpoint: `openai` (Chat Completions), `anthropic` (Messages) or `ollama` |
+| `api_key_env` | no | Environment variable holding the API key; without it no key is sent and the provider is never auto-detected |
+| `endpoint` | yes | Chat endpoint URL |
+| `models_endpoint` | yes | Model-listing endpoint URL |
+| `default_model` | yes | Model used when `merge.model` is not set |
+| `max_tokens` | yes | Upper bound of generated tokens per request |
+| `headers` | no | Fixed headers sent with every request, such as an API version |
+
+Without `merge.provider`, the first provider whose `api_key_env` is set is used, so the order of the entries matters. Any provider whose endpoint speaks one of the three formats needs only an entry, for example a local Ollama:
+
+```yaml
+  - name: ollama
+    api: ollama
+    endpoint: http://localhost:11434/api/chat
+    models_endpoint: http://localhost:11434/api/tags
+    default_model: llama3.2
+    max_tokens: 32768
+```
 
 **Usage:**
 
@@ -892,7 +916,7 @@ slopctl models --list
 
 - `--update` / `-u` - Download or update global model defaults from source
 - `--verify` / `-V` - Validate local `model-defaults.yml` and compare it with the source it was fetched from (or `--from`); `--strict` fails when the source cannot be reached
-- `--list` / `-l` - Show known providers, their default models, and endpoints (from the catalog, no live API calls)
+- `--list` / `-l` - Show every provider with its settings (from the catalog, no live API calls)
 - `--from` / `-f` - Path or URL used by `--update` and `--verify`
 - `--dry-run` / `-n` - Preview what would be downloaded (requires `--update`)
 
@@ -912,6 +936,7 @@ slopctl config --global --set <k> <v> # Set a global configuration value
 slopctl config <key>                  # Get effective value (workspace > global)
 slopctl config --list                 # List effective configuration with origin labels
 slopctl config --global --list        # List global configuration only
+slopctl config --list --all           # Also list every key that is not set
 slopctl config --delete <key>         # Delete from workspace configuration
 slopctl config --global --delete <k>  # Delete from global configuration
 ```
@@ -921,6 +946,7 @@ slopctl config --global --delete <k>  # Delete from global configuration
 - `<key>` - Configuration key to get (e.g., templates.uri)
 - `--set <key> <value>` (`-s`) - Set a configuration value
 - `--list` (`-l`) - List all configuration values
+- `--all` (`-a`) - With `--list`, also list every key that is not set, marked `(not set)`; template layer keys appear for configured layers only
 - `--delete <key>` (`-d`) - Delete a configuration key
 - `--global` (`-g`) - Operate on the global config instead of the workspace config
 
@@ -945,6 +971,9 @@ slopctl config --list
 
 # List global configuration only
 slopctl config --global --list
+
+# List every key, unset ones as (not set)
+slopctl config --list --all
 
 # Delete workspace override (falls back to global value)
 slopctl config --delete templates.uri
@@ -989,7 +1018,7 @@ slopctl config --global --set merge.model claude-sonnet-4-6
 - `agents.uri` - Agent defaults source (GitHub tree URL, git URL, archive URL, or local file or folder) used by `agents --update` and `templates --update`
 - `agents.fallbackUri` - Fallback source for agent defaults when the primary source fails or is unreachable
 - `agents.ref`, `agents.path` - Branch or tag of a git `agents.uri`, and the folder holding `agent-defaults.yml` (or the file itself); read from the same config scope as `agents.uri`
-- `merge.provider` - Default LLM provider for the `merge` command (openai, anthropic, ollama, mistral)
+- `merge.provider` - Default LLM provider for the `merge` command (a provider `name` from `model-defaults.yml`)
 - `merge.model` - Default model for the `merge` command (e.g., `gpt-5.6-terra`, `claude-sonnet-5`)
 - `mission` - Mission statement for AGENTS.md; set by `init --mission` and `merge --mission`, read from the workspace configuration only
 

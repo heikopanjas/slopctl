@@ -1,6 +1,6 @@
 //! Command-line entry point: parses arguments, runs a command, and reports the outcome
 
-use std::{ffi::OsString, fs, io, process::ExitCode};
+use std::{collections::BTreeMap, ffi::OsString, fs, io, process::ExitCode};
 
 use clap::Parser;
 use clap_complete::generate;
@@ -333,7 +333,10 @@ fn mission_content(mission: Option<&str>) -> Result<Option<String>>
 #[derive(Debug, PartialEq, Eq)]
 enum ConfigAction
 {
-    List,
+    List
+    {
+        all: bool
+    },
     Set(String, String),
     Delete(String),
     Get(String),
@@ -345,11 +348,12 @@ impl ConfigAction
     /// Picks the action: `--list` wins over `--set`, `--set` over `--delete`, `--delete` over a key
     ///
     /// `set` holds the `--set <KEY> <VALUE>` pair; clap gives it exactly two values or none.
-    fn from_flags(key: Option<String>, set: Vec<String>, list: bool, delete: Option<String>) -> Self
+    /// `all` only counts with `--list`, which clap enforces.
+    fn from_flags(key: Option<String>, set: Vec<String>, list: bool, all: bool, delete: Option<String>) -> Self
     {
         match (list, <[String; 2]>::try_from(set), delete, key)
         {
-            | (true, ..) => Self::List,
+            | (true, ..) => Self::List { all },
             | (false, Ok([key, value]), ..) => Self::Set(key, value),
             | (false, Err(_), Some(key), _) => Self::Delete(key),
             | (false, Err(_), None, Some(key)) => Self::Get(key),
@@ -379,9 +383,7 @@ fn check_provider(manager: &TemplateManager, key: &str, value: &str) -> Result<(
     {
         return Ok(());
     };
-    let names: Vec<&str> = catalog.providers.iter().map(|provider| provider.name.as_str()).collect();
-    require!(names.contains(&value) == true, Err(anyhow::anyhow!("Unknown provider '{}'. Providers in model-defaults.yml: {}", value, names.join(", "))));
-    Ok(())
+    catalog.provider(value).map(|_| ())
 }
 
 fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) -> Result<()>
@@ -418,17 +420,21 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
 
     match action
     {
-        | ConfigAction::List =>
+        | ConfigAction::List { all } =>
         {
             // Without --global the merged view is listed, each value with the scope it comes from.
-            let mut entries: Vec<(String, String)> = match scope_dir
+            let (mut entries, keys): (BTreeMap<String, String>, Vec<String>) = match scope_dir
             {
-                | Some(dir) => Config::load_global(dir)?.list().into_iter().map(|(k, v)| (k, v.yellow().to_string())).collect(),
+                | Some(dir) =>
+                {
+                    let config = Config::load_global(dir)?;
+                    (config.list().into_iter().map(|(k, v)| (k, v.yellow().to_string())).collect(), config.keys())
+                }
                 | None =>
                 {
                     let effective = EffectiveConfig::load(global_dir, cwd)?;
                     let inactive = effective.inactive_keys();
-                    effective
+                    let entries = effective
                         .list_with_origin()
                         .into_iter()
                         .map(|(k, (v, origin))| {
@@ -441,10 +447,17 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
                             let shown = format!("{} {}", v.yellow(), format!("[{}]{}", origin, note).dimmed());
                             (k, shown)
                         })
-                        .collect()
+                        .collect();
+                    (entries, effective.keys().into_iter().collect())
                 }
             };
-            entries.sort();
+            if all == true
+            {
+                for key in keys
+                {
+                    entries.entry(key).or_insert_with(|| "(not set)".dimmed().to_string());
+                }
+            }
             if entries.is_empty() == true
             {
                 manager.ui.info(&format!("No {} values set", listing.to_lowercase()));
@@ -526,6 +539,7 @@ fn print_config_help(manager: &TemplateManager)
     manager.ui.line("  slopctl config <key>                  Get effective value (workspace > global)");
     manager.ui.line("  slopctl config --list                 List effective configuration");
     manager.ui.line("  slopctl config --global --list        List global configuration only");
+    manager.ui.line("  slopctl config --list --all           List every key, unset ones too");
     manager.ui.line("  slopctl config --delete <key>         Delete from workspace configuration");
     manager.ui.line("  slopctl config --global --delete <k>  Delete from global configuration");
     manager.ui.blank();
@@ -820,7 +834,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
         }
         | Commands::Doctor { fix, dry_run, verbose, smart } => manager.doctor(fix, dry_run, verbose, smart),
         | Commands::Status { verbose } => manager.status(verbose),
-        | Commands::Config { key, set, list, delete, global } => handle_config(manager, ConfigAction::from_flags(key, set, list, delete), global)
+        | Commands::Config { key, set, list, all, delete, global } => handle_config(manager, ConfigAction::from_flags(key, set, list, all, delete), global)
     }
 }
 

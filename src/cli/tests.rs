@@ -25,6 +25,8 @@ fn test_config_modes_are_mutually_exclusive()
     assert!(parse(&["config", "--list", "--delete", "x"]).is_err() == true);
     assert!(parse(&["config", "--set", "a", "b", "--delete", "x"]).is_err() == true);
     assert!(parse(&["config", "--set", "a", "b", "--global"]).is_ok() == true);
+    assert!(parse(&["config", "--all"]).is_err() == true, "--all needs --list");
+    assert!(parse(&["config", "--list", "--all"]).is_ok() == true);
 }
 
 #[test]

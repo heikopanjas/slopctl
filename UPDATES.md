@@ -4,6 +4,63 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-18 (v26.0.1, no temperature in model catalog)
+
+- the `temperature` catalog field and the code that sent it are gone;
+  the shipped `openai` entry no longer sets `temperature: 0.0`, and no
+  request carries a temperature
+- a catalog that still sets `temperature` loads; the key is ignored
+- rationale: no current OpenAI or Anthropic model accepts a temperature
+  (decision with user)
+- version bump: 26.0.0 to 26.0.1 (PATCH - an unused setting removed)
+
+### 2026-12-18 (v26.0.0, model catalog drives every provider)
+
+- `model-defaults.yml` is the only source of provider and model
+  knowledge: each entry gains a required `api` (`openai`, `anthropic`
+  or `ollama` wire format) and `max_tokens`, and optional `temperature`
+  and `headers`
+- the `Provider` enum is gone; `LlmClient::new` looks the provider up
+  by name (`ModelCatalog::provider`), auto-detection takes the first
+  keyed provider in catalog order (`ModelCatalog::detect_from_env`)
+- request settings moved from code to the catalog: the token limit,
+  the OpenAI temperature and the `anthropic-version` header
+- the `ollama` format sends token limit and temperature under `options`,
+  which Ollama reads; before, both went to the top level and were ignored
+- the no-provider hint and the unknown-provider error list the catalog's
+  key variables and names; `models --list` shows every setting
+- the shipped catalog lists `anthropic` first so detection keeps its
+  order; the catalog version stays 1, older releases ignore the fields
+- rationale: no hardcoded providers or models (decision with user: an
+  `api` field with three formats, request settings per provider)
+- version bump: 25.4.1 to 26.0.0 (MAJOR - a catalog without `api` and
+  `max_tokens` no longer loads; run `slopctl models --update`)
+
+### 2026-12-18 (v25.4.1, openai and anthropic only in default models)
+
+- `starter/defaults/model-defaults.yml` drops the `ollama` and `mistral`
+  providers; the shipped catalog lists `openai` and `anthropic` only
+- the code keeps all four providers, so a user catalog (`models.uri`)
+  that defines `ollama` or `mistral` still works
+- the merge no-provider error names only the shipped API key variables
+  and points to `slopctl models --list`; README and SPEC say which
+  providers ship
+- rationale: catalog only, provider support stays in code (decision with
+  user)
+- version bump: 25.4.0 to 25.4.1 (PATCH - catalog content and messages)
+
+### 2026-12-18 (v25.4.0, config --list --all)
+
+- `config --list --all` (`-a`, requires `--list`) also lists every key
+  that is not set, marked `(not set)`, in the workspace view and with
+  `--global`; for template layers it lists the `uri`, `ref` and `path`
+  of each configured layer, since unknown layer ids have no keys
+- `Config::keys` and `EffectiveConfig::keys` return every key a config
+  can hold; `Config::list` now builds on `Config::keys`
+- rationale: shows which keys exist and which are unset without reading
+  the help text (request from user)
+- version bump: 25.3.2 to 25.4.0 (MINOR - new CLI option)
+
 ### 2026-12-13 (v25.3.2, 187-column limit in starter templates)
 
 - every code line-length limit in `starter/templates` is 187: rustfmt

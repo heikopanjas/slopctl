@@ -13,7 +13,7 @@ use super::TemplateManager;
 use crate::{
     Result,
     file_tracker::{FileStatus, FileTracker, Provenance},
-    llm::{ChatMessage, ChatResponse, LlmClient, Provider},
+    llm::{ChatMessage, ChatResponse, LlmClient},
     model_defaults::{self, ModelCatalog},
     template_engine::{AGENTS_MD, ResolvedContent, TemplateEngine, UpdateOptions, join_at_changelog, split_at_changelog},
     ui::{Mark, Ui},
@@ -503,24 +503,26 @@ impl TemplateManager
     {
         let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl models --update", e))?;
         let (provider_name, model_name) = self.resolve_provider_and_model(&catalog)?;
-        LlmClient::new(Provider::from_name(&provider_name)?, model_name.as_deref(), &catalog, self.env)
+        LlmClient::new(&provider_name, model_name.as_deref(), &catalog, self.env)
     }
 
     /// Resolves the LLM provider and model from config or env
     ///
-    /// Priority: config `merge.provider` > auto-detect from environment API keys
-    /// (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`).
+    /// Priority: config `merge.provider` > the first provider of the model catalog whose API key
+    /// variable is set.
     /// Model: config `merge.model` > None (provider default used later).
     pub(super) fn resolve_provider_and_model(&self, catalog: &ModelCatalog) -> Result<(String, Option<String>)>
     {
         let config = self.effective_config()?;
-        let provider =
-            config.get("merge.provider").or_else(|| Provider::detect_from_env(catalog, self.env).map(|detected| detected.name().to_string())).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "No LLM provider configured or auto-detected.\nSet an API key env var (OPENAI_API_KEY, ANTHROPIC_API_KEY, MISTRAL_API_KEY),\nor configure: \
-                     slopctl config --set merge.provider openai\nSupported: openai, anthropic, ollama, mistral"
-                )
-            })?;
+        let provider = config.get("merge.provider").or_else(|| catalog.detect_from_env(self.env).map(|detected| detected.name.clone())).ok_or_else(|| {
+            anyhow::anyhow!(
+                "No LLM provider configured or auto-detected.\nSet an API key env var ({}),\nor configure: slopctl config --set merge.provider <name>\nProviders in \
+                 {}: {}",
+                catalog.api_key_envs().join(", "),
+                model_defaults::MODEL_DEFAULTS_FILE,
+                catalog.names().join(", ")
+            )
+        })?;
         let model = config.get("merge.model");
 
         Ok((provider, model))
