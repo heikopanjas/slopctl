@@ -377,6 +377,16 @@ impl TemplateManager
             notices.push(format!("Backup: {} (an unreadable tracker was set aside; review it and delete it)", display_path(&backup, workspace).yellow()));
         }
 
+        // An AGENTS.md without a tracker entry is the user's file: no part of it is ever synced.
+        let agents_md = workspace.join(template_engine::AGENTS_MD);
+        if agents_md.is_file() == true && tracker.get_metadata(&agents_md).is_none() == true
+        {
+            notices.push(format!(
+                "{}: not installed by slopctl, so 'slopctl update' leaves it alone; 'slopctl init --force' replaces it with a fresh assembly",
+                display_path(&agents_md, workspace).yellow()
+            ));
+        }
+
         match EffectiveConfig::configured_layers(self.global_dir.as_deref(), workspace)
         {
             | Ok(layers) =>

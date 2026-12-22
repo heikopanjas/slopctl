@@ -156,7 +156,7 @@ fn test_report_main_names_each_change_done_or_planned()
     report_main(&ui, &MainPlan::UpToDate, &target, dir.path(), false);
     std::fs::write(&target, "").expect("write");
     report_main(&ui, &MainPlan::Write(String::new()), &target, dir.path(), true);
-    report_main(&ui, &MainPlan::Skip(RefreshBucket::SkipSymlink), &target, dir.path(), false);
+    report_main(&ui, &MainPlan::Skip(MainSkip::Symlink), &target, dir.path(), false);
     assert_eq!(
         captured.out.text(),
         "  ● AGENTS.md: section 'rpp.md' refreshed
@@ -179,7 +179,14 @@ fn test_main_plan_changes_only_when_it_writes_or_records()
 {
     let recorded = BTreeMap::new();
     assert!(MainPlan::UpToDate.changes(&recorded) == false);
-    assert!(MainPlan::Skip(RefreshBucket::SkipUntracked).changes(&recorded) == false);
+    assert!(MainPlan::Skip(MainSkip::Untracked).changes(&recorded) == false);
     assert!(MainPlan::Write(String::new()).changes(&recorded) == true);
+    let line = |skip: MainSkip| strip_ansi(&skip.line(Path::new("/ws/AGENTS.md"), Path::new("/ws")));
+    assert_eq!(
+        line(MainSkip::Untracked),
+        "AGENTS.md (skipped - not installed by slopctl, so slopctl leaves it alone; 'slopctl init --force' replaces it with a fresh assembly)"
+    );
+    assert_eq!(line(MainSkip::Symlink), "AGENTS.md (skipped - a symbolic link; slopctl never writes through it)");
+    assert_eq!(line(MainSkip::Changelog), "AGENTS.md (skipped - it holds a changelog marker, so slopctl leaves it alone)");
     assert!(MainPlan::Sync(PartSync::default()).changes(&recorded) == false);
 }

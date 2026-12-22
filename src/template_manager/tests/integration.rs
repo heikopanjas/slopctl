@@ -4630,3 +4630,74 @@ fn test_no_command_points_to_the_retired_merge() -> anyhow::Result<()>
     assert!(output.contains("'slopctl merge'") == false && output.contains("use merge") == false, "{output}");
     Ok(())
 }
+
+// ── v27.0.1: extended headings, untracked AGENTS.md ──────────────────────────
+
+#[test]
+fn test_update_keeps_a_pre_fence_section_with_an_extended_heading_instead_of_adding_it_again() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    // A file from before the fences, whose user extended one heading and edited its section.
+    let path = workspace.join("AGENTS.md");
+    let unfenced: String = fs::read_to_string(&path)?
+        .lines()
+        .filter(|line| line.contains("{fragment ") == false && line.contains("{/fragment}") == false)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&path, unfenced.replace("## Git Workflow\n", "## **Git Workflow (CRITICAL)**\n\nAsk before every commit.\n"))?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.set_parts(&path, BTreeMap::new());
+    tracker.save()?;
+
+    // Regression (v27.0.0): the exact heading match missed the extended heading and inserted the section a second time.
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md: section 'git-workflow-summary.md' (skipped - a copy without fence lines is in the file") == true, "{out}");
+    assert_eq!(fs::read_to_string(&path)?.matches("Git Workflow").count(), 1, "no second copy");
+    Ok(())
+}
+
+#[test]
+fn test_update_and_doctor_describe_an_agents_md_slopctl_does_not_track() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    let path = workspace.join("AGENTS.md");
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.remove_entry(&path);
+    tracker.save()?;
+
+    let out = update_output(&fixture, false, false)?;
+    assert!(
+        out.contains("AGENTS.md (skipped - not installed by slopctl, so slopctl leaves it alone; 'slopctl init --force' replaces it with a fresh assembly)") == true,
+        "{out}"
+    );
+    assert!(out.contains("'slopctl diff' shows how it differs") == false, "diff does not show an untracked AGENTS.md: {out}");
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.doctor(false, false, false)?;
+    assert!(captured.out.text().contains("! AGENTS.md: not installed by slopctl, so 'slopctl update' leaves it alone") == true);
+
+    // An AGENTS.md that holds a changelog marker is left alone as a whole, too.
+    fs::write(&path, format!("# Mine\n{}\n- entry\n", CHANGELOG_MARKER))?;
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md (skipped - it holds a changelog marker, so slopctl leaves it alone)") == true, "{out}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_update_leaves_an_agents_md_link_alone_and_says_why() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fs::rename(workspace.join("AGENTS.md"), workspace.join("REAL.md"))?;
+    std::os::unix::fs::symlink("REAL.md", workspace.join("AGENTS.md"))?;
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md (skipped - a symbolic link; slopctl never writes through it)") == true, "{out}");
+    assert!(crate::utils::is_symlink(&workspace.join("AGENTS.md")) == true);
+    Ok(())
+}

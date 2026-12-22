@@ -151,8 +151,35 @@ pub(super) enum MainPlan
     Write(String),
     /// Edited: sync slopctl's parts
     Sync(PartSync),
-    /// Left alone: not installed by slopctl, a symbolic link, or a changelog file
-    Skip(RefreshBucket)
+    /// Left alone as a whole
+    Skip(MainSkip)
+}
+
+/// Why `update` leaves AGENTS.md alone as a whole
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MainSkip
+{
+    /// slopctl did not install it (no tracker entry), so it is the user's file
+    Untracked,
+    /// A symbolic link, never written through (SPEC-49)
+    Symlink,
+    /// It holds a changelog marker on a line of its own
+    Changelog
+}
+
+impl MainSkip
+{
+    /// The skip line for AGENTS.md at `target`; it promises only what `diff` and `--force` do for AGENTS.md
+    pub(super) fn line(self, target: &Path, workspace: &Path) -> String
+    {
+        let reason = match self
+        {
+            | Self::Untracked => "not installed by slopctl, so slopctl leaves it alone; 'slopctl init --force' replaces it with a fresh assembly",
+            | Self::Symlink => "a symbolic link; slopctl never writes through it",
+            | Self::Changelog => "it holds a changelog marker, so slopctl leaves it alone"
+        };
+        format!("{} (skipped - {})", display_path(target, workspace).yellow(), reason)
+    }
 }
 
 impl MainPlan
@@ -204,7 +231,9 @@ impl TemplateManager
                     | RefreshBucket::SkipModified => fs::read_to_string(&ctx.target)
                         .map(|content| MainPlan::Sync(plan_sync(&content, &recorded_parts(tracker, &ctx.target), &main_fragments(ctx, mission), force, false)))
                         .map_err(anyhow::Error::from),
-                    | skip @ (RefreshBucket::SkipChangelog | RefreshBucket::SkipUntracked | RefreshBucket::SkipSymlink) => Ok(MainPlan::Skip(skip))
+                    | RefreshBucket::SkipUntracked => Ok(MainPlan::Skip(MainSkip::Untracked)),
+                    | RefreshBucket::SkipSymlink => Ok(MainPlan::Skip(MainSkip::Symlink)),
+                    | RefreshBucket::SkipChangelog => Ok(MainPlan::Skip(MainSkip::Changelog))
                 })
         })
     }

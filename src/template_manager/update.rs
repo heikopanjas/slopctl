@@ -288,9 +288,9 @@ impl TemplateManager
                 skips.sections.extend(agents_md::sync_skips(sync, &ctx.target, workspace));
                 sync.content.is_some()
             }
-            | MainPlan::Skip(bucket) =>
+            | MainPlan::Skip(skip) =>
             {
-                skips.skip(*bucket, display_path(&ctx.target, workspace));
+                skips.main = Some(skip.line(&ctx.target, workspace));
                 false
             }
             | MainPlan::UpToDate => false
@@ -364,13 +364,15 @@ fn apply_heads(ui: &Ui, tracker: &mut FileTracker, heads: &[HeadSync], workspace
 #[derive(Default)]
 pub(super) struct SkipReport
 {
+    /// AGENTS.md left alone as a whole, as a finished line
+    pub(super) main:     Option<String>,
     /// AGENTS.md parts a sync left alone, one finished line each (not counted as files)
     pub(super) sections: Vec<String>,
     /// Locally modified or untracked files (`--force` overwrites)
     modified:            Vec<String>,
-    /// Changelog-marker files (`merge` only; `--force` does not override)
+    /// Changelog files whose header differs from the template and was edited (`--force` replaces the header)
     changelog:           Vec<String>,
-    /// Files slopctl did not install at catalog targets (`--force` replaces, `merge` combines)
+    /// Files slopctl did not install at catalog targets (`--force` replaces them, `diff` shows how they differ)
     untracked:           Vec<String>,
     /// Symbolic links at catalog targets (never written, SPEC-49)
     linked:              Vec<String>
@@ -381,7 +383,7 @@ impl SkipReport
     /// Number of skipped files
     pub(super) fn total(&self) -> usize
     {
-        self.modified.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
+        usize::from(self.main.is_some()) + self.modified.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
     }
 
     /// Records a file left alone; `bucket` is one of the skip buckets of [`decision::classify_refresh`]
@@ -401,7 +403,7 @@ impl SkipReport
     /// Prints one line per skipped file
     pub(super) fn print(&self, ui: &Ui)
     {
-        for line in &self.sections
+        for line in self.main.iter().chain(&self.sections)
         {
             ui.item(Mark::Skip, line);
         }

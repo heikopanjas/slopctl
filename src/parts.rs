@@ -163,6 +163,13 @@ pub(crate) fn parse(content: &str) -> Parts
     found
 }
 
+/// The lowercase words of a Markdown heading line, without its `#` marks and punctuation; `None` for any other line
+fn heading_words(line: &str) -> Option<Vec<String>>
+{
+    let text = line.trim().strip_prefix('#')?;
+    Some(text.split(|c: char| c.is_alphanumeric() == false).filter(|word| word.is_empty() == false).map(str::to_lowercase).collect())
+}
+
 /// Changes to the lines of a [`Document`]: whole parts replaced or removed, new parts inserted
 #[derive(Debug, Default)]
 pub(crate) struct Edits
@@ -244,13 +251,20 @@ impl Document
         })
     }
 
-    /// True when the first Markdown heading of `body` appears on a line outside every part
+    /// True when a heading outside every part starts with the words of the first Markdown heading of `body`
+    ///
+    /// Users extend headings (`## Commit Protocol` becomes `## Commit Protocol (CRITICAL)`), so a
+    /// heading counts as the fragment's when its words begin with the fragment heading's words;
+    /// level, case, emphasis and punctuation do not matter, and `GitHub` is no copy of `Git`.
     pub(crate) fn has_unfenced_heading(&self, body: &str) -> bool
     {
-        body.lines()
-            .map(str::trim)
-            .find(|line| line.starts_with('#') == true)
-            .is_some_and(|heading| self.lines.iter().enumerate().any(|(line, text)| self.in_part(line) == false && text.trim() == heading) == true)
+        let wanted = body.lines().find_map(heading_words).filter(|words| words.is_empty() == false);
+        wanted.is_some_and(|wanted| {
+            self.lines
+                .iter()
+                .enumerate()
+                .any(|(line, text)| self.in_part(line) == false && heading_words(text).is_some_and(|words| words.starts_with(&wanted)) == true)
+        })
     }
 
     /// Line a new part of `section` goes after: the last part of that section that is kept, else the section marker

@@ -420,7 +420,7 @@ Since v25.0.0 AGENTS.md uses the tracker status like every other file ([SPEC-15]
 | `status` | `from template` (unmodified), `customized` (modified), `not installed by slopctl` (untracked). |
 | `remove --purge` | Keeps every AGENTS.md that is not `Unmodified` unless `--force`. |
 | `doctor` | `Unmerged` when the file is `Unmodified` and still has the marker on a line of its own (`has_template_marker`). |
-| `update` | Since v26.3.0 ([SPEC-52](#spec-52)): regenerates a missing, deleted or `Unmodified` AGENTS.md whose assembly changed, syncs the parts of a modified one, and skips an untracked one, a symbolic link and a changelog-protected one like any other file (`classify_refresh`, never forced for the whole file). Before v26.3.0 it never touched AGENTS.md. |
+| `update` | Since v26.3.0 ([SPEC-52](#spec-52)): regenerates a missing, deleted or `Unmodified` AGENTS.md whose assembly changed, syncs the parts of a modified one, and skips an untracked one, a symbolic link and a changelog-protected one like any other file (`classify_refresh`, never forced for the whole file). Since v27.0.1 such a skip has its own line (`agents_md::MainSkip`): an untracked AGENTS.md is the user's file, so neither `diff` nor `update --force` touches it; only `init --force` replaces it. Before v26.3.0 it never touched AGENTS.md. |
 | `remove --lang`/`--agent`/`--all` | Since v26.3.0: removes the parts of the released owners ([section 6.4](#64-part-sync)); an unedited file stays `Unmodified`. AGENTS.md itself goes only with `--purge`. |
 
 A file that cannot be read counts as customized.
@@ -495,13 +495,13 @@ The fragments come from `template_engine::main_fragments`: a mission (given, or 
 | yes | yes | edited, catalog text changed | keep, report |
 | yes | no | recorded (the user deleted it) | keep deleted, report; `--force` inserts it |
 | yes | no | not recorded, its text is in the file verbatim | fence the text and record it (registration) |
-| yes | no | not recorded, its first heading is in the file | keep the unfenced copy, report, under any flag |
+| yes | no | not recorded, a heading outside every part starts with the words of its first heading | keep the unfenced copy, report, under any flag |
 | yes | no | not recorded, not in the file | insert |
 | no | yes | edited, without `--force` | keep, report |
 | no | yes | otherwise | remove the part and the blank line above it |
 | no | no | recorded | drop the record |
 
-"Edited" means the part's SHA differs from the recorded one, or nothing is recorded. A new part goes after the last part of its section that stays, else right after the section marker; without the marker it is reported and left out. `parts::Document` changes only the lines of the parts it replaces, removes or inserts, and keeps CRLF line endings.
+"Edited" means the part's SHA differs from the recorded one, or nothing is recorded. Headings are compared by words (`parts::heading_words`): lowercase, without `#` marks, emphasis and punctuation, and a heading in the file counts when its words begin with the fragment heading's words, so `## **Commit Protocol (CRITICAL)**` is a copy of `## Commit Protocol` but `## GitHub` is none of `## Git` (since v27.0.1; v27.0.0 compared the trimmed line exactly and inserted an extended section a second time). A new part goes after the last part of its section that stays, else right after the section marker; without the marker it is reported and left out. `parts::Document` changes only the lines of the parts it replaces, removes or inserts, and keeps CRLF line endings.
 
 `remove` runs the same table in removal mode: parts the remaining installed set still provides are left alone, so only the parts of released owners go. It reads the stored mission, so the `mission` part is never taken for a dropped one.
 
@@ -1015,7 +1015,7 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose]
 | Untracked | a file slopctl did not install sits at a provided target | none (`slopctl diff` shows how it differs, `update --force` replaces it) |
 | Fence | a fragment fence in a `main` file that does not form a complete part ([section 6.1](#61-assembly); since v26.2.0) | none; repair the fence lines by hand |
 
-Workspace-level findings (since v25.0.0, informational): a `tracker.yml.bak`; a configured layer that is not fetched or was fetched from another source; with the cache, an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed. The `--fix` hint is printed only when a fixable issue exists.
+Workspace-level findings (since v25.0.0, informational): a `tracker.yml.bak`; a configured layer that is not fetched or was fetched from another source; with the cache, an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed; since v27.0.1 an AGENTS.md without a tracker entry, which `update` never syncs. The `--fix` hint is printed only when a fixable issue exists.
 
 
 > <a id="spec-44"></a>**SPEC-44** · P2 · doctor
