@@ -201,6 +201,12 @@ impl Edits
         self.replace.insert(first, (part.end, String::new()));
     }
 
+    /// Drops the begin and end lines of a part, keeping its body as plain text
+    pub(crate) fn unfence(&mut self, part: &Part)
+    {
+        self.replace.insert(part.begin, (part.end, part.body.clone()));
+    }
+
     /// Inserts `key`'s fenced `body` after `line`, separated by a blank line
     pub(crate) fn insert(&mut self, line: usize, key: &str, body: &str)
     {

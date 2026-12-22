@@ -25,7 +25,7 @@ slopctl is a command-line tool that helps you:
 - **Custom agents without forking** – Add your own agent with a small `agent.yml` overlay in the workspace or your global config ([example](#example-add-an-agent-called-acme))
 - **Layered template systems** – Stack your own or private template systems (local folders, public or private git repos) on a baseline catalog; every installed file records which system it came from ([details](#adding-template-systems-layers))
 - **Keep catalogs synchronized** – Update global templates and agent defaults from remote sources
-- **Keeps your edits** – `update` refreshes only the sections of AGENTS.md slopctl wrote and the header of `UPDATES.md`; `slopctl diff` shows template changes for files you edited, ready to hand to your coding agent
+- **Keeps your edits** – `update` refreshes only the sections of AGENTS.md slopctl wrote and the header of `UPDATES.md`; `slopctl diff` shows template changes for files you edited, ready to hand to your coding agent, and `slopctl resolve` marks them as reviewed
 - **Append-only decision log** – `UPDATES.md` keeps the "Recent Updates & Decisions" history below a changelog marker that slopctl never writes
 - **Workspace health checks** – Detect and fix stale or broken managed files with `doctor --fix`
 - **Enforce governance** – Built-in guardrails for no auto-commits and human confirmation
@@ -266,7 +266,7 @@ slopctl update
 slopctl will:
 
 - Restore missing files and refresh unmodified ones
-- Skip locally modified files (`slopctl diff` shows the template changes, `--force` overwrites)
+- Skip locally modified files, reporting them only when their template changed (`slopctl diff` shows the template changes, `slopctl resolve` marks them as reviewed, `--force` overwrites)
 - Keep AGENTS.md current: an unedited one is regenerated; in an edited one only the sections slopctl wrote are added, refreshed or removed, and your own text stays as it is
 
 Re-running `slopctl init` with an already-installed language/agent is rejected with guidance; `init` is for installing something new.
@@ -369,7 +369,7 @@ slopctl init --lang rust
 
 ## CLI Commands
 
-Commands work on the workspace: the nearest directory at or above the current one that holds `.slopctl/`, searched no higher than the git root or your home directory. Run slopctl from any subdirectory of a project. `init` creates the workspace in the current directory when there is none; `update`, `diff`, `remove` and `doctor` refuse to run outside one, and `status` says that none was found.
+Commands work on the workspace: the nearest directory at or above the current one that holds `.slopctl/`, searched no higher than the git root or your home directory. Run slopctl from any subdirectory of a project. `init` creates the workspace in the current directory when there is none; `update`, `diff`, `resolve`, `remove` and `doctor` refuse to run outside one, and `status` says that none was found.
 
 slopctl never writes through a symbolic link at a target. If you link `CLAUDE.md` to `AGENTS.md`, every command leaves the link alone and reports it as skipped.
 
@@ -847,25 +847,27 @@ slopctl update --skill git-workflow --dry-run       # Preview without writing
 
 A `--file` path that lives inside a skill directory is rejected with a hint to use `--skill <name>` instead (skills refresh as whole units so upstream-removed files get pruned). Without `--file`/`--skill` the whole workspace is refreshed. `AGENTS.md` cannot be selected with `--file`: a bare `update` syncs its sections. Changelog-marker files (e.g. `UPDATES.md`) get only the part above the marker refreshed, in both modes; an edited one needs `--force`, and the log below the marker is never written. Agent instruction and prompt files are created only for agents that slopctl installed; an agent detected merely through its marker directory receives skills but no agent files.
 
-### `diff` - Show What `update --force` Would Change
+### `diff` - Show Template Changes to Review
 
-Shows, as plain unified diffs from your workspace to the templates, what `slopctl update --force` would write. Nothing is written and nothing is downloaded.
+Shows, as plain unified diffs from your workspace to the templates, the template changes waiting for your review. Nothing is written and nothing is downloaded.
 
 **Usage:**
 
 ```bash
-slopctl diff [PATH]... [--name-only]
+slopctl diff [PATH]... [--name-only] [--all]
 ```
 
 **Options:**
 
 - `PATH` - Workspace files to show (for example `AGENTS.md` or `.rustfmt.toml`); all of them when none is given
 - `--name-only` - Print only the files and AGENTS.md sections that differ
+- `--all` / `-a` - Show everything `slopctl update --force` would write, including your own edits whose template did not change
 
 What it shows:
 
-- Every file the templates provide whose content differs from its template, including files you changed and files slopctl did not install
-- For an AGENTS.md you edited, one diff per section slopctl would add, refresh or remove; a section with no fence lines in the file, or without its section marker, is shown as all added, next to the copy you keep
+- Every file `slopctl update` would write, and files slopctl did not install that differ from their template
+- Files and AGENTS.md sections you edited, but only while their template changed since slopctl wrote them or you last ran `slopctl resolve`. A section where you filled in placeholders stays out of the diff until the template changes it again
+- For an AGENTS.md you edited, one diff per section slopctl would add, refresh or remove, or that you edited or deleted and the template changed; a section with no fence lines in the file, or without its section marker, is shown as all added, next to the copy you keep
 - For `UPDATES.md` and other changelog-marker files, only the part above the marker; the log is never shown
 - Symbolic links are left out, because slopctl never writes through them
 
@@ -876,7 +878,25 @@ The output has no colors, so it can go straight into a file or a prompt.
 ```bash
 slopctl diff > template-changes.diff
 # Then ask your agent: "Apply the template changes in template-changes.diff that fit this project, and keep our own rules."
+slopctl resolve
 ```
+
+### `resolve` - Mark Template Changes as Reviewed
+
+Records the template changes `slopctl diff` shows for files and AGENTS.md sections you edited as reviewed. Your text stays as it is; slopctl only notes which template version your edit is based on, so `diff` and `update` stay quiet about it until the template changes again.
+
+**Usage:**
+
+```bash
+slopctl resolve [PATH]... [--dry-run]
+```
+
+**Options:**
+
+- `PATH` - Workspace files to resolve (for example `AGENTS.md`); all of them when none is given
+- `--dry-run` / `-n` - List what would be resolved without recording it
+
+You only need it after a template change reaches something you edited, once per change. Changes `update` applies by itself, files slopctl did not install, and section copies without fence lines are listed as skipped. An edited AGENTS.md section the templates no longer provide loses its `<!-- {fragment ...} -->` lines instead: its text becomes yours.
 
 ### `config` - Manage Configuration
 
@@ -1698,7 +1718,7 @@ The layer cache lives next to the baseline cache: `~/.cache/slopctl/layers/<id>/
   `$XDG_CACHE_HOME` if set)
 
 **What happens if I modify AGENTS.md?**
-slopctl notices the change through its file tracker and keeps your text; `slopctl update` still adds, refreshes and removes the sections slopctl wrote, and `slopctl diff` shows template changes to sections you edited. Use `init --force` to overwrite the whole file.
+slopctl notices the change through its file tracker and keeps your text; `slopctl update` still adds, refreshes and removes the sections slopctl wrote, and `slopctl diff` shows template changes to sections you edited. Sections where you filled in placeholders stay quiet until their template changes; after reviewing such a change, `slopctl resolve` marks it as seen. Use `init --force` to overwrite the whole file.
 
 **Can I use my own template repository?**
 Yes! Use the `--from` option with the `templates --update` command to specify a local path or GitHub URL.

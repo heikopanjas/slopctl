@@ -170,9 +170,8 @@ impl TemplateManager
             }
         }
 
-        blocked.extend(
-            heads.iter().filter(|head| head.action == PartAction::KeepEdited).map(|head| format!("{} (the part above the changelog marker)", display_path(&head.target, workspace)))
-        );
+        blocked
+            .extend(heads.iter().filter(|head| head.action.keeps_edit() == true).map(|head| format!("{} (the part above the changelog marker)", display_path(&head.target, workspace))));
         if blocked.is_empty() == false
         {
             let details = blocked.iter().map(|path| format!("- {}", path)).collect::<Vec<_>>().join("\n");
@@ -346,10 +345,7 @@ impl TemplateManager
 /// Returns the first header that cannot be written
 fn apply_heads(ui: &Ui, tracker: &mut FileTracker, heads: &[HeadSync], workspace: &Path) -> Result<()>
 {
-    heads
-        .iter()
-        .filter(|head| head.action != PartAction::KeepEdited)
-        .try_for_each(|head| changelog::apply_head(tracker, head).map(|()| changelog::report_head(ui, head, workspace, false)))
+    heads.iter().filter(|head| head.action.keeps_edit() == false).try_for_each(|head| changelog::apply_head(tracker, head).map(|()| changelog::report_head(ui, head, workspace, false)))
 }
 
 /// Files a full update left alone, by reason
@@ -386,8 +382,8 @@ impl SkipReport
             | RefreshBucket::SkipChangelog => &mut self.changelog,
             | RefreshBucket::SkipUntracked => &mut self.untracked,
             | RefreshBucket::SkipSymlink => &mut self.linked,
-            // Refresh and UpToDate are never skips; callers handle them first.
-            | RefreshBucket::SkipModified | RefreshBucket::Refresh | RefreshBucket::UpToDate => &mut self.modified
+            // Refresh, UpToDate and Customized are never skips; callers handle them first.
+            | RefreshBucket::SkipModified | RefreshBucket::Refresh | RefreshBucket::UpToDate | RefreshBucket::Customized => &mut self.modified
         };
         list.push(path);
     }
@@ -463,14 +459,15 @@ pub(super) fn plan_refresh<'a>(tracker: &FileTracker, workspace: &Path, candidat
     {
         let state = FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(tracker, target, &source_sha, &entry.provenance))?;
         let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target, &[])))?;
-        if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
+        if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified | RefreshBucket::Customized) == true
         {
             plan.origin_switches.extend(describe_origin_switch(tracker, target, entry, workspace));
         }
         match bucket
         {
             | RefreshBucket::Refresh => plan.to_refresh.push((target, *entry)),
-            | RefreshBucket::UpToDate => plan.up_to_date += 1,
+            // An edited file whose template has nothing new for it counts as up to date: no report.
+            | RefreshBucket::UpToDate | RefreshBucket::Customized => plan.up_to_date += 1,
             | RefreshBucket::SkipChangelog => plan.changelog.push((target, *entry)),
             | skip @ (RefreshBucket::SkipModified | RefreshBucket::SkipUntracked | RefreshBucket::SkipSymlink) =>
             {

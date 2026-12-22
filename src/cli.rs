@@ -188,7 +188,7 @@ pub enum Commands
         #[arg(long, default_value = "false", hide = true)]
         smart: bool
     },
-    /// Show what 'update --force' would change, as plain unified diffs to hand to a person or a coding agent
+    /// Show the template changes waiting for review, as plain unified diffs to hand to a person or a coding agent
     Diff
     {
         /// Workspace files to show; all of them when none is given
@@ -196,7 +196,21 @@ pub enum Commands
 
         /// Print only the files and AGENTS.md sections that differ
         #[arg(long, default_value = "false")]
-        name_only: bool
+        name_only: bool,
+
+        /// Show everything 'update --force' would change, your own edits whose template did not change included
+        #[arg(short, long, default_value = "false")]
+        all: bool
+    },
+    /// Mark the template changes 'diff' shows for your edited files and sections as reviewed, keeping your text
+    Resolve
+    {
+        /// Workspace files to resolve; all of them when none is given
+        paths: Vec<String>,
+
+        /// List what would be resolved without recording it
+        #[arg(short = 'n', long, default_value = "false")]
+        dry_run: bool
     },
     /// Show workspace status
     Status

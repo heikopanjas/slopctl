@@ -502,7 +502,11 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     // An unedited AGENTS.md is checked like every other file (SPEC-52).
     assert_eq!(captured.out.take(), "✓ Workspace is up to date (1 file checked)\n");
     run_args(&manager, &["diff", "--name-only"])?;
+    assert_eq!(captured.out.take(), "✓ No template changes to review; 'slopctl diff --all' also shows your own edits\n");
+    run_args(&manager, &["diff", "--all"])?;
     assert_eq!(captured.out.take(), "✓ No differences: the workspace matches the templates\n");
+    run_args(&manager, &["resolve", "--dry-run"])?;
+    assert_eq!(captured.out.take(), "✓ Nothing to resolve: no template changes wait for review\n");
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
 
     assert!(run_args(&manager, &["remove", "--all", "--lang", "Rust++"]).is_err_and(|e| e.to_string().contains("together with --all")) == true);

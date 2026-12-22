@@ -8,6 +8,7 @@ mod doctor;
 mod init;
 mod list;
 mod remove;
+mod resolve;
 mod scope;
 mod update;
 mod verify;
