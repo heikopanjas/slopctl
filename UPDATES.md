@@ -4,6 +4,21 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (plan to retire merge)
+
+- decided with user: retire `merge`, `doctor --smart` and the model
+  catalog (`model-defaults.yml`, `models`, `llm.rs`) in v27.0.0
+- replacement: `update` keeps the fenced fragments of AGENTS.md and the
+  header of changelog files in sync without an LLM, and a read-only
+  `slopctl diff` hands template changes to the user or their coding agent
+- retired config keys (`merge.*`, `models.*`) warn for one version and
+  become unknown keys in v28.0.0, to see how a soft retirement feels
+- new `docs/MERGE-RETIREMENT-PLAN.md` (six phases with todos), roadmap
+  track 4, and SPEC-52 for the gap the `github-workflow` skill exposed:
+  its AGENTS.md fragment cannot reach a customized AGENTS.md
+- rationale: `merge` is unused in practice, needs an API key, and its
+  provider handling churns (the temperature removal in v26.0.1)
+
 ### 2026-12-22 (v26.1.0, github-workflow skill in starter)
 
 - the starter catalog ships a new top-level `github-workflow` skill and a

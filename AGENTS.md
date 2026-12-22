@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-12-22 (github-workflow skill in starter)
+**Last updated:** 2026-12-22 (plan to retire merge)
 
 <!-- {mission} -->
 
@@ -215,6 +215,7 @@ Tests never live in a production source file. Each module's tests are a child mo
 - Terminology: the word "adopt" is retired because it meant three different things. Use **registration** for recording a file that already exists on disk in the tracker (today only `init` recording an untracked file that is byte-identical to its template), and **placement** for deciding which skill directories receive a copy of a skill (see the glossary in `docs/SPEC.md`)
 - Changelog: Maintained in `UPDATES.md` at the repository root (append-only; see the `recent-updates` skill)
 - Roadmap: `docs/ROADMAP.md` is the single list of planned and open work (open `SPEC-NN` issues grouped by track, feature decisions), each item pointing at the file that holds its detail. It never duplicates `UPDATES.md`; when an item ships, remove it from the roadmap. Track and item numbers stay fixed when an item is removed, because the changelog and this file refer to them. The finished refactoring (all seven phases, merged by v23.6.0) is documented in `docs/REFACTOR-PLAN.md`
+- Planned retirement (decided 2026-12-22): `merge`, `doctor --smart` and the model catalog (`model-defaults.yml`, `models`, `llm.rs`) go in v27.0.0, replaced by deterministic AGENTS.md and changelog-header sync in `update` and a read-only `slopctl diff`. `docs/MERGE-RETIREMENT-PLAN.md` holds the phases and todos. Until phase 5 ships the rules about `merge` in this file stay current, but do not extend `merge`, the LLM client or the model catalog with new features
 
 <!-- {languages} -->
 

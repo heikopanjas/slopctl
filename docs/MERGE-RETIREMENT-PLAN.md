@@ -1,0 +1,190 @@
+# Plan: retire `merge`, sync AGENTS.md without an LLM
+
+**Status:** proposed 2026-12-22 (v26.1.0). Tick an item when its commit lands on `develop`; a phase is done when every item is ticked and the coverage gate passes.
+
+## Context
+
+Adding the `github-workflow` skill in v26.1.0 showed the gap ([SPEC-52](SPEC.md#spec-52)): bare `update` places the new skill copy, but its AGENTS.md fragment never arrives. `update` never touches AGENTS.md, an AGENTS.md is `Modified` soon after install (the template tells agents to edit it), and the only way in is `merge`, which needs an LLM and an API key. The template half of a changelog file (`UPDATES.md`) has the same problem.
+
+`merge` is not used in practice. Decisions taken with the user on 2026-12-22:
+
+- Retire `merge`, `doctor --smart` and the model catalog (`model-defaults.yml`, the `models` command, `llm.rs`) together. slopctl then calls no LLM and reads no API key.
+- Replace them with deterministic sync: `update` maintains the parts of AGENTS.md and of changelog files that slopctl wrote, and leaves the user's edits alone.
+- Add a `diff` handoff: `slopctl diff` shows what the template would change, so the user or their own coding agent can apply it.
+- Old config keys (`merge.*`, `models.*`) warn for one version instead of failing, to see how a retirement feels. They become unknown keys (a hard error, SPEC-02) in the version after.
+
+Hard constraints (AGENTS.md): 100% coverage on all four metrics with no suppressions; file decisions are pure functions in `decision.rs` with table tests covering every combination once; dry runs and read-only commands write nothing; write, then record; output through `ui::Ui`; a behavior change updates `docs/SPEC.md` and the README in the same change; a version bump in `Cargo.toml` per change; an `UPDATES.md` entry per change; commits on `develop`, only when the user asks.
+
+## Phasing
+
+| Done | # | Theme | Version | Est. net lines |
+| --- | --- | --- | --- | --- |
+| [ ] | 1 | Fenced fragments and part records | MINOR (26.2.0) | +300 |
+| [ ] | 2 | `update` syncs AGENTS.md parts; `remove` drops them | MINOR | +400 |
+| [ ] | 3 | Changelog header as a part | MINOR | +150 |
+| [ ] | 4 | `slopctl diff` | MINOR | +350 |
+| [ ] | 5 | Retire `merge`, `doctor --smart`, the model catalog | MAJOR (27.0.0) | −2,400 |
+| [ ] | 6 | Retirement warnings become errors | MAJOR (28.0.0) | −100 |
+
+Phases 1 to 4 are worth shipping on their own; phase 5 then only deletes code and repoints hints. Phase 6 waits until the warnings have been seen in use.
+
+---
+
+## Phase 1: fenced fragments and part records
+
+Goal: every fragment slopctl writes into AGENTS.md can be found again, and the tracker knows what slopctl wrote there.
+
+Design:
+
+- **Fence.** `generate_fresh_main` (`template_engine/markers.rs`) wraps each fragment in a begin and an end line:
+
+  ```markdown
+  <!-- {fragment integration/github-workflow-summary.md} -->
+  ## GitHub Workflow
+  ...
+  <!-- {/fragment} -->
+  ```
+
+  The key is the fragment's source path relative to its system, the key layers already merge on. A custom mission is keyed `mission`. Fences are standalone lines, matched trimmed like the section markers, so CRLF works. A fence never equals a section marker (`<!-- {integration} -->`).
+- **Part record.** `FileMetadata` gains `parts: BTreeMap<String, String>` (key to the SHA of the fenced content slopctl wrote), `#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]`. No tracker format bump: entries accept unknown fields, so older clients ignore it.
+- **Parser.** One pure function, `parse_parts(content) -> Parts` (new `src/parts.rs`): the section markers, each fence with its key, content range and SHA, and the problems it found (an unclosed fence, a nested fence, a fence outside any section, a duplicate key). A writer, `render_parts`, puts content back without touching a byte outside the fences.
+
+Todos:
+
+- [ ] `src/parts.rs`: `parse_parts`, `render_parts`, `Part`, `PartProblem`; tests in `src/parts/tests.rs` (CRLF, empty fragment, unclosed, nested, duplicate key, text between fences preserved byte for byte)
+- [ ] `generate_fresh_main` writes fences; `handle_main_template` (`template_manager/init.rs`) records `parts`
+- [ ] `FileMetadata.parts`; `FileTracker::record_parts`
+- [ ] `doctor`: report a broken fence (`PartProblem`) as an issue on AGENTS.md, with no automatic fix
+- [ ] SPEC: section 6.1 (fences), 5.1 (`parts`), 8.7 (new doctor finding)
+- [ ] README: what the fence comments are and that they may be moved but not edited away
+- [ ] AGENTS.md: bullet under File Tracker Ownership; UPDATES.md entry; version bump
+
+## Phase 2: `update` syncs AGENTS.md parts
+
+Goal: bare `update` brings new and changed fragments into a customized AGENTS.md, removes fragments the catalog dropped, and never changes text the user wrote. This fixes the `github-workflow` retrofit.
+
+Design:
+
+- **Decision table.** `plan_part(facts, force) -> PartAction` in `decision.rs`, pure, one row per case:
+
+  | In catalog | Fence in file | Recorded | Content | Action |
+  | --- | --- | --- | --- | --- |
+  | yes | no | no | heading and text not found | `Insert` |
+  | yes | no | no | text found verbatim | `Register` (fence it, record) |
+  | yes | no | no | heading found, text differs | `Keep` + report (older or edited copy without a fence) |
+  | yes | no | yes | | `Leave` (the user deleted it; `--force` inserts) |
+  | yes | yes | yes | = recorded, = template | `Unchanged` |
+  | yes | yes | yes | = recorded, ≠ template | `Refresh` |
+  | yes | yes | any | ≠ recorded, = template | `Resync` (record) |
+  | yes | yes | any | ≠ recorded, ≠ template | `Keep` + report (`--force` refreshes) |
+  | no | yes | any | = recorded | `Remove` |
+  | no | yes | any | ≠ recorded | `Keep` + report (`--force` removes) |
+  | no | no | yes | | `Forget` (drop the record) |
+
+  The heading is the fragment's first Markdown heading line. A fragment without a heading falls back to verbatim text only.
+- **Placement of an insert.** After the last fence of the same section, else directly after the section marker. A missing section marker keeps the fragment out and reports it.
+- **Scope.** The fragments are those of `resolve_all_files_with` for the installed set, exactly what `init` assembles. An `Unmodified` AGENTS.md is regenerated whole, as `init` does today.
+- **Report.** Kept parts go into the `SkipReport` with the reason, replacing today's single "AGENTS.md left alone" line. The hint names `slopctl diff AGENTS.md` once phase 4 exists, `update --force` until then.
+- **`remove`.** `remove --lang`/`--agent` plan the fragment removals of the released owners through the same table, so a removed language's rules leave AGENTS.md. The preview and the confirmation list them.
+- **Write, then record.** The file is written once with all changes, then `parts` and `original_sha` are recorded together.
+
+Todos:
+
+- [ ] `PartFacts`, `PartAction`, `plan_part` with table tests (`decision/tests.rs` coverage and overlap check)
+- [ ] `update_full` plans and applies parts; dry run lists them; `--force` behavior as in the table
+- [ ] `remove` plans fragment removals before the preview (`resolve_after_removal`)
+- [ ] partial `update --file AGENTS.md`: keep the error, point it to bare `update`
+- [ ] integration tests: a customized AGENTS.md gains a new fragment; an edited fragment is kept and reported; a deleted fragment stays deleted; `--force` restores it; `remove --lang` drops that language's fragment; an unfenced workspace from v26 is registered
+- [ ] SPEC: section 6.2 (`update` no longer "never touches" AGENTS.md), 8.4, 8.6; SPEC-52 resolved for AGENTS.md
+- [ ] README: `update` section; AGENTS.md (the File Tracker Ownership bullets on AGENTS.md); UPDATES.md entry; version bump
+
+## Phase 3: changelog header as a part
+
+Goal: the template half of a changelog file (`UPDATES.md`) is refreshed like a fragment; the log below the marker is never written.
+
+Design:
+
+- The part above the changelog marker is the part `head` of that file's entry; `split_at_changelog`/`join_at_changelog` stay the only split.
+- Bare `update` runs the same table on `head`: refresh while unedited, keep and report when edited, `Register` when it equals the current template head.
+- `update --force --file UPDATES.md` replaces only the head. The rule in SPEC 6.3 changes from "never write a protected file" to "never write below the marker, under any flag".
+
+Todos:
+
+- [ ] `head` part for changelog-protected entries in `update_full` and partial `update`
+- [ ] tests: head refreshed, edited head kept, log bytes unchanged in every case, `--force --file` replaces only the head
+- [ ] SPEC 6.3 and SPEC-17 note; SPEC-52 resolved
+- [ ] starter `skills/recent-updates/SKILL.md` and `UPDATES.md` template text: what `update` does to the head
+- [ ] README; AGENTS.md (changelog bullet); UPDATES.md entry; version bump
+
+## Phase 4: `slopctl diff`
+
+Goal: a read-only view of what the current template would change, for the user or for their coding agent.
+
+Design:
+
+```text
+slopctl diff [<PATH>...] [--name-only]
+```
+
+- Without paths: every tracked file that differs from its current template, plus every kept AGENTS.md part and changelog head. With paths: only those.
+- Output is a unified diff from the workspace file to the template (`--- a/<path>` workspace, `+++ b/<path>` template), so it reads as "what `update --force` would do". AGENTS.md is diffed per kept part, never as a whole file, so the user's own sections do not show up. Colors through `Ui`; tests compare the ANSI-free text.
+- No network and no writes: reads the cache, errors with a `templates --update` hint without one. Added to `test_dry_runs_and_read_only_commands_write_nothing`.
+- Diff library: the `similar` crate (Apache-2.0, accepted in `about.toml`). It is already in `Cargo.lock` as a transitive dependency; check the license manifest after adding it directly.
+- Every "kept" hint in `update`, `init` and `doctor` names `slopctl diff <path>` and `slopctl update --force --file <path>`.
+
+Todos:
+
+- [ ] `Commands::Diff` in `src/cli.rs`, dispatch in `app.rs` (needs a workspace: add to `require_workspace`), `template_manager/diff.rs`
+- [ ] expected content per target shared with `update` (no second resolver)
+- [ ] tests: modified file, kept AGENTS.md part, changelog head, `--name-only`, unknown path, no cache, nothing to show
+- [ ] repoint the hints that name `merge` for modified files to `diff` (merge still exists until phase 5)
+- [ ] man page and completions come from clap; README: command section plus "Handing template changes to your coding agent"
+- [ ] SPEC: new section 8.x `diff`; AGENTS.md; UPDATES.md entry; version bump
+
+## Phase 5: retire `merge`, `doctor --smart` and the model catalog (27.0.0)
+
+Goal: slopctl calls no LLM. Everything that existed only for the LLM goes.
+
+Remove:
+
+- [ ] `merge`: `template_manager/merge.rs` and tests, `Commands::Merge`, `PartialHandling`, `.partial`/`.merged` handling, `plan_diverged` and its table rows
+- [ ] `doctor --smart` and its parser (`extract_issue_array`)
+- [ ] `src/llm.rs`, `src/model_defaults.rs` and tests; `http` stays for GitHub
+- [ ] `models` command and its `DefaultsCommand` entry; `MODEL_DEFAULTS_FILE`/`MODEL_DEFAULTS_MANIFEST`; `refresh_defaults` and `SourceManifest::ships` cover `agent-defaults.yml` only
+- [ ] `FileStatus::Merged`, `FileMetadata::template_sha` and every match arm on them; an old entry with `template_sha` loads as a plain entry (the field is ignored), so a former merged file reads `Modified` and is kept
+- [ ] `TemplateManager.env`: only `merge` reads it (for API keys); `TemplateManager::new` keeps reading `XDG_CACHE_HOME`/`XDG_CONFIG_HOME` directly
+- [ ] test support: `write_ollama_model_defaults`, `mock_ollama_reply`, the `fake-chat`/`fake-messages`/`fake-local` fixtures
+- [ ] `merge --mission`: the mission changes with `config --set mission` followed by `update` (the `mission` part refreshes); `init --mission` stays
+
+Retirement for one version:
+
+- [ ] Config: `merge` and `models` sections still parse, into retired fields that are never written back. Loading one warns once per file: "`merge.provider` in <file> is ignored: `merge` was retired in v27.0.0; delete the key. From v28.0.0 it is an error." `config --set`/`--delete` on a retired key is an error with the same text. `config --list` leaves them out.
+- [ ] Commands: hidden `merge` and `models` subcommands and a hidden `doctor --smart` flag that exit non-zero with the retirement note and the replacement (`update`, `diff`)
+- [ ] Cache: `templates --update` deletes a leftover `model-defaults.yml` and `.model-defaults-source.yml` from the config directory and says so
+- [ ] Starter: keep `starter/defaults/model-defaults.yml` in the archive, because slopctl up to v26 fetches it with `templates --update`; add a comment that v27 ignores it
+- [ ] `release.yml`: drop the `models.uri` setting and `models --verify --strict` from the starter job
+- [ ] `about.toml`/license manifest: confirm nothing licensed only for the LLM path remains
+
+Documentation:
+
+- [ ] SPEC: remove sections 4.3, 8.2 (models part), 8.5, 9.4; rewrite 3.2/3.3 (keys, provider precedence), 5.1/5.2/10.3 (one hash plus parts), 6.2/6.3, 9.3; mark SPEC-10, 36, 37, 45, 47 as superseded by the retirement; never reuse their IDs
+- [ ] README: remove `merge`, `models`, `doctor --smart`, provider keys; add an "Upgrading to 27" note (config warnings, `diff`)
+- [ ] AGENTS.md: technology stack (no model-defaults), Development Guidelines (`merge` settle rule), the two LLM bullets in Agent Overlays, the LLM test bullet in Security & Safety, the environment-injection bullet in Testing (`TemplateManager.env`), every tracker bullet that names `Merged` or `template_sha`, the `merge` split bullet; the `starter` text that mentions `merge`
+- [ ] Starter text: `UPDATES.md` template intro and `recent-updates` skill no longer mention `merge`
+- [ ] Every user-facing hint that names `merge` (about 28) repointed; a test asserts no output names `merge` outside the retirement notes
+- [ ] UPDATES.md entry (MAJOR, with the upgrade impact); version 27.0.0
+
+## Phase 6: warnings become errors (28.0.0)
+
+Only after the 27.x line has been in use and the user has decided how the warnings felt.
+
+- [ ] Delete the retired config fields; `merge:` and `models:` become unknown keys (SPEC-02 error)
+- [ ] Delete the hidden `merge`/`models` subcommands and the hidden `--smart` flag
+- [ ] Delete `starter/defaults/model-defaults.yml`
+- [ ] SPEC, README, AGENTS.md, UPDATES.md entry; version 28.0.0
+- [ ] Record in UPDATES.md how the one-version warning worked out, for future retirements
+
+## Not in scope
+
+- Three-way merges inside slopctl. That would need the template content each file was installed from, which the tracker does not keep (only SHAs). `diff` plus the user's own coding agent covers the case.
+- Syncing prose of the `main` template outside fragments. The shipped `main` template holds only the title and section markers; a layer that puts prose there gets it on `init` only.

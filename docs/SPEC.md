@@ -473,6 +473,12 @@ A file that cannot be read counts as customized.
 >
 > **Resolved in v25.0.0.** Partial update checks the selected targets, files and skill files alike, with `is_changelog_protected`; the source check is gone, so a missing changelog file can be created again. `test_update_file_updates_md_is_rejected`.
 
+> <a id="spec-52"></a>**SPEC-52** · P1 · AGENTS.md
+>
+> **Problem.** Template changes reach a customized AGENTS.md, and the part of a changelog file above the marker, only through `merge`, which needs an LLM and an API key. `update` never touches either file, and AGENTS.md is `Modified` soon after install because the template tells agents to edit it. A skill added to the catalog (v26.1.0, `github-workflow`) reaches existing workspaces through `update`, but its AGENTS.md fragment does not.
+>
+> **Proposal.** `update` keeps the parts of these files that slopctl wrote in sync: fenced fragments with a SHA per part in the tracker, a pure decision table, the user's text never written. A read-only `diff` shows what a kept part would change. `merge`, `doctor --smart` and the model catalog are retired (decision with user, 2026-12-22). Plan: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md).
+
 ---
 
 ## 7. Skills
@@ -1271,6 +1277,7 @@ All issues are open unless marked resolved.
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | **resolved in v25.0.0** |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
+| [SPEC-52](#spec-52) | P1 | AGENTS.md | template changes reach a customized AGENTS.md or changelog header only through the LLM | planned: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md), phases 1 to 3 |
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | **resolved in v25.0.0** |
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | **resolved in v25.0.0** |
 | [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | **resolved in v25.0.0** |
