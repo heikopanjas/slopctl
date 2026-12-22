@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-12-18 (commit directly on develop)
+**Last updated:** 2026-12-22 (github-workflow skill in starter)
 
 <!-- {mission} -->
 

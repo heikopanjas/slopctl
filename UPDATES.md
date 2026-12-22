@@ -4,6 +4,20 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v26.1.0, github-workflow skill in starter)
+
+- the starter catalog ships a new top-level `github-workflow` skill and a
+  `github` integration fragment (`github-workflow-summary.md`) for
+  `$instructions`
+- the skill covers GitHub work through the `gh` CLI only: auth checks,
+  pull requests, merges, run monitoring, and branch-based Actions builds
+  with automatic tagged releases and prerelease retention per branch
+- README lists the new skill and summary
+- verified with `templates --verify --strict`, `agents --verify --strict`
+  and `models --verify --strict` against `starter/`, as the release job does
+- version bump: 26.0.1 to 26.1.0 (MINOR - new skill installed into
+  workspaces)
+
 ### 2026-12-18 (commit directly on develop)
 
 - changes are committed directly on `develop`; feature branches only

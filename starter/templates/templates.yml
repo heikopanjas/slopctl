@@ -211,6 +211,10 @@ integration:
     files:
       - source: git-workflow-summary.md
         target: "$instructions"
+  github:
+    files:
+      - source: github-workflow-summary.md
+        target: "$instructions"
   versioning:
     files:
       - source: semantic-versioning-summary.md
@@ -243,6 +247,8 @@ mission:
 # Agent/language-specific skills use the same format under agents.<name>.skills
 # or languages.<name>.skills respectively (see V4 additions above).
 skills:
+  - source: "skills/github-workflow"
+    target: "$workspace"
   - source: "skills/git-workflow"
     target: "$workspace"
   - source: "skills/semantic-versioning"

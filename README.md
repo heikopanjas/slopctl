@@ -117,7 +117,7 @@ With `--lang rust` this will:
 2. Merge skill hint fragments into AGENTS.md (tells agents about available coding skills)
 3. Copy language config files (.rustfmt.toml, .editorconfig)
 4. Create `UPDATES.md`, the append-only "Recent Updates & Decisions" log (entries below its changelog marker are preserved on re-init and merge)
-5. Install language skills (rust-coding-conventions, rust-build-commands) and the top-level skills (git-workflow, semantic-versioning, recent-updates) to `.agents/skills/`
+5. Install language skills (rust-coding-conventions, rust-build-commands) and the top-level skills (git-workflow, github-workflow, semantic-versioning, recent-updates) to `.agents/skills/`
 6. **Single AGENTS.md works with all agents** (every agent in the default catalog)
 
 Without `--lang`, you still get AGENTS.md (mission, principles, integration), `UPDATES.md`, and the top-level skills—just no language-specific files.
@@ -170,7 +170,7 @@ slopctl init --lang rust
      - **Mission section**: mission-statement.md, technology-stack.md
      - **Principles section**: core-principles.md, best-practices.md
      - **Languages section**: skill hint fragment (tells agents about available skills)
-     - **Integration section**: git-workflow summary, semantic-versioning summary, recent-updates summary
+     - **Integration section**: git-workflow summary, github-workflow summary, semantic-versioning summary, recent-updates summary
    - Saves complete merged file to `./AGENTS.md`
 
 4. **Installs language config files**:
@@ -182,7 +182,7 @@ slopctl init --lang rust
 6. **Installs skills** (as Agent Skills to `.agents/skills/`):
    - `rust-coding-conventions` — Rust coding standards and conventions
    - `rust-build-commands` — Cargo build commands and workflows
-   - `git-workflow`, `semantic-versioning`, `recent-updates` — agent-agnostic top-level skills
+   - `git-workflow`, `github-workflow`, `semantic-versioning`, `recent-updates` — agent-agnostic top-level skills
 
 ### Step 3: Verify Installation
 
@@ -202,6 +202,7 @@ my-rust-project/
     ├── rust-coding-conventions/       # Rust coding standards skill
     ├── rust-build-commands/           # Cargo build commands skill
     ├── git-workflow/                  # Commit message conventions skill
+    ├── github-workflow/               # GitHub CLI and Actions release skill
     ├── semantic-versioning/           # SemVer decision rules skill
     └── recent-updates/                # UPDATES.md log maintenance skill
 ```
@@ -754,8 +755,9 @@ Project Status:
   ✓ AGENTS.md: exists (customized)
   ✓ Installed agents: claude, cursor
   ✓ Installed languages: rust
-  ✓ Installed skills: 5
+  ✓ Installed skills: 6
     • git-workflow
+    • github-workflow
     • recent-updates
     • rust-build-commands
     • rust-coding-conventions
