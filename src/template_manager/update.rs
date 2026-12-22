@@ -10,11 +10,13 @@ use owo_colors::OwoColorize;
 
 use super::{
     TemplateManager,
+    agents_md::{self, MainPlan},
+    changelog::{self, HeadSync},
     scope::{assign_skill_owners, candidates_of, catalog_skill_names, stale_skill_copies, target_set}
 };
 use crate::{
     Result,
-    decision::{self, RefreshBucket, TargetState},
+    decision::{self, PartAction, RefreshBucket, TargetState},
     file_tracker::{FileStatus, FileTracker},
     template_engine::{self, PartialSelectors, ResolvedFile, ResolvedFiles},
     ui::{Mark, Ui},
@@ -86,7 +88,10 @@ impl TemplateManager
 
             if main_target.as_ref() == Some(&resolved)
             {
-                return Err(anyhow::anyhow!("'{}' is the merged AGENTS.md and cannot be refreshed as a single file. Use 'slopctl merge' instead.", requested));
+                return Err(anyhow::anyhow!(
+                    "'{}' is AGENTS.md, which is assembled from every installed language and agent. Run 'slopctl update' without --file to sync its sections.",
+                    requested
+                ));
             }
 
             if let Some(entry) = candidates.get(&resolved)
@@ -133,16 +138,6 @@ impl TemplateManager
             ));
         }
 
-        // A target holding a user log is refreshed only by 'merge', whether selected as a file or as
-        // part of a skill; the target decides, as everywhere else (SPEC-17).
-        if let Some(target) = selected.keys().find(|target| template_engine::is_changelog_protected(target) == true)
-        {
-            return Err(anyhow::anyhow!(
-                "'{}' holds a user-owned changelog log and cannot be refreshed as a single file. Use 'slopctl merge' instead.",
-                display_path(target, workspace)
-            ));
-        }
-
         // A selected target that is a symbolic link is never written through (SPEC-49).
         let linked: Vec<PathBuf> = selected.keys().filter(|target| crate::utils::is_symlink(target) == true).cloned().collect();
         for target in &linked
@@ -151,8 +146,16 @@ impl TemplateManager
             self.ui.item(Mark::Skip, &format!("{} (skipped - a symbolic link; slopctl never writes through it)", display_path(target, workspace).yellow()));
         }
 
+        // A target holding a user log gets only its header refreshed, whether selected as a file or as
+        // part of a skill; the target decides, as everywhere else (SPEC-17, SPEC-52). Links are gone already.
+        let logs: Vec<PathBuf> = selected.keys().filter(|target| template_engine::is_changelog_protected(target) == true).cloned().collect();
+        let heads = logs
+            .iter()
+            .filter_map(|target| selected.remove(target).map(|entry| changelog::plan_head(&tracker, target, &entry.source, force)))
+            .collect::<Result<Vec<HeadSync>>>();
         // Copies of the selected skills that the full placement no longer contains are stale (SPEC 10.2).
-        let desired = target_set(&self.resolve_workspace_sets(&catalogs, &tracker, None, None, None)?);
+        // Planning a header reads files that were just found readable; it shares the resolution's error path.
+        let (heads, desired) = heads.and_then(|heads| self.resolve_workspace_sets(&catalogs, &tracker, None, None, None).map(|sets| (heads, target_set(&sets))))?;
         let stale = stale_skill_copies(&tracker, &skills.iter().cloned().collect(), &desired);
 
         // Guard customized or untracked targets unless forced.
@@ -163,13 +166,19 @@ impl TemplateManager
             {
                 match tracker.check_modification(target)?
                 {
-                    | FileStatus::Modified | FileStatus::Merged | FileStatus::NotTracked => blocked.push(display_path(target, workspace)),
+                    | FileStatus::Modified | FileStatus::NotTracked => blocked.push(display_path(target, workspace)),
                     | FileStatus::Unmodified | FileStatus::Deleted =>
                     {}
                 }
             }
         }
 
+        blocked.extend(
+            heads
+                .iter()
+                .filter(|head| head.action == PartAction::KeepEdited)
+                .map(|head| format!("{} (the part above the changelog marker)", display_path(&head.target, workspace)))
+        );
         if blocked.is_empty() == false
         {
             let details = blocked.iter().map(|path| format!("- {}", path)).collect::<Vec<_>>().join("\n");
@@ -180,13 +189,17 @@ impl TemplateManager
         let stale: Vec<&PathBuf> = stale.iter().collect();
         if dry_run == true
         {
+            heads.iter().for_each(|head| changelog::report_head(&self.ui, head, workspace, true));
             report_dry_run(&self.ui, &to_refresh, &stale, workspace);
             return Ok(());
         }
 
         self.ui.info("Refreshing selected templates");
         assign_skill_owners(&mut tracker, &selected.values().copied().collect::<Vec<_>>());
-        apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale)?;
+        // Headers are written before the tracker is saved; a failed write is reported after the save (SPEC-14).
+        let heads_applied = apply_heads(&self.ui, &mut tracker, &heads, workspace);
+        let refreshed = apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale);
+        heads_applied.and(refreshed)?;
         self.ui.ok("Refresh complete.");
         Ok(())
     }
@@ -199,7 +212,8 @@ impl TemplateManager
     /// missing and deleted files are restored, unmodified files are overwritten, and
     /// locally modified or untracked files are skipped with a report unless `force`
     /// is set. Tracked skill files removed upstream are pruned; user-added files are
-    /// preserved. AGENTS.md is never refreshed here; `slopctl merge` is its update path.
+    /// preserved. AGENTS.md is regenerated while unedited; in an edited one only the parts slopctl
+    /// wrote are synced (SPEC-52), and `force` replaces edited parts and restores deleted ones.
     ///
     /// # Arguments
     ///
@@ -242,25 +256,63 @@ impl TemplateManager
         // the catalog are untouched; 'remove' owns that case.
         let stale = stale_skill_copies(&tracker, &catalog_skill_names(config), &target_set(&workspace_sets));
         let owners_changed = assign_skill_owners(&mut tracker, &candidates.values().copied().collect::<Vec<_>>());
-        let RefreshPlan { to_refresh, stale: stale_to_remove, mut skips, up_to_date, origin_switches } =
-            plan_refresh(&tracker, workspace, &candidates, &stale, force)?;
-        // AGENTS.md is assembled from every installed language and agent, so only 'merge' updates it.
-        skips.main.extend(workspace_sets.first().map(|set| display_path(&set.context.target, workspace)));
+        // AGENTS.md is assembled from every installed language and agent and the stored mission, whatever the narrowing.
+        // The scope always has one pass at least (a language- and agent-less one), so the first set exists.
+        let ctx = &workspace_sets[0].context;
+        let (RefreshPlan { to_refresh, stale: stale_to_remove, mut skips, mut up_to_date, origin_switches, changelog: _ }, main, heads) =
+            plan_refresh(&tracker, workspace, &candidates, &stale, force)
+                .and_then(|plan| self.mission(None, true).and_then(|mission| self.plan_main(ctx, &tracker, mission.as_deref(), force)).map(|main| (plan, main)))
+                .and_then(|(plan, main)| {
+                    let heads = plan.changelog.iter().map(|(target, entry)| changelog::plan_head(&tracker, target, &entry.source, force)).collect::<Result<Vec<_>>>();
+                    heads.map(|heads| (plan, main, heads))
+                })?;
+        let heads_written = heads.iter().filter(|head| head.action == PartAction::Refresh).count();
+        let heads_change = heads.iter().any(|head| head.changes(&tracker));
+        for head in &heads
+        {
+            match head.action
+            {
+                | PartAction::Refresh =>
+                {}
+                | PartAction::KeepEdited => skips.skip(RefreshBucket::SkipChangelog, display_path(&head.target, workspace)),
+                | _ => up_to_date += 1
+            }
+        }
+        let recorded = agents_md::recorded_parts(&tracker, &ctx.target);
+        let main_changes = main.changes(&recorded);
+        let main_written = match &main
+        {
+            | MainPlan::Write(_) => true,
+            | MainPlan::Sync(sync) =>
+            {
+                skips.sections.extend(agents_md::sync_skips(sync, &ctx.target, workspace));
+                sync.content.is_some()
+            }
+            | MainPlan::Skip(bucket) =>
+            {
+                skips.skip(*bucket, display_path(&ctx.target, workspace));
+                false
+            }
+            | MainPlan::UpToDate => false
+        };
+        up_to_date += usize::from(main_written == false && matches!(main, MainPlan::Skip(_)) == false);
 
         for switch in &origin_switches
         {
             self.ui.info(switch);
         }
 
-        if to_refresh.is_empty() == true && stale_to_remove.is_empty() == true
+        if to_refresh.is_empty() == true && stale_to_remove.is_empty() == true && main_written == false && heads_written == 0
         {
             let checked = up_to_date + skips.total();
             self.ui.ok(&format!("Workspace is up to date ({} file{} checked)", checked, plural(checked, "", "s")));
             skips.print(&self.ui);
-            // Only the owners of skill copies changed: record them, unless this is a dry run.
-            return if owners_changed == true && dry_run == false
+            // Only the owners of skill copies or recorded parts changed: record them, unless this is a dry run.
+            return if (owners_changed == true || main_changes == true || heads_change == true) && dry_run == false
             {
-                tracker.save()
+                agents_md::apply_main(&mut tracker, &ctx.target, &main, config.version)
+                    .and_then(|()| apply_heads(&self.ui, &mut tracker, &heads, workspace))
+                    .and_then(|()| tracker.save())
             }
             else
             {
@@ -271,35 +323,57 @@ impl TemplateManager
         if dry_run == true
         {
             skips.print(&self.ui);
+            agents_md::report_main(&self.ui, &main, &ctx.target, workspace, true);
+            heads.iter().for_each(|head| changelog::report_head(&self.ui, head, workspace, true));
             report_dry_run(&self.ui, &to_refresh, &stale_to_remove, workspace);
             return Ok(());
         }
 
         self.ui.info("Refreshing workspace templates");
+        // AGENTS.md first; a failed write still saves what is recorded so far (SPEC-14).
+        let written = agents_md::apply_main(&mut tracker, &ctx.target, &main, config.version)
+            .map(|()| agents_md::report_main(&self.ui, &main, &ctx.target, workspace, false))
+            .and_then(|()| apply_heads(&self.ui, &mut tracker, &heads, workspace));
+        if let Err(error) = written
+        {
+            return tracker.save().and(Err(error));
+        }
         apply_refresh(&self.ui, &mut tracker, workspace, config.version, &to_refresh, &stale_to_remove)?;
 
         skips.print(&self.ui);
-        self.ui.ok(&format!("Refreshed {} file{}; {} already up to date", to_refresh.len(), plural(to_refresh.len(), "", "s"), up_to_date));
+        let refreshed = to_refresh.len() + usize::from(main_written) + heads_written;
+        self.ui.ok(&format!("Refreshed {} file{}; {} already up to date", refreshed, plural(refreshed, "", "s"), up_to_date));
         Ok(())
     }
+}
+
+/// Writes and records the changelog headers of a refresh, reporting each replaced one
+///
+/// # Errors
+///
+/// Returns the first header that cannot be written
+fn apply_heads(ui: &Ui, tracker: &mut FileTracker, heads: &[HeadSync], workspace: &Path) -> Result<()>
+{
+    heads
+        .iter()
+        .filter(|head| head.action != PartAction::KeepEdited)
+        .try_for_each(|head| changelog::apply_head(tracker, head).map(|()| changelog::report_head(ui, head, workspace, false)))
 }
 
 /// Files a full update left alone, by reason
 #[derive(Default)]
 pub(super) struct SkipReport
 {
-    /// The assembled main file, AGENTS.md (`merge` only; full `update` never writes it)
-    main:      Vec<String>,
+    /// AGENTS.md parts a sync left alone, one finished line each (not counted as files)
+    pub(super) sections: Vec<String>,
     /// Locally modified or untracked files (`--force` overwrites)
-    modified:  Vec<String>,
-    /// Merged files whose template changed (`merge` updates, `--force` overwrites)
-    merged:    Vec<String>,
+    modified:            Vec<String>,
     /// Changelog-marker files (`merge` only; `--force` does not override)
-    changelog: Vec<String>,
+    changelog:           Vec<String>,
     /// Files slopctl did not install at catalog targets (`--force` replaces, `merge` combines)
-    untracked: Vec<String>,
+    untracked:           Vec<String>,
     /// Symbolic links at catalog targets (never written, SPEC-49)
-    linked:    Vec<String>
+    linked:              Vec<String>
 }
 
 impl SkipReport
@@ -307,34 +381,53 @@ impl SkipReport
     /// Number of skipped files
     pub(super) fn total(&self) -> usize
     {
-        self.main.len() + self.modified.len() + self.merged.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
+        self.modified.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
+    }
+
+    /// Records a file left alone; `bucket` is one of the skip buckets of [`decision::classify_refresh`]
+    pub(super) fn skip(&mut self, bucket: RefreshBucket, path: String)
+    {
+        let list = match bucket
+        {
+            | RefreshBucket::SkipChangelog => &mut self.changelog,
+            | RefreshBucket::SkipUntracked => &mut self.untracked,
+            | RefreshBucket::SkipSymlink => &mut self.linked,
+            // Refresh and UpToDate are never skips; callers handle them first.
+            | RefreshBucket::SkipModified | RefreshBucket::Refresh | RefreshBucket::UpToDate => &mut self.modified
+        };
+        list.push(path);
     }
 
     /// Prints one line per skipped file
     pub(super) fn print(&self, ui: &Ui)
     {
-        for path in &self.main
+        for line in &self.sections
         {
-            ui.item(Mark::Skip, &format!("{} (skipped - assembled from the installed templates; use 'slopctl merge')", path.yellow()));
+            ui.item(Mark::Skip, line);
         }
         for path in &self.modified
         {
-            ui.item(Mark::Skip, &format!("{} (skipped - local modifications preserved; use 'slopctl merge' or --force)", path.yellow()));
-        }
-        for path in &self.merged
-        {
-            ui.item(Mark::Skip, &format!("{} (skipped - merged file, template changed; use 'slopctl merge' or --force)", path.yellow()));
+            ui.item(
+                Mark::Skip,
+                &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes, --force takes them)", path.yellow())
+            );
         }
         for path in &self.changelog
         {
-            ui.item(Mark::Skip, &format!("{} (skipped - changelog log preserved; use 'slopctl merge')", path.yellow()));
+            ui.item(
+                Mark::Skip,
+                &format!(
+                    "{} (skipped - the part above the changelog marker differs from the template; 'slopctl diff' shows how, --force replaces it and keeps the log)",
+                    path.yellow()
+                )
+            );
         }
         // Not "local modifications": slopctl never installed these (SPEC-35).
         for path in &self.untracked
         {
             ui.item(
                 Mark::Skip,
-                &format!("{} (skipped - exists but not installed by slopctl; use --force to replace it or 'slopctl merge' to combine it)", path.yellow())
+                &format!("{} (skipped - exists but not installed by slopctl; 'slopctl diff' shows how it differs, --force replaces it)", path.yellow())
             );
         }
         for path in &self.linked
@@ -356,12 +449,14 @@ pub(super) struct RefreshPlan<'a>
     /// Targets already installed from the current template
     pub(super) up_to_date:      usize,
     /// Messages about files whose template system changed
-    pub(super) origin_switches: Vec<String>
+    pub(super) origin_switches: Vec<String>,
+    /// Changelog files, whose header is refreshed on its own (`changelog::plan_head`)
+    pub(super) changelog:       Vec<(&'a PathBuf, &'a ResolvedFile)>
 }
 
 /// Classifies every candidate and stale file of a refresh
 ///
-/// Unmodified, missing and deleted targets are refreshed; modified, merged, untracked and
+/// Unmodified, missing and deleted targets are refreshed; modified, untracked and
 /// changelog files are skipped with a report (`--force` overwrites all but changelog files).
 /// Modified stale files are kept unless forced: user edits are not slopctl's to delete.
 ///
@@ -377,12 +472,13 @@ pub(super) fn plan_refresh<'a>(
         stale:           Vec::new(),
         skips:           SkipReport::default(),
         up_to_date:      0,
-        origin_switches: Vec::new()
+        origin_switches: Vec::new(),
+        changelog:       Vec::new()
     };
     for (target, entry) in candidates
     {
         let state = FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(tracker, target, &source_sha, &entry.provenance))?;
-        let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
+        let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target, &[])))?;
         if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
         {
             plan.origin_switches.extend(describe_origin_switch(tracker, target, entry, workspace));
@@ -391,18 +487,18 @@ pub(super) fn plan_refresh<'a>(
         {
             | RefreshBucket::Refresh => plan.to_refresh.push((target, *entry)),
             | RefreshBucket::UpToDate => plan.up_to_date += 1,
-            | RefreshBucket::SkipModified => plan.skips.modified.push(display_path(target, workspace)),
-            | RefreshBucket::SkipMerged => plan.skips.merged.push(display_path(target, workspace)),
-            | RefreshBucket::SkipChangelog => plan.skips.changelog.push(display_path(target, workspace)),
-            | RefreshBucket::SkipUntracked => plan.skips.untracked.push(display_path(target, workspace)),
-            | RefreshBucket::SkipSymlink => plan.skips.linked.push(display_path(target, workspace))
+            | RefreshBucket::SkipChangelog => plan.changelog.push((target, *entry)),
+            | skip @ (RefreshBucket::SkipModified | RefreshBucket::SkipUntracked | RefreshBucket::SkipSymlink) =>
+            {
+                plan.skips.skip(skip, display_path(target, workspace));
+            }
         }
     }
     for target in stale
     {
         if force == false && tracker.check_modification(target)?.has_local_changes() == true
         {
-            plan.skips.modified.push(display_path(target, workspace));
+            plan.skips.skip(RefreshBucket::SkipModified, display_path(target, workspace));
         }
         else
         {
@@ -459,7 +555,7 @@ fn refresh_files(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: 
     for (target, entry) in to_refresh
     {
         let sha = crate::utils::copy_file_with_mkdir(&entry.source, target).and_then(|()| FileTracker::calculate_sha256(target))?;
-        tracker.record(target, sha, None, version, &entry.provenance);
+        tracker.record(target, sha, version, &entry.provenance);
         ui.item(Mark::Ok, &display_path(target, workspace).yellow().to_string());
     }
     for target in stale

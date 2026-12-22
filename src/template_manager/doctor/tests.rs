@@ -95,7 +95,7 @@ fn test_doctor_no_issues_prints_ok()
 {
     let dir = make_temp_dir();
     let manager = crate::test_support::manager(dir.path().to_path_buf());
-    let result = manager.doctor(false, false, false, false);
+    let result = manager.doctor(false, false, false);
     assert!(result.is_ok() == true);
 }
 
@@ -191,7 +191,7 @@ fn workspace_with_every_state(manager: &TemplateManager) -> anyhow::Result<()>
     track(&mut tracker, workspace, "clean.md", Some("# Clean\n"), "language");
     let merged = workspace.join("merged.md");
     fs::write(&merged, "# Merged\n")?;
-    tracker.record(&merged, FileTracker::calculate_sha256_bytes(b"# Merged\n"), Some("template-sha".into()), 5, &crate::file_tracker::Provenance {
+    tracker.record(&merged, FileTracker::calculate_sha256_bytes(b"# Merged\n"), 5, &crate::file_tracker::Provenance {
         lang:     Vec::new(),
         agent:    Vec::new(),
         category: "language".into(),
@@ -220,12 +220,12 @@ fn test_doctor_reports_previews_and_fixes_every_issue_kind() -> anyhow::Result<(
     kinds.sort();
     assert_eq!(kinds, ["MissingFile", "MissingFile", "ModifiedFile", "UnmergedTemplate"]);
 
-    manager.doctor(false, false, true, false)?;
-    manager.doctor(true, true, false, false)?;
+    manager.doctor(false, false, true)?;
+    manager.doctor(true, true, false)?;
     assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_metadata(&missing).is_some() == true, "a dry run prunes nothing");
     assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains(template_engine::TEMPLATE_MARKER) == true);
 
-    manager.doctor(true, false, false, false)?;
+    manager.doctor(true, false, false)?;
     let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
     // Regression (SPEC-44): --fix dropped the entry of every missing file, even one the catalog still provides.
     assert!(tracker.get_metadata(&missing).is_some() == true, "without a catalog a missing file's entry is kept");
@@ -233,7 +233,7 @@ fn test_doctor_reports_previews_and_fixes_every_issue_kind() -> anyhow::Result<(
     // Regression (SPEC-44): the stripped file's SHA was not recorded, so it read as modified.
     assert!(matches!(tracker.check_modification(&workspace.join("AGENTS.md"))?, FileStatus::Unmodified) == true);
 
-    manager.doctor(true, false, false, false)?;
+    manager.doctor(true, false, false)?;
     assert_eq!(fs::read_to_string(workspace.join(".rpp.toml"))?, "max_width = 99\n", "modified files are never fixed");
     Ok(())
 }
@@ -248,7 +248,7 @@ fn test_doctor_reports_unreadable_trackers_and_files() -> anyhow::Result<()>
     let directory = track(&mut tracker, workspace, "dir.md", None, "language");
     tracker.save()?;
     fs::create_dir_all(&directory)?;
-    assert!(manager.doctor(false, false, false, false).is_err() == true, "a directory cannot be hashed");
+    assert!(manager.doctor(false, false, false).is_err() == true, "a directory cannot be hashed");
 
     fs::remove_dir(&directory)?;
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
@@ -257,11 +257,11 @@ fn test_doctor_reports_unreadable_trackers_and_files() -> anyhow::Result<()>
     fs::write(&binary, [0xff, 0xfe])?;
     tracker.record_installation(&binary, FileTracker::calculate_sha256(&binary)?, 5, LANG_NONE.into(), AGENT_ALL.into(), "main".into());
     tracker.save()?;
-    assert!(manager.doctor(false, false, false, false).is_err() == true, "a main file that is not text cannot be checked for the marker");
+    assert!(manager.doctor(false, false, false).is_err() == true, "a main file that is not text cannot be checked for the marker");
 
     fs::remove_file(workspace.join(".slopctl/tracker.yml"))?;
     crate::test_support::break_tracker(workspace);
-    assert!(manager.doctor(false, false, false, false).is_err() == true);
+    assert!(manager.doctor(false, false, false).is_err() == true);
     Ok(())
 }
 
@@ -278,7 +278,7 @@ fn test_doctor_fix_reports_files_it_cannot_rewrite() -> anyhow::Result<()>
     tracker.save()?;
     fs::set_permissions(&agents, fs::Permissions::from_mode(0o444))?;
 
-    let result = manager.doctor(true, false, false, false);
+    let result = manager.doctor(true, false, false);
     fs::set_permissions(&agents, fs::Permissions::from_mode(0o644))?;
     assert!(result.is_err() == true, "a read-only AGENTS.md cannot be fixed");
     Ok(())
@@ -294,14 +294,14 @@ fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow
     let private = track(&mut tracker, &manager.workspace, "private.md", Some("# Private\n"), "language");
     let provenance =
         crate::file_tracker::Provenance { origin: Some("private-layer".to_string()), ..crate::file_tracker::Provenance::new(LANG_NONE, AGENT_ALL, "language") };
-    tracker.record(&private, FileTracker::calculate_sha256(&private)?, None, 5, &provenance);
+    tracker.record(&private, FileTracker::calculate_sha256(&private)?, 5, &provenance);
     track(&mut tracker, &manager.workspace, "dropped.md", Some("# Dropped\n"), "language");
 
     let owned = crate::file_tracker::Provenance { lang: vec!["Rust++".to_string()], ..crate::file_tracker::Provenance::new(LANG_NONE, AGENT_ALL, "language") };
     let dropped = workspace_file(&manager, "dropped.md");
-    tracker.record(&dropped, FileTracker::calculate_sha256(&dropped)?, None, 5, &owned);
+    tracker.record(&dropped, FileTracker::calculate_sha256(&dropped)?, 5, &owned);
     let private_owned = crate::file_tracker::Provenance { origin: Some("private-layer".to_string()), ..owned.clone() };
-    tracker.record(&private, FileTracker::calculate_sha256(&private)?, None, 5, &private_owned);
+    tracker.record(&private, FileTracker::calculate_sha256(&private)?, 5, &private_owned);
     track(&mut tracker, &manager.workspace, "nobody.md", Some("# Nobody\n"), "language");
     tracker.save()?;
 
@@ -309,284 +309,10 @@ fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow
     assert_eq!(origins, [None, Some("private-layer".to_string())]);
     // Regression (SPEC-44): an orphan without owners was reported with a 'remove --lang' hint that cannot reach it.
     assert!(catalog_issue_kinds(&manager)?.contains(&"UnownedFile nobody.md".to_string()) == true);
-    manager.doctor(false, false, false, false)?;
+    manager.doctor(false, false, false)?;
 
     fs::write(config_dir.path().join("templates.yml"), "version: [broken")?;
     assert!(orphans(&manager, &manager.workspace)?.is_empty() == true, "a broken catalog skips the check");
-    Ok(())
-}
-
-#[test]
-fn test_doctor_smart_analysis_lists_issues_and_reports_failures() -> anyhow::Result<()>
-{
-    let config_dir = make_temp_dir();
-    let manager = crate::test_support::manager(config_dir.path().to_path_buf());
-    fs::create_dir_all(&manager.workspace)?;
-    fs::write(manager.workspace.join("AGENTS.md"), "# Project\n")?;
-    fs::create_dir_all(manager.workspace.join(".slopctl"))?;
-    fs::write(manager.workspace.join(".slopctl/config.yml"), "merge:\n  provider: ollama\n")?;
-
-    manager.doctor(false, false, false, true)?;
-
-    let mut server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
-    let issues = r#"[{"kind":"contradiction","description":"A"},{"kind":"stale_reference","description":"B"},{"kind":"unclear_instruction","description":"C"}]"#;
-    let reply = crate::test_support::mock_ollama_reply(&mut server, issues, "stop");
-    manager.doctor(false, false, false, true)?;
-    reply.remove();
-    let _empty = crate::test_support::mock_ollama_reply(&mut server, "[]", "stop");
-    manager.doctor(false, false, false, true)?;
-    Ok(())
-}
-
-// -- smart analysis --
-
-#[test]
-fn test_parse_smart_issues_valid_json() -> anyhow::Result<()>
-{
-    let json = r#"[
-            {"kind": "contradiction", "description": "Rule A says X but Rule B says not X"},
-            {"kind": "unclear_instruction", "description": "What does fully optimized mean exactly?"}
-        ]"#;
-
-    let issues = parse_smart_issues(json)?;
-    assert!(issues.len() == 2);
-    assert!(matches!(issues[0].kind, SmartIssueKind::Contradiction) == true);
-    assert!(matches!(issues[1].kind, SmartIssueKind::UnclearInstruction) == true);
-    Ok(())
-}
-
-#[test]
-fn test_parse_smart_issues_empty_array() -> anyhow::Result<()>
-{
-    let issues = parse_smart_issues("[]")?;
-    assert!(issues.is_empty() == true);
-    Ok(())
-}
-
-#[test]
-fn test_parse_smart_issues_with_preamble() -> anyhow::Result<()>
-{
-    let response = "Here are the issues I found:\n[{\"kind\": \"stale_reference\", \"description\": \"References deprecated API v1\"}]\nEnd.";
-
-    let issues = parse_smart_issues(response)?;
-    assert!(issues.len() == 1);
-    assert!(matches!(issues[0].kind, SmartIssueKind::StaleReference) == true);
-    Ok(())
-}
-
-#[test]
-fn test_parse_smart_issues_unknown_kind_skipped() -> anyhow::Result<()>
-{
-    let json = r#"[
-            {"kind": "unknown_type", "description": "Some unknown issue"},
-            {"kind": "contradiction", "description": "A real contradiction"}
-        ]"#;
-
-    let issues = parse_smart_issues(json)?;
-    assert!(issues.len() == 1);
-    assert!(matches!(issues[0].kind, SmartIssueKind::Contradiction) == true);
-    Ok(())
-}
-
-#[test]
-fn test_smart_doctor_returns_parsed_issues_via_hook() -> anyhow::Result<()>
-{
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-
-    std::fs::write(workspace.path().join("AGENTS.md"), "# Project\n## Rules\nDo X.\nNever do X.\n")?;
-    std::fs::write(
-        config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-         '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
-    )?;
-    std::fs::write(
-        config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE),
-        "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
-         default_model: test-ollama-model\n    api: ollama\n    max_tokens: 1024\n"
-    )?;
-
-    let mut tracker = crate::file_tracker::FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(
-        &workspace.path().join("AGENTS.md"),
-        "sha".into(),
-        5,
-        crate::file_tracker::LANG_NONE.into(),
-        crate::file_tracker::AGENT_ALL.into(),
-        "main".into()
-    );
-    tracker.save()?;
-
-    // Write workspace config with merge.provider = ollama (no API key required)
-    let slopctl_dir = workspace.path().join(".slopctl");
-    std::fs::create_dir_all(&slopctl_dir)?;
-    std::fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
-
-    let mut server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
-    let _reply = crate::test_support::mock_ollama_reply(&mut server, r#"[{"kind":"contradiction","description":"Do X conflicts with Never do X"}]"#, "stop");
-
-    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
-    let issues = manager.smart_doctor()?;
-
-    assert_eq!(issues.len(), 1);
-    assert!(matches!(issues[0].kind, SmartIssueKind::Contradiction) == true);
-    assert!(issues[0].description.contains("Do X") == true);
-    Ok(())
-}
-
-#[test]
-fn test_smart_doctor_handles_empty_response_via_hook() -> anyhow::Result<()>
-{
-    let workspace = tempfile::TempDir::new()?;
-    let config_dir = tempfile::TempDir::new()?;
-
-    std::fs::write(workspace.path().join("AGENTS.md"), "# Clean file\n")?;
-    std::fs::write(
-        config_dir.path().join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-         '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
-    )?;
-    std::fs::write(
-        config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE),
-        "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://localhost:11434/api/chat\n    models_endpoint: http://localhost:11434/api/tags\n    \
-         default_model: test-ollama-model\n    api: ollama\n    max_tokens: 1024\n"
-    )?;
-
-    let mut tracker = crate::file_tracker::FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(
-        &workspace.path().join("AGENTS.md"),
-        "sha".into(),
-        5,
-        crate::file_tracker::LANG_NONE.into(),
-        crate::file_tracker::AGENT_ALL.into(),
-        "main".into()
-    );
-    tracker.save()?;
-
-    let slopctl_dir = workspace.path().join(".slopctl");
-    std::fs::create_dir_all(&slopctl_dir)?;
-    std::fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
-
-    let mut server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(config_dir.path(), &server)?;
-    let _reply = crate::test_support::mock_ollama_reply(&mut server, "[]", "stop");
-
-    let manager = crate::test_support::manager_in(config_dir.path().to_path_buf(), workspace.path());
-    let issues = manager.smart_doctor()?;
-
-    assert!(issues.is_empty() == true, "clean file must produce no issues");
-    Ok(())
-}
-
-#[test]
-fn test_parse_smart_issues_rejects_invalid_json_and_skips_empty_descriptions() -> anyhow::Result<()>
-{
-    assert!(parse_smart_issues("no array here").is_err_and(|e| e.to_string() == "The AI reply contains no JSON array of issues") == true);
-
-    let issues = parse_smart_issues(r#"[{"kind": "contradiction", "description": ""}, {"kind": "stale_reference"}]"#)?;
-    assert!(issues.is_empty() == true, "entries without a description are skipped");
-    Ok(())
-}
-
-/// Workspace with `merge.provider` set and a manager whose model catalog points Ollama at `server`
-fn smart_setup(server: &mockito::Server, provider: &str) -> anyhow::Result<(tempfile::TempDir, crate::TemplateManager)>
-{
-    let dir = tempfile::TempDir::new()?;
-    let manager = crate::test_support::manager_in(dir.path().join("cache"), dir.path().join("workspace"));
-    std::fs::create_dir_all(&manager.config_dir)?;
-    crate::test_support::write_ollama_model_defaults(&manager.config_dir, server)?;
-    let mut config = crate::config::Config::default();
-    config.set("merge.provider", provider)?;
-    config.save_workspace(&manager.workspace)?;
-    std::fs::write(manager.workspace.join("AGENTS.md"), "# Project\n")?;
-    Ok((dir, manager))
-}
-
-#[test]
-fn test_smart_doctor_reports_setup_errors() -> anyhow::Result<()>
-{
-    let server = mockito::Server::new();
-
-    let (_dir, no_catalog) = smart_setup(&server, "ollama")?;
-    std::fs::remove_file(no_catalog.config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE))?;
-    assert!(no_catalog.smart_doctor().is_err_and(|e| e.to_string().contains("slopctl models --update")) == true);
-
-    // A provider is known only through the catalog.
-    let (_dir, unknown) = smart_setup(&server, "bogus")?;
-    assert!(unknown.smart_doctor().is_err_and(|e| e.to_string().contains("Unknown provider 'bogus'. Providers in model-defaults.yml: ollama")) == true);
-    Ok(())
-}
-
-#[test]
-fn test_smart_doctor_without_a_provider_reports_the_missing_configuration() -> anyhow::Result<()>
-{
-    let server = mockito::Server::new();
-    let (_dir, manager) = smart_setup(&server, "ollama")?;
-    std::fs::remove_file(crate::config::Config::get_workspace_path(&manager.workspace))?;
-
-    // The test manager's environment is empty, so no API key can be detected.
-    let result = manager.smart_doctor();
-    assert!(result.is_err_and(|e| e.to_string().contains("No LLM provider") == true) == true, "no configured provider and no API key in the environment");
-    Ok(())
-}
-
-#[test]
-fn test_smart_doctor_reports_workspace_problems() -> anyhow::Result<()>
-{
-    let server = mockito::Server::new();
-
-    let (_dir, broken_tracker) = smart_setup(&server, "ollama")?;
-    crate::test_support::break_tracker(&broken_tracker.workspace);
-    assert!(broken_tracker.smart_doctor().is_err() == true, "an unreadable tracker is reported");
-
-    // SPEC-45: a missing AGENTS.md is reported before the provider is set up.
-    let (_dir, missing) = smart_setup(&server, "bogus")?;
-    std::fs::remove_file(missing.workspace.join("AGENTS.md"))?;
-    assert!(missing.smart_doctor().is_err_and(|e| e.to_string().contains("No AGENTS.md found")) == true);
-
-    let (_dir, unreadable) = smart_setup(&server, "ollama")?;
-    std::fs::remove_file(unreadable.workspace.join("AGENTS.md"))?;
-    std::fs::create_dir_all(unreadable.workspace.join("AGENTS.md"))?;
-    assert!(unreadable.smart_doctor().is_err() == true, "an AGENTS.md that cannot be read is reported");
-    Ok(())
-}
-
-#[test]
-fn test_smart_doctor_lints_an_untracked_agents_md_and_reports_llm_errors() -> anyhow::Result<()>
-{
-    let mut server = mockito::Server::new();
-    let (_dir, manager) = smart_setup(&server, "ollama")?;
-    std::fs::write(manager.workspace.join("AGENTS.md"), "# Project\n")?;
-
-    let reply = crate::test_support::mock_ollama_reply(&mut server, "[]", "stop");
-    assert!(manager.smart_doctor()?.is_empty() == true, "the workspace AGENTS.md is linted without a tracker entry");
-    reply.assert();
-    reply.remove();
-
-    // Regression (SPEC-45): a reply cut off at the token limit was parsed as if complete.
-    let truncated = crate::test_support::mock_ollama_reply(&mut server, "[]", "length");
-    assert!(manager.smart_doctor().is_err_and(|e| e.to_string().contains("cut off at the token limit")) == true);
-    truncated.remove();
-
-    let _failure = server.mock("POST", "/api/chat").with_status(500).with_body("model crashed").create();
-    assert!(manager.smart_doctor().is_err_and(|e| e.to_string().contains("model crashed")) == true);
-    Ok(())
-}
-
-#[test]
-fn test_parse_smart_issues_finds_the_array_after_prose_and_in_fences() -> anyhow::Result<()>
-{
-    // Regression (SPEC-45): a bracket in leading prose broke the slice from the first `[` to the last `]`.
-    let issue = r#"{"kind": "contradiction", "description": "two rules disagree"}"#;
-    let prose = format!("Notes [1] and [2] below.\n[{}]\nDone [ok].", issue);
-    assert_eq!(parse_smart_issues(&prose)?.len(), 1);
-    let fenced = format!("Here you go:\n```json\n[{}]\n```\nThanks [1].", issue);
-    assert_eq!(parse_smart_issues(&fenced)?.len(), 1);
-    assert!(parse_smart_issues("```json\nnot json\n```").is_err_and(|e| e.to_string().contains("Failed to parse smart issues JSON")) == true);
-    assert_eq!(parse_smart_issues("Nothing found: []")?.len(), 0, "an empty array is a valid answer");
-    assert_eq!(parse_smart_issues("```json\n[]")?.len(), 0, "an unclosed fence falls back to the array scan");
     Ok(())
 }
 

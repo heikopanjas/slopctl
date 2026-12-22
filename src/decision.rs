@@ -72,9 +72,9 @@ pub(crate) enum PlannedFileActionKind
     Copy,
     /// Keep the file and only record it (with the new owners) in the tracker
     RefreshTracker,
-    /// Keep the locally modified file; `merge` is the update path
+    /// Keep the locally modified file, recording any new owners; `slopctl diff` shows the template changes
     SkipModified,
-    /// Keep the changelog-marker file; `merge` is the only refresh path
+    /// Keep the changelog-marker file; `update` refreshes the part above the marker
     SkipChangelog,
     /// Keep an untracked skill file that differs from the template; `--force` replaces it
     SkipUntracked,
@@ -90,44 +90,42 @@ pub(crate) enum InstallConflict
     Directory,
     /// An untracked file that differs from the template
     Untracked,
-    /// A pristine file owned by another language or agent with different template content
-    OwnedElsewhere,
-    /// A locally changed file that would gain a new owner
-    LocalChanges
+    /// A pristine file owned by another language or agent with different template content; the
+    /// catalog conflicts, which `update` rejects as a duplicate target too (SPEC-34)
+    OwnedElsewhere
 }
 
 impl InstallConflict
 {
-    /// The preflight message for `target`
-    pub(crate) fn describe(self, target: &Path) -> String
+    /// The preflight message for `target`, whose current owners are `owners` (e.g. `language 'Rust++'`)
+    pub(crate) fn describe(self, target: &Path, owners: &[String]) -> String
     {
         match self
         {
             | Self::Directory => format!("target '{}' exists as a directory", target.display()),
             | Self::Untracked => format!(
-                "target '{}' already exists, was not installed by slopctl, and differs from the template; use 'slopctl merge' to combine it, move it aside, or \
-                 replace it with --force",
+                "target '{}' already exists, was not installed by slopctl, and differs from the template; 'slopctl diff' shows how, move it aside, or replace it \
+                 with --force",
                 target.display()
             ),
             | Self::OwnedElsewhere => format!(
-                "target '{}' is already owned by another language or agent with different template content; use 'slopctl merge' to combine it",
-                target.display()
-            ),
-            | Self::LocalChanges =>
-            {
-                format!("target '{}' has local modifications and cannot be shared with a new language or agent; use 'slopctl merge' to combine it", target.display())
-            }
+                "target '{}' is already installed for {} from a different template; both cannot own this file: fix the catalog, or remove {} first",
+                target.display(),
+                owners.join(", "),
+                crate::utils::plural(owners.len(), "it", "them")
+            )
         }
     }
 }
 
 /// Decides what `init` does with a target
 ///
-/// An unmodified or merged file is current while its template is unchanged; only its owners need
-/// recording. An untracked file is the user's: only content identical to the template is recorded
-/// as an install, because then "slopctl installed this" is true; a differing one stops the install
-/// unless `force` replaces it, as `update --force` does (SPEC-41). Already-owned modified files
-/// never block an install; they are kept unless `force` is set.
+/// An unmodified file is current while its template is unchanged; only its owners need recording.
+/// An untracked file is the user's: only content identical to the template is recorded as an
+/// install, because then "slopctl installed this" is true; a differing one stops the install
+/// unless `force` replaces it, as `update --force` does (SPEC-41). A modified file never blocks an
+/// install: it is kept, with its new owners recorded, unless `force` is set (decision with user,
+/// v27.0.0; before, gaining an owner was a conflict that pointed to `merge`).
 ///
 /// A `skill` copy is placed by reconciliation (SPEC 10.2): its owners only record who needs it, so
 /// gaining owners never conflicts, and an untracked copy that differs is kept with a report
@@ -149,16 +147,15 @@ pub(crate) fn plan_install(state: &TargetState, force: bool, skill: bool) -> std
     let adds_new_owners = facts.adds_new_owners == true && skill == false;
     match facts.status
     {
-        | FileStatus::Unmodified | FileStatus::Merged if facts.current == true => Ok(PlannedFileActionKind::RefreshTracker),
+        | FileStatus::Unmodified if facts.current == true => Ok(PlannedFileActionKind::RefreshTracker),
         | FileStatus::NotTracked if facts.identical == true => Ok(PlannedFileActionKind::RefreshTracker),
         | FileStatus::NotTracked if force == true => Ok(PlannedFileActionKind::Copy),
         | FileStatus::NotTracked if skill == false => Err(InstallConflict::Untracked),
         | FileStatus::NotTracked => Ok(PlannedFileActionKind::SkipUntracked),
         | FileStatus::Unmodified if adds_new_owners == true => Err(InstallConflict::OwnedElsewhere),
         | FileStatus::Unmodified | FileStatus::Deleted => Ok(PlannedFileActionKind::Copy),
-        | FileStatus::Modified | FileStatus::Merged if adds_new_owners == true => Err(InstallConflict::LocalChanges),
-        | FileStatus::Modified | FileStatus::Merged if force == true => Ok(PlannedFileActionKind::Copy),
-        | FileStatus::Modified | FileStatus::Merged => Ok(PlannedFileActionKind::SkipModified)
+        | FileStatus::Modified if force == true => Ok(PlannedFileActionKind::Copy),
+        | FileStatus::Modified => Ok(PlannedFileActionKind::SkipModified)
     }
 }
 
@@ -172,8 +169,6 @@ pub(crate) enum RefreshBucket
     UpToDate,
     /// Locally modified or untracked; `--force` overwrites
     SkipModified,
-    /// Merged file whose template changed; `merge` updates, `--force` overwrites
-    SkipMerged,
     /// Changelog-marker file; `merge` only, `--force` does not override
     SkipChangelog,
     /// A file slopctl did not install at a catalog target; `--force` replaces it, `merge` combines it
@@ -202,14 +197,81 @@ pub(crate) fn classify_refresh(state: &TargetState, force: bool) -> std::result:
     };
     Ok(match facts.status
     {
-        | FileStatus::Unmodified | FileStatus::Merged if facts.current == true => RefreshBucket::UpToDate,
+        | FileStatus::Unmodified if facts.current == true => RefreshBucket::UpToDate,
         | FileStatus::Unmodified | FileStatus::Deleted => RefreshBucket::Refresh,
-        | FileStatus::Merged if force == true => RefreshBucket::Refresh,
-        | FileStatus::Merged => RefreshBucket::SkipMerged,
         | FileStatus::Modified | FileStatus::NotTracked if force == true => RefreshBucket::Refresh,
         | FileStatus::Modified => RefreshBucket::SkipModified,
         | FileStatus::NotTracked => RefreshBucket::SkipUntracked
     })
+}
+
+/// Facts about one AGENTS.md part, keyed by fragment, gathered from the file, the tracker and the catalog
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PartFacts
+{
+    /// The catalog provides the fragment for the installed set
+    pub provided: bool,
+    /// The file holds a complete part with this key
+    pub fenced:   bool,
+    /// The tracker records a SHA for the key
+    pub recorded: bool,
+    /// The part's text differs from the recorded SHA; always true for a fenced part without a record
+    pub edited:   bool,
+    /// The fenced part, or else a run of unfenced lines, equals the catalog's text
+    pub current:  bool,
+    /// Without a fence: the first heading of the catalog's text is on a line outside every part
+    pub heading:  bool
+}
+
+/// What a sync does with one AGENTS.md part
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PartAction
+{
+    /// Nothing to do
+    Unchanged,
+    /// Add the fragment to its section
+    Insert,
+    /// Fence the unfenced copy of the fragment that equals the catalog text, and record it
+    Register,
+    /// Replace the part with the catalog text
+    Refresh,
+    /// Record the SHA of a part that equals the catalog text again
+    Resync,
+    /// Delete the part, which the catalog no longer provides
+    Remove,
+    /// Drop the record of a part that is gone from the file and the catalog
+    Forget,
+    /// The user deleted the part; it stays deleted unless forced
+    LeaveDeleted,
+    /// The user edited the part; it is kept unless forced
+    KeepEdited,
+    /// An unfenced copy of the fragment that differs from the catalog text; kept under any flag,
+    /// because its extent is unknown
+    KeepUnfenced
+}
+
+/// Decides what a sync does with one AGENTS.md part
+///
+/// The user's text is never written: an edited part, an unfenced copy and a part the user deleted
+/// are kept. `force` replaces an edited part, removes an edited part the catalog dropped and
+/// restores a deleted one; an unfenced copy is kept even then, because slopctl cannot tell where
+/// it ends.
+pub(crate) fn plan_part(facts: &PartFacts, force: bool) -> PartAction
+{
+    match (facts.provided, facts.fenced)
+    {
+        | (true, true) if facts.edited == false && facts.current == true => PartAction::Unchanged,
+        | (true, true) if facts.current == true => PartAction::Resync,
+        | (true, true) if facts.edited == false || force == true => PartAction::Refresh,
+        | (true, true) => PartAction::KeepEdited,
+        | (true, false) if facts.recorded == true && force == false => PartAction::LeaveDeleted,
+        | (true, false) if facts.recorded == false && facts.current == true => PartAction::Register,
+        | (true, false) if facts.recorded == false && facts.heading == true => PartAction::KeepUnfenced,
+        | (true, false) => PartAction::Insert,
+        | (false, true) if facts.edited == true && force == false => PartAction::KeepEdited,
+        | (false, true) => PartAction::Remove,
+        | (false, false) => PartAction::Forget
+    }
 }
 
 #[cfg(test)] mod tests;

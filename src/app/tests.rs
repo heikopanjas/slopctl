@@ -1,5 +1,5 @@
 use super::*;
-use crate::{agent_defaults::AGENT_DEFAULTS_FILE, model_defaults::MODEL_DEFAULTS_FILE};
+use crate::agent_defaults::AGENT_DEFAULTS_FILE;
 
 #[test]
 fn test_resolve_mission_content_inline()
@@ -70,27 +70,24 @@ fn test_resolve_source_returns_from_arg() -> Result<()>
 fn test_resolve_defaults_source_returns_the_default() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
-    for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
-    {
-        let manager = temp_manager(&dir);
-        let source = resolve_defaults_source(&manager, defaults, None)?;
-        assert_eq!((source.uri, source.path.as_deref()), (starter::DEFAULTS.uri(&manager.github), Some(starter::DEFAULTS.path)));
-        assert_eq!(source.origin, SourceOrigin::Default);
-        assert_eq!(source.fallback.as_deref(), Some(starter::DEFAULTS.fallback));
-    }
+    let manager = temp_manager(&dir);
+    let source = resolve_defaults_source(&manager, &AGENTS_COMMAND, None)?;
+    assert_eq!((source.uri, source.path.as_deref()), (starter::DEFAULTS.uri(&manager.github), Some(starter::DEFAULTS.path)));
+    assert_eq!(source.origin, SourceOrigin::Default);
+    assert_eq!(source.fallback.as_deref(), Some(starter::DEFAULTS.fallback));
     Ok(())
 }
 
 #[test]
 fn test_config_action_from_flags_picks_by_precedence()
 {
-    let pair = || vec!["merge.model".to_string(), "m".to_string()];
-    let key = || Some("merge.provider".to_string());
+    let pair = || vec!["agents.fallbackUri".to_string(), "m".to_string()];
+    let key = || Some("templates.fallbackUri".to_string());
     assert_eq!(ConfigAction::from_flags(key(), pair(), true, false, key()), ConfigAction::List { all: false }, "--list wins");
     assert_eq!(ConfigAction::from_flags(None, vec![], true, true, None), ConfigAction::List { all: true });
-    assert_eq!(ConfigAction::from_flags(key(), pair(), false, false, key()), ConfigAction::Set("merge.model".into(), "m".into()), "--set wins over --delete");
-    assert_eq!(ConfigAction::from_flags(None, vec![], false, false, Some("merge.model".into())), ConfigAction::Delete("merge.model".into()));
-    assert_eq!(ConfigAction::from_flags(key(), vec![], false, false, None), ConfigAction::Get("merge.provider".into()));
+    assert_eq!(ConfigAction::from_flags(key(), pair(), false, false, key()), ConfigAction::Set("agents.fallbackUri".into(), "m".into()), "--set wins over --delete");
+    assert_eq!(ConfigAction::from_flags(None, vec![], false, false, Some("agents.fallbackUri".into())), ConfigAction::Delete("agents.fallbackUri".into()));
+    assert_eq!(ConfigAction::from_flags(key(), vec![], false, false, None), ConfigAction::Get("templates.fallbackUri".into()));
     assert_eq!(ConfigAction::from_flags(None, vec![], false, false, None), ConfigAction::Help);
 }
 
@@ -106,9 +103,9 @@ fn test_handle_config_set_and_get() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, false, None), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec!["templates.fallbackUri".into(), "ollama".into()], false, false, None), false)?;
     assert!(crate::config::Config::get_workspace_path(&manager.workspace).exists() == true, "--set writes the workspace config");
-    handle_config(&manager, ConfigAction::from_flags(Some("merge.provider".into()), vec![], false, false, None), false)
+    handle_config(&manager, ConfigAction::from_flags(Some("templates.fallbackUri".into()), vec![], false, false, None), false)
 }
 
 #[test]
@@ -116,9 +113,9 @@ fn test_handle_config_delete() -> Result<()>
 {
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    handle_config(&manager, ConfigAction::from_flags(None, vec!["merge.provider".into(), "ollama".into()], false, false, None), false)?;
-    handle_config(&manager, ConfigAction::from_flags(None, vec![], false, false, Some("merge.provider".into())), false)?;
-    assert!(crate::config::Config::load_workspace(&manager.workspace)?.get("merge.provider").is_none() == true);
+    handle_config(&manager, ConfigAction::from_flags(None, vec!["templates.fallbackUri".into(), "ollama".into()], false, false, None), false)?;
+    handle_config(&manager, ConfigAction::from_flags(None, vec![], false, false, Some("templates.fallbackUri".into())), false)?;
+    assert!(crate::config::Config::load_workspace(&manager.workspace)?.get("templates.fallbackUri").is_none() == true);
     Ok(())
 }
 
@@ -255,10 +252,7 @@ fn test_completions_write_to_the_ui_stdout() -> Result<()>
 
 const AGENT_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
                               $workspace/.bogus/skills\n    reads_cross_client_skills: false\n";
-const MODEL_DEFAULTS: &str = "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://127.0.0.1:1/api/chat\n    models_endpoint: \
-                              http://127.0.0.1:1/api/tags\n    default_model: test-model\n    api: ollama\n    max_tokens: 1024\n";
-
-/// A local template source with a minimal catalog; agent and model defaults only when `with_defaults`
+/// A local template source with a minimal catalog; agent defaults only when `with_defaults`
 fn catalog_source(with_defaults: bool) -> Result<tempfile::TempDir>
 {
     let dir = tempfile::TempDir::new()?;
@@ -270,7 +264,6 @@ fn catalog_source(with_defaults: bool) -> Result<tempfile::TempDir>
     if with_defaults == true
     {
         fs::write(dir.path().join(AGENT_DEFAULTS_FILE), AGENT_DEFAULTS)?;
-        fs::write(dir.path().join(MODEL_DEFAULTS_FILE), MODEL_DEFAULTS)?;
     }
     Ok(dir)
 }
@@ -292,7 +285,7 @@ fn test_catalog_commands_need_an_action_and_from_needs_update_or_verify() -> Res
 {
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    for command in ["templates", "agents", "models"]
+    for command in ["templates", "agents"]
     {
         assert!(run_args(&manager, &[command]).is_err_and(|e| e.is::<Reported>()) == true);
         assert!(run_args(&manager, &[command, "--list", "--from", "/elsewhere"]).is_err_and(|e| e.is::<Reported>()) == true);
@@ -314,9 +307,9 @@ fn test_templates_update_verify_and_list_from_a_local_source() -> Result<()>
     assert!(manager.has_global_templates() == false, "a dry run downloads nothing");
     assert!(captured.out.take().ends_with(&format!("\n✓ {}\n", crate::ui::DRY_RUN_COMPLETE)) == true);
     run_args(&manager, &["templates", "--update", "--verify", "--list", "--from", &from])?;
-    assert!(manager.config_dir.join(AGENT_DEFAULTS_FILE).is_file() == true && manager.config_dir.join(MODEL_DEFAULTS_FILE).is_file() == true);
+    assert!(manager.config_dir.join(AGENT_DEFAULTS_FILE).is_file() == true);
     let output = captured.out.take();
-    assert!(output.contains("✓ Copied 4 template files\n") == true && output.contains("✓ All checks passed\n") == true, "{}", output);
+    assert!(output.contains("✓ Copied 3 template files\n") == true && output.contains("✓ All checks passed\n") == true, "{}", output);
     run_args(&manager, &["templates", "--verify", "--from", &dir.path().join("missing").to_string_lossy()])?;
     fs::write(manager.config_dir.join("templates.yml"), "version: [broken")?;
     assert!(run_args(&manager, &["templates", "--verify", "--from", &from]).is_err() == true, "a broken cache fails verification");
@@ -334,9 +327,8 @@ fn test_templates_update_uses_configured_sources_fallbacks_and_bootstraps_defaul
     for (key, value) in [
         ("templates.uri", dir.path().join("missing").to_string_lossy().into_owned()),
         ("templates.fallbackUri", path_arg(&source)),
-        ("agents.uri", path_arg(&defaults)),
-        ("models.uri", dir.path().join("missing").to_string_lossy().into_owned()),
-        ("models.fallbackUri", path_arg(&defaults))
+        ("agents.uri", dir.path().join("missing").to_string_lossy().into_owned()),
+        ("agents.fallbackUri", path_arg(&defaults))
     ]
     {
         run_args(&manager, &["config", "--set", key, &value])?;
@@ -345,10 +337,7 @@ fn test_templates_update_uses_configured_sources_fallbacks_and_bootstraps_defaul
     run_args(&manager, &["templates", "--update", "--dry-run"])?;
     run_args(&manager, &["templates", "--update"])?;
     assert!(manager.has_global_templates() == true);
-    assert!(
-        manager.config_dir.join(AGENT_DEFAULTS_FILE).is_file() == true && manager.config_dir.join(MODEL_DEFAULTS_FILE).is_file() == true,
-        "both defaults are fetched"
-    );
+    assert!(manager.config_dir.join(AGENT_DEFAULTS_FILE).is_file() == true, "the agent defaults come from the fallback");
     Ok(())
 }
 
@@ -356,7 +345,7 @@ fn test_templates_update_uses_configured_sources_fallbacks_and_bootstraps_defaul
 fn test_templates_update_falls_back_to_the_starter_on_github_when_the_site_fails() -> Result<()>
 {
     let mut server = mockito::Server::new();
-    let site = server.mock("GET", "/starter/slopctl-starter.tar.gz").with_status(500).expect(3).create();
+    let site = server.mock("GET", "/starter/slopctl-starter.tar.gz").with_status(500).expect(2).create();
     let templates: &[u8] = b"version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages: {}\n";
     let repo = crate::test_support::tarball(&[
         ("owner-repo-deadbeef/starter/templates/templates.yml", templates),
@@ -364,7 +353,6 @@ fn test_templates_update_falls_back_to_the_starter_on_github_when_the_site_fails
     ]);
     server.mock("GET", "/repos/heikopanjas/slopctl/tarball/main").with_body(repo).create();
     server.mock("GET", "/heikopanjas/slopctl/main/starter/defaults/agent-defaults.yml").with_body(AGENT_DEFAULTS).create();
-    server.mock("GET", "/heikopanjas/slopctl/main/starter/defaults/model-defaults.yml").with_body(MODEL_DEFAULTS).create();
     let dir = tempfile::TempDir::new()?;
     let mut manager = temp_manager(&dir);
     manager.github = crate::test_support::mock_github(&server);
@@ -374,7 +362,6 @@ fn test_templates_update_falls_back_to_the_starter_on_github_when_the_site_fails
     site.assert();
     assert!(manager.has_global_templates() == true);
     assert_eq!(fs::read_to_string(manager.config_dir.join(AGENT_DEFAULTS_FILE))?, AGENT_DEFAULTS);
-    assert_eq!(fs::read_to_string(manager.config_dir.join(MODEL_DEFAULTS_FILE))?, MODEL_DEFAULTS);
     assert!(captured.out.text().contains("Trying fallback source: https://github.com/heikopanjas/slopctl/tree/main/starter/templates") == true);
     Ok(())
 }
@@ -406,23 +393,20 @@ fn test_defaults_commands_update_verify_list_and_fall_back() -> Result<()>
     let from = path_arg(&defaults);
     let missing = dir.path().join("missing").to_string_lossy().into_owned();
 
-    for command in ["agents", "models"]
-    {
-        run_args(&manager, &[command, "--update", "--dry-run", "--from", &from])?;
-        assert!(run_args(&manager, &[command, "--update", "--from", &missing]).is_err() == true, "no fallback is configured");
-        run_args(&manager, &[command, "--update", "--verify", "--list", "--from", &from])?;
-        // Regression (SPEC-08): an unreachable source failed here but only warned in templates --verify.
-        run_args(&manager, &[command, "--verify", "--from", &missing])?;
-        assert!(run_args(&manager, &[command, "--verify", "--strict", "--from", &missing]).is_err() == true);
-    }
+    run_args(&manager, &["agents", "--update", "--dry-run", "--from", &from])?;
+    assert!(run_args(&manager, &["agents", "--update", "--from", &missing]).is_err() == true, "no fallback is configured");
+    run_args(&manager, &["agents", "--update", "--verify", "--list", "--from", &from])?;
+    // Regression (SPEC-08): an unreachable source failed here but only warned in templates --verify.
+    run_args(&manager, &["agents", "--verify", "--from", &missing])?;
+    assert!(run_args(&manager, &["agents", "--verify", "--strict", "--from", &missing]).is_err() == true);
 
     run_args(&manager, &["config", "--set", "agents.uri", &missing])?;
     run_args(&manager, &["config", "--set", "agents.fallbackUri", &from])?;
     run_args(&manager, &["agents", "--update", "--dry-run"])?;
     run_args(&manager, &["agents", "--update"])?;
 
-    fs::write(manager.config_dir.join(MODEL_DEFAULTS_FILE), "providers: [broken")?;
-    assert!(run_args(&manager, &["models", "--list"]).is_err() == true);
+    fs::write(manager.config_dir.join(AGENT_DEFAULTS_FILE), "agents: [broken")?;
+    assert!(run_args(&manager, &["agents", "--list"]).is_err() == true);
     Ok(())
 }
 
@@ -460,15 +444,57 @@ fn test_init_reports_defaults_it_cannot_bootstrap() -> Result<()>
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
     let without_agents = catalog_source(false)?;
-    fs::write(without_agents.path().join(MODEL_DEFAULTS_FILE), MODEL_DEFAULTS)?;
-    let without_models = catalog_source(false)?;
-    fs::write(without_models.path().join(AGENT_DEFAULTS_FILE), AGENT_DEFAULTS)?;
 
     run_args(&manager, &["config", "--set", "templates.uri", &path_arg(&without_agents)])?;
     assert!(run_args(&manager, &["init", "--agent", "bogus"]).is_err_and(|e| e.to_string().contains("agent defaults")) == true);
-    fs::remove_dir_all(&manager.config_dir)?;
-    run_args(&manager, &["config", "--set", "templates.uri", &path_arg(&without_models)])?;
-    assert!(run_args(&manager, &["init", "--agent", "bogus"]).is_err_and(|e| e.to_string().contains("model defaults")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_retired_commands_name_what_replaces_them() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let manager = temp_manager(&dir);
+    for (args, replacement) in [
+        (&["merge"][..], "'slopctl update' keeps AGENTS.md sections"),
+        (&["merge", "--lang", "Rust++", "--dry-run"][..], "'slopctl diff' shows the template changes"),
+        (&["models", "--list"][..], "no longer calls an LLM"),
+        (&["doctor", "--smart"][..], "'slopctl doctor' runs the other checks")
+    ]
+    {
+        let result = run_args(&manager, args);
+        assert!(result.is_err_and(|e| e.to_string().contains("was retired in v27.0.0") && e.to_string().contains(replacement)) == true, "{args:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn test_retired_config_sections_warn_and_are_dropped_on_the_next_save() -> Result<()>
+{
+    let dir = tempfile::TempDir::new()?;
+    let mut manager = temp_manager(&dir);
+    let global = dir.path().join("global");
+    manager.global_dir = Some(global.clone());
+    fs::create_dir_all(&global)?;
+    fs::write(global.join("config.yml"), "models:\n  uri: /somewhere\n")?;
+    let workspace_config = manager.workspace.join(".slopctl/config.yml");
+    fs::create_dir_all(manager.workspace.join(".slopctl"))?;
+    fs::write(&workspace_config, "merge:\n  provider: ollama\nmission: Ship it.\n")?;
+    let captured = crate::test_support::capture(&mut manager);
+
+    run_args(&manager, &["config", "--list"])?;
+    let warnings = captured.err.take();
+    assert!(warnings.contains("The 'models' section of the global configuration is ignored: it was retired in v27.0.0") == true, "{warnings}");
+    assert!(warnings.contains("The 'merge' section of the workspace configuration is ignored") == true && warnings.contains("from v28.0.0 it is an error") == true);
+    assert!(captured.out.take().contains("merge") == false, "config --list leaves retired keys out");
+
+    run_args(&manager, &["config", "--set", "agents.ref", "v1"])?;
+    let saved = fs::read_to_string(&workspace_config)?;
+    assert!(saved.contains("merge") == false && saved.contains("mission: Ship it.") == true, "{saved}");
+
+    // A broken file is left to the command that reads it.
+    fs::write(&workspace_config, "templates: [broken")?;
+    assert!(run_args(&manager, &["config", "--list"]).is_err() == true);
     Ok(())
 }
 
@@ -487,18 +513,11 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     run_args(&manager, &["doctor"])?;
     assert_eq!(captured.out.take(), "✓ No issues found\n");
     run_args(&manager, &["update", "--dry-run"])?;
-    // AGENTS.md is listed like every other file update leaves alone (no separate note).
-    assert_eq!(
-        captured.out.take(),
-        "✓ Workspace is up to date (1 file checked)\n  ○ AGENTS.md (skipped - assembled from the installed templates; use 'slopctl merge')\n"
-    );
+    // An unedited AGENTS.md is checked like every other file (SPEC-52).
+    assert_eq!(captured.out.take(), "✓ Workspace is up to date (1 file checked)\n");
+    run_args(&manager, &["diff", "--name-only"])?;
+    assert_eq!(captured.out.take(), "✓ No differences: the workspace matches the templates\n");
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
-    run_args(&manager, &["merge", "--dry-run"])?;
-    run_args(&manager, &["merge", "--dry-run", "--resume"])?;
-    run_args(&manager, &["merge", "--dry-run", "--discard-partial"])?;
-    assert!(captured.out.take().contains("→ Dry run: previewing merge candidates\n") == true);
-    run_args(&manager, &["merge", "--agent", "bogus"])?;
-    assert!(run_args(&manager, &["merge", "--mission", "@/nonexistent/mission.md"]).is_err() == true);
 
     assert!(run_args(&manager, &["remove", "--all", "--lang", "Rust++"]).is_err_and(|e| e.to_string().contains("together with --all")) == true);
     run_args(&manager, &["remove", "--source", "baseline", "--dry-run"])?;
@@ -522,25 +541,25 @@ fn test_config_command_lists_sets_gets_and_deletes_in_both_scopes() -> Result<()
     run_args(&manager, &["config"])?;
     run_args(&manager, &["config", "--list"])?;
     run_args(&manager, &["config", "--global", "--list"])?;
-    run_args(&manager, &["config", "merge.provider"])?;
-    run_args(&manager, &["config", "--global", "merge.provider"])?;
+    run_args(&manager, &["config", "templates.fallbackUri"])?;
+    run_args(&manager, &["config", "--global", "templates.fallbackUri"])?;
 
-    run_args(&manager, &["config", "--global", "--set", "merge.provider", "ollama"])?;
-    run_args(&manager, &["config", "--set", "merge.model", "test-model"])?;
+    run_args(&manager, &["config", "--global", "--set", "templates.fallbackUri", "ollama"])?;
+    run_args(&manager, &["config", "--set", "agents.fallbackUri", "test-model"])?;
     run_args(&manager, &["config", "--list"])?;
     run_args(&manager, &["config", "--global", "--list"])?;
-    run_args(&manager, &["config", "--global", "merge.provider"])?;
-    run_args(&manager, &["config", "merge.provider"])?;
+    run_args(&manager, &["config", "--global", "templates.fallbackUri"])?;
+    run_args(&manager, &["config", "templates.fallbackUri"])?;
     assert!(run_args(&manager, &["config", "--set", "no.such.key", "x"]).is_err() == true);
 
     // A key set only in the other scope gets a hint
-    run_args(&manager, &["config", "--delete", "merge.provider"])?;
-    run_args(&manager, &["config", "--global", "--delete", "merge.model"])?;
-    run_args(&manager, &["config", "--delete", "merge.temperature"])?;
-    run_args(&manager, &["config", "--delete", "merge.model"])?;
-    run_args(&manager, &["config", "--global", "--delete", "merge.provider"])?;
-    assert_eq!(Config::load_global(global.path())?.get("merge.provider"), None);
-    assert_eq!(Config::load_workspace(&manager.workspace)?.get("merge.model"), None);
+    run_args(&manager, &["config", "--delete", "templates.fallbackUri"])?;
+    run_args(&manager, &["config", "--global", "--delete", "agents.fallbackUri"])?;
+    run_args(&manager, &["config", "--delete", "agents.temperature"])?;
+    run_args(&manager, &["config", "--delete", "agents.fallbackUri"])?;
+    run_args(&manager, &["config", "--global", "--delete", "templates.fallbackUri"])?;
+    assert_eq!(Config::load_global(global.path())?.get("templates.fallbackUri"), None);
+    assert_eq!(Config::load_workspace(&manager.workspace)?.get("agents.fallbackUri"), None);
     run_args(&manager, &["config", "--delete", "no.such.key"])?;
     Ok(())
 }
@@ -555,7 +574,7 @@ fn test_config_command_needs_a_global_dir_for_global_and_reports_broken_files() 
 
     fs::create_dir_all(manager.workspace.join(".slopctl"))?;
     fs::write(manager.workspace.join(".slopctl/config.yml"), "merge: [broken")?;
-    for args in [vec!["config", "--list"], vec!["config", "merge.provider"], vec!["config", "--delete", "merge.provider"]]
+    for args in [vec!["config", "--list"], vec!["config", "templates.fallbackUri"], vec!["config", "--delete", "templates.fallbackUri"]]
     {
         assert!(run_args(&manager, &args).is_err() == true, "{:?}", args);
     }
@@ -563,7 +582,7 @@ fn test_config_command_needs_a_global_dir_for_global_and_reports_broken_files() 
     let global = tempfile::TempDir::new()?;
     let global_manager = TemplateManager { global_dir: Some(global.path().to_path_buf()), ..temp_manager(&tempfile::TempDir::new()?) };
     fs::write(Config::global_path_in(global.path()), "merge: [broken")?;
-    for args in [vec!["config", "--global", "--list"], vec!["config", "--global", "merge.provider"], vec!["config", "--delete", "merge.provider"]]
+    for args in [vec!["config", "--global", "--list"], vec!["config", "--global", "templates.fallbackUri"], vec!["config", "--delete", "templates.fallbackUri"]]
     {
         assert!(run_args(&global_manager, &args).is_err() == true, "{:?}", args);
     }
@@ -617,11 +636,11 @@ fn test_config_delete_reports_a_config_it_cannot_save() -> Result<()>
 
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    run_args(&manager, &["config", "--set", "merge.provider", "ollama"])?;
+    run_args(&manager, &["config", "--set", "templates.fallbackUri", "ollama"])?;
     let config = Config::get_workspace_path(&manager.workspace);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o444))?;
 
-    let result = run_args(&manager, &["config", "--delete", "merge.provider"]);
+    let result = run_args(&manager, &["config", "--delete", "templates.fallbackUri"]);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o644))?;
     assert!(result.is_err() == true);
     Ok(())
@@ -677,16 +696,9 @@ fn test_config_set_checks_values_before_storing_them() -> Result<()>
     set(&manager, "templates.layers.bogus-layer.uri", "/tmp/bogus-layer", false)?;
     assert!(set(&manager, "templates.layers.bogus-layer.uri", "/tmp/again", true).is_err() == true, "the other direction too");
 
-    // With a model catalog the provider must be one of its providers.
-    std::fs::create_dir_all(&manager.config_dir)?;
-    std::fs::write(
-        manager.config_dir.join(crate::model_defaults::MODEL_DEFAULTS_FILE),
-        "version: 1\nproviders:\n  - name: ollama\n    endpoint: http://127.0.0.1:1/api/chat\n    models_endpoint: http://127.0.0.1:1/api/tags\n    default_model: \
-         m\n    api: ollama\n    max_tokens: 1024\n"
-    )?;
-    let unknown = set(&manager, "merge.provider", "nope", false);
-    assert!(unknown.is_err_and(|e| e.to_string().contains("Unknown provider 'nope'. Providers in model-defaults.yml: ollama")) == true);
-    set(&manager, "merge.provider", "ollama", false)?;
+    // Keys of the sections retired in v27.0.0 name the retirement instead of being unknown.
+    let retired = set(&manager, "merge.provider", "ollama", false);
+    assert!(retired.is_err_and(|e| e.to_string().contains("'merge.provider' belongs to the 'merge' section, which was retired in v27.0.0")) == true);
     Ok(())
 }
 
@@ -723,18 +735,18 @@ fn test_config_list_all_shows_unset_keys_next_to_set_ones() -> Result<()>
     let mut manager = temp_manager(&dir);
     manager.global_dir = Some(dir.path().join("global"));
     run_args(&manager, &["config", "--global", "--set", "templates.layers.fake-layer.uri", "/tmp/fake-layer"])?;
-    run_args(&manager, &["config", "--set", "merge.model", "test-model"])?;
+    run_args(&manager, &["config", "--set", "agents.fallbackUri", "test-model"])?;
     let captured = crate::test_support::capture(&mut manager);
 
     run_args(&manager, &["config", "--list"])?;
     let out = captured.out.take();
-    assert!(out.contains("merge.provider") == false, "plain --list shows set keys only: {}", out);
+    assert!(out.contains("templates.fallbackUri") == false, "plain --list shows set keys only: {}", out);
 
     run_args(&manager, &["config", "--list", "--all"])?;
     let out = captured.out.take();
-    assert!(out.contains("merge.model = test-model [workspace]\n") == true, "{}", out);
+    assert!(out.contains("agents.fallbackUri = test-model [workspace]\n") == true, "{}", out);
     assert!(out.contains("templates.layers.fake-layer.uri = /tmp/fake-layer [global]\n") == true, "{}", out);
-    for key in ["merge.provider", "mission", "templates.uri", "templates.layers.fake-layer.ref"]
+    for key in ["templates.fallbackUri", "mission", "templates.uri", "templates.layers.fake-layer.ref"]
     {
         assert!(out.contains(&format!("{} = (not set)\n", key)) == true, "{}: {}", key, out);
     }
@@ -742,7 +754,7 @@ fn test_config_list_all_shows_unset_keys_next_to_set_ones() -> Result<()>
     run_args(&manager, &["config", "--global", "--list", "-a"])?;
     let out = captured.out.take();
     assert!(out.contains("templates.layers.fake-layer.uri = /tmp/fake-layer\n") == true, "{}", out);
-    assert!(out.contains("merge.model = (not set)\n") == true, "the workspace value is not part of the global view: {}", out);
+    assert!(out.contains("agents.fallbackUri = (not set)\n") == true, "the workspace value is not part of the global view: {}", out);
     Ok(())
 }
 
@@ -752,7 +764,7 @@ fn test_workspace_commands_refuse_a_directory_that_is_no_workspace() -> Result<(
     // Regression (SPEC-50): run outside a workspace, these worked on, or created, a .slopctl/ there.
     let dir = tempfile::TempDir::new()?;
     let manager = temp_manager(&dir);
-    for args in [vec!["update"], vec!["merge", "--dry-run"], vec!["remove", "--all", "--dry-run"], vec!["doctor"]]
+    for args in [vec!["update"], vec!["diff"], vec!["remove", "--all", "--dry-run"], vec!["doctor"]]
     {
         assert!(run_args(&manager, &args).is_err_and(|e| e.to_string().contains("is not a slopctl workspace")) == true, "{:?}", args);
     }

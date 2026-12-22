@@ -7,12 +7,12 @@ use clap_complete::generate;
 use owo_colors::OwoColorize;
 
 use crate::{
-    CatalogSource, Config, EffectiveConfig, MergeOptions, PartialHandling, Result, TemplateManager, UpdateOptions,
+    CatalogSource, Config, EffectiveConfig, Result, TemplateManager, UpdateOptions,
     cli::{Cli, Commands},
     config::ConfiguredSource,
     starter::{self, DefaultSource},
     template_layer::SourceManifest,
-    template_manager::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND},
+    template_manager::{AGENTS_COMMAND, DefaultsCommand},
     ui::Ui,
     utils::{AssumeYes, LinePrompt, Prompt}
 };
@@ -367,25 +367,6 @@ impl ConfigAction
 /// Without `--global`, writes target the workspace config (`.slopctl/config.yml`)
 /// and reads show the merged effective view (workspace wins over global).
 /// With `--global`, all operations target the global config only.
-/// Refuses a `merge.provider` value that the model catalog does not define
-///
-/// Without a model catalog the name cannot be checked yet; setting the provider before the first
-/// `templates --update` is fine, and `merge` reports an unknown provider later.
-///
-/// # Errors
-///
-/// Returns an error when the model catalog does not list the provider
-fn check_provider(manager: &TemplateManager, key: &str, value: &str) -> Result<()>
-{
-    require!(key == "merge.provider", Ok(()));
-    let Ok(catalog) = crate::model_defaults::load_model_catalog_from_dir(&manager.config_dir)
-    else
-    {
-        return Ok(());
-    };
-    catalog.provider(value).map(|_| ())
-}
-
 fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) -> Result<()>
 {
     let cwd = &manager.workspace;
@@ -476,8 +457,8 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
         }
         | ConfigAction::Set(key, value) =>
         {
-            // Values are checked before they are stored (SPEC-02): the form per key, the other
-            // scope's layer ids, and a provider name against the model catalog.
+            // Values are checked before they are stored (SPEC-02): the form per key and the other
+            // scope's layer ids.
             let other = match scope_dir
             {
                 | Some(_) => Config::load_workspace(cwd),
@@ -485,7 +466,6 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
             };
             other
                 .and_then(|other| Config::check_value(&key, &other))
-                .and_then(|()| check_provider(manager, &key, &value))
                 .and_then(|()| load())
                 .and_then(|mut config| config.set(&key, &value).and_then(|()| save(&config)))?;
             manager.ui.ok(&format!("Set {} = {} {}", key.yellow(), value.green(), format!("[{}]", scope).dimmed()));
@@ -629,6 +609,35 @@ fn report(result: Result<()>, ui: &Ui) -> ExitCode
     }
 }
 
+/// Warns once per configuration file that still has a section retired in v27.0.0 (`merge`, `models`)
+///
+/// The sections are ignored and dropped the next time `config --set` or `--delete` saves the file.
+/// A file that does not load is left to the command that reads it, which reports the error.
+fn warn_retired_config(manager: &TemplateManager)
+{
+    let scopes = [("global", manager.global_dir.as_deref().map(Config::load_global)), ("workspace", Some(Config::load_workspace(&manager.workspace)))];
+    let warnings: Vec<String> = scopes
+        .into_iter()
+        .filter_map(|(scope, config)| config.and_then(Result::ok).map(|config| (scope, config)))
+        .flat_map(|(scope, config)| {
+            config.retired_sections().into_iter().map(move |section| {
+                format!(
+                    "The '{}' section of the {} configuration is ignored: it was retired in v27.0.0 with 'slopctl merge' and the model catalog. Delete it; from \
+                     v28.0.0 it is an error.",
+                    section, scope
+                )
+            })
+        })
+        .collect();
+    manager.ui.warnings(&warnings);
+}
+
+/// The error of a command retired in v27.0.0, naming what replaces it (MERGE-RETIREMENT-PLAN phase 5)
+fn retired(command: &str, instead: &str) -> anyhow::Error
+{
+    anyhow::anyhow!("'{}' was retired in v27.0.0: {}. From v28.0.0 slopctl no longer recognizes it.", command, instead)
+}
+
 /// Runs `slopctl init`: downloads missing templates and defaults, fetches missing layers, then installs
 ///
 /// # Errors
@@ -663,10 +672,7 @@ fn run_init(manager: &TemplateManager, lang: Option<&str>, agent: Option<&str>, 
         manager.ui.info(&format!("Global templates not found, downloading from {}", source.display().yellow()));
 
         download_with_fallback(manager, &source).map_err(|e| anyhow::anyhow!("Failed to download global templates: {}", e))?;
-        for defaults in [&AGENTS_COMMAND, &MODELS_COMMAND]
-        {
-            refresh_defaults(manager, defaults, false).map_err(|e| anyhow::anyhow!("Failed to fetch {}: {}", defaults.label, e))?;
-        }
+        refresh_defaults(manager, &AGENTS_COMMAND, false).map_err(|e| anyhow::anyhow!("Failed to fetch {}: {}", AGENTS_COMMAND.label, e))?;
     }
 
     let prefix = if dry_run == true
@@ -720,9 +726,7 @@ fn run_templates(manager: &TemplateManager, actions: CatalogActions, from: Optio
                 manager.ui.info(&format!("Fallback source configured: {}", fallback_url.yellow()));
             }
             manager.ui.info(&format!("Templates would be downloaded to: {}", manager.config_dir.display().to_string().yellow()));
-            refresh_defaults(manager, &AGENTS_COMMAND, true)
-                .and_then(|()| refresh_defaults(manager, &MODELS_COMMAND, true))
-                .and_then(|()| manager.fetch_layers(false, true))?;
+            refresh_defaults(manager, &AGENTS_COMMAND, true).and_then(|()| manager.fetch_layers(false, true))?;
             manager.ui.dry_run_complete();
         }
         else
@@ -730,7 +734,6 @@ fn run_templates(manager: &TemplateManager, actions: CatalogActions, from: Optio
             manager.ui.info(&format!("Updating global templates from {}", source.display().yellow()));
             download_with_fallback(manager, &source)
                 .and_then(|()| refresh_defaults(manager, &AGENTS_COMMAND, false))
-                .and_then(|()| refresh_defaults(manager, &MODELS_COMMAND, false))
                 .and_then(|()| manager.fetch_layers(false, false))?;
         }
     }
@@ -759,8 +762,9 @@ fn run_templates(manager: &TemplateManager, actions: CatalogActions, from: Optio
 /// Returns an error if the command fails; usage errors are printed here and returned as already reported
 pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Result<()>
 {
+    warn_retired_config(manager);
     // Commands that work on an existing workspace never create one where they run (SPEC-50).
-    if matches!(cli.command, Commands::Update { .. } | Commands::Merge { .. } | Commands::Remove { .. } | Commands::Doctor { .. }) == true
+    if matches!(cli.command, Commands::Update { .. } | Commands::Remove { .. } | Commands::Doctor { smart: false, .. } | Commands::Diff { .. }) == true
     {
         manager.require_workspace()?;
     }
@@ -792,27 +796,10 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
                 | (false, None, false, None, None) => Err(anyhow::anyhow!("Must specify at least one of --agent, --lang, --source, --all, or --purge"))
             }
         }
-        | Commands::Merge { lang, agent, mission, preview, dry_run, resume, discard_partial, verbose } =>
-        {
-            let resolved_mission = mission_content(mission.as_deref())?;
-            let partials = match (resume, discard_partial)
-            {
-                | (true, _) => PartialHandling::Resume,
-                | (false, true) => PartialHandling::Discard,
-                | (false, false) => PartialHandling::Stop
-            };
-            let merge_options = MergeOptions { lang: lang.as_deref(), agent: agent.as_deref(), mission: resolved_mission.as_deref(), partials };
-
-            if dry_run == true
-            {
-                manager.ui.info("Dry run: previewing merge candidates");
-            }
-            else
-            {
-                manager.ui.info("AI-assisted merge of customized files");
-            }
-            manager.merge(&merge_options, dry_run, preview, verbose)
-        }
+        | Commands::Merge { .. } => Err(retired(
+            "slopctl merge",
+            "'slopctl update' keeps AGENTS.md sections and changelog headers in sync, and 'slopctl diff' shows the template changes for files you edited"
+        )),
         | Commands::Update { file, skill, lang, agent, force, dry_run } =>
         {
             if file.is_empty() == true && skill.is_empty() == true
@@ -824,15 +811,16 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
                 manager.update_partial(&file, &skill, lang.as_deref(), agent.as_deref(), force, dry_run)
             }
         }
-        | Commands::Models { update, list, verify, strict, from, dry_run } =>
-            run_defaults_command(manager, &MODELS_COMMAND, CatalogActions { update, list, verify, strict, dry_run }, from),
+        | Commands::Models { .. } => Err(retired("slopctl models", "slopctl no longer calls an LLM, so it needs no model catalog")),
         | Commands::Completions { shell } =>
         {
             let shell: clap_complete::Shell = shell.into();
             generate(shell, &mut Cli::command(), "slopctl", &mut *manager.ui.stdout());
             Ok(())
         }
-        | Commands::Doctor { fix, dry_run, verbose, smart } => manager.doctor(fix, dry_run, verbose, smart),
+        | Commands::Doctor { smart: true, .. } => Err(retired("slopctl doctor --smart", "slopctl no longer calls an LLM; 'slopctl doctor' runs the other checks")),
+        | Commands::Doctor { fix, dry_run, verbose, smart: false } => manager.doctor(fix, dry_run, verbose),
+        | Commands::Diff { paths, name_only } => manager.diff(&paths, name_only),
         | Commands::Status { verbose } => manager.status(verbose),
         | Commands::Config { key, set, list, all, delete, global } => handle_config(manager, ConfigAction::from_flags(key, set, list, all, delete), global)
     }

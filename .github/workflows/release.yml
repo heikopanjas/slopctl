@@ -214,11 +214,9 @@ jobs:
         run: |
           slopctl=target/debug/slopctl
           $slopctl config --global --set agents.uri "$GITHUB_WORKSPACE/starter/defaults"
-          $slopctl config --global --set models.uri "$GITHUB_WORKSPACE/starter/defaults"
           $slopctl templates --update --from "$GITHUB_WORKSPACE/starter/templates"
           $slopctl templates --verify --strict
           $slopctl agents --verify --strict
-          $slopctl models --verify --strict
 
       - name: Pack the starter archive
         # Sorted entries, fixed times and owners: unchanged content gives an identical archive.

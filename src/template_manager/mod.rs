@@ -1,10 +1,12 @@
 //! Template management functionality for slopctl
 
+mod agents_md;
+mod changelog;
 mod defaults;
+mod diff;
 mod doctor;
 mod init;
 mod list;
-mod merge;
 mod remove;
 mod scope;
 mod update;
@@ -16,8 +18,7 @@ use std::{
     path::{Path, PathBuf}
 };
 
-pub(crate) use defaults::{AGENTS_COMMAND, DefaultsCommand, MODELS_COMMAND};
-pub use merge::{MergeOptions, PartialHandling};
+pub(crate) use defaults::{AGENTS_COMMAND, DefaultsCommand};
 use owo_colors::OwoColorize;
 
 use crate::{
@@ -28,7 +29,6 @@ use crate::{
     file_tracker::{self, FileTracker, SLOPCTL_DIR},
     git,
     github::{self, RepoTarballCache, RepoTarballKey},
-    model_defaults::MODEL_DEFAULTS_FILE,
     template_layer::{self, SourceManifest, UrlSkillNames},
     ui::Ui,
     utils::{copy_dir_all, plural}
@@ -51,8 +51,6 @@ pub struct TemplateManager
     pub(crate) workspace:  PathBuf,
     /// Destination for every user-facing line
     pub(crate) ui:         Ui,
-    /// Environment variable lookup; tests pass a fixed map instead of the process environment
-    pub(crate) env:        fn(&str) -> Option<String>,
     /// Current time as RFC 3339, recorded in the tracker and in catalog manifests
     pub(crate) now:        fn() -> String
 }
@@ -76,14 +74,13 @@ impl TemplateManager
     {
         let home = dirs::home_dir().unwrap_or_default();
         let workspace = find_workspace_root(&std::env::current_dir()?, &home);
-        let env: fn(&str) -> Option<String> = |key| std::env::var(key).ok();
+        let env = |key: &str| std::env::var(key).ok();
         Ok(Self {
             config_dir: crate::utils::global_cache_dir(&home, env("XDG_CACHE_HOME")),
             global_dir: Some(crate::config::Config::get_global_dir(&home, env("XDG_CONFIG_HOME"))),
             github: crate::github::GitHub::default(),
             workspace,
             ui,
-            env,
             now: || chrono::Utc::now().to_rfc3339()
         })
     }
@@ -488,7 +485,8 @@ impl<'a> CatalogSource<'a>
 ///
 /// The catalog is staged in a sibling directory and swapped in only after the fetch succeeded,
 /// so a failed fetch leaves the old cache intact and files dropped upstream do not linger.
-/// Agent and model defaults and the legacy tracker have their own update paths. In the baseline
+/// Agent defaults and the legacy tracker have their own update paths; a leftover model catalog
+/// (retired in v27.0.0) is not carried over, so the next fetch removes it. In the baseline
 /// cache they are always carried over, so the copy a baseline ships never replaces one from
 /// `agents.uri` (refreshing them is `refresh_defaults`' job, SPEC-07); a layer's own
 /// `agent-defaults.yml` replaces its cached one. Every fetch writes a [`SourceManifest`].
@@ -521,7 +519,7 @@ pub(crate) fn fetch_catalog(manager: &TemplateManager, source: &CatalogSource, d
     // Copying a file that exists into the fresh staging directory cannot fail on its own, and neither
     // can creating the cache directory (empty on a first fetch) once its parent exists, or a rename
     // between sibling directories; all share the error path of creating the retired directory.
-    let _retired = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE, defaults::AGENT_DEFAULTS_MANIFEST, defaults::MODEL_DEFAULTS_MANIFEST, file_tracker::LEGACY_TRACKER_FILE]
+    let _retired = [AGENT_DEFAULTS_FILE, defaults::AGENT_DEFAULTS_MANIFEST, file_tracker::LEGACY_TRACKER_FILE]
         .into_iter()
         .filter(|name| dest.join(name).is_file() == true && (source.expected_id.is_none() == true || staging.path().join(name).exists() == false))
         .try_for_each(|name| fs::copy(dest.join(name), staging.path().join(name)).map(drop))
@@ -607,7 +605,7 @@ fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &
     let (config, content_hash) = copy_validated_catalog(ui, &catalog, dest, source.uri)
         .and_then(|config| hashed.then(|| crate::utils::hash_tree(&catalog)).transpose().map(|hash| (config, hash)))?;
     let url_skills = cache_url_skills(manager, dest, &mut tarballs, &config)?;
-    let ships = [AGENT_DEFAULTS_FILE, MODEL_DEFAULTS_FILE].into_iter().filter(|name| catalog.join(name).is_file() == true).map(str::to_string).collect();
+    let ships = [AGENT_DEFAULTS_FILE].into_iter().filter(|name| catalog.join(name).is_file() == true).map(str::to_string).collect();
 
     SourceManifest {
         uri: source.uri.to_string(),

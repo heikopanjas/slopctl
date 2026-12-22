@@ -1,6 +1,6 @@
 # slopctl Roadmap
 
-**Last updated:** 2026-12-01 (v25.1.0)
+**Last updated:** 2026-12-22 (v27.0.0)
 
 The single list of planned and open work for slopctl. Each item names where
 its detail lives, so this file stays short: behavior issues are specified in
@@ -24,6 +24,15 @@ are not listed here.
 ### 2.6 Remaining P2
 
 None. SPEC-02, 03, 04, 07, 08, 09, 13, 28, 29, 33, 35, 37, 41, 42, 43, 44, 45, 47, 49, 50 and 51 were resolved in v25.0.0.
+
+## 4. Deterministic sync and the retirement of `merge`
+
+Detail: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md) holds the
+design, the decisions and a todo list per phase. Worked before track 3.
+Items 4.1 to 4.5 shipped in v26.2.0 to v27.0.0.
+
+- **4.6** Retirement warnings become errors (phase 6, v28.0.0), once the
+  27.x line has been in use and the soft retirement has been judged
 
 ## 3. Feature decisions
 
@@ -58,4 +67,6 @@ AGENTS.md and protected files (SPEC-15, 16, 17 and 36, v25.0.0), and item
 superseded, v25.0.0), and item 3.2, the third-party license manifest
 attached to every release (v25.0.1), and the `doctor` check deferred since
 v22.5.0, which reports provided files whose tracker entry lacks an owner
-(v25.1.0).
+(v25.1.0), and items 4.1 to 4.5, deterministic AGENTS.md and changelog
+header sync, `slopctl diff` and the retirement of `merge`, `doctor --smart`
+and the model catalog (SPEC-52, v26.2.0 to v27.0.0).

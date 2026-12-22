@@ -1,8 +1,8 @@
-//! Agent and model defaults: the two single-file YAML catalogs in the config directory
+//! Agent defaults: the single-file YAML catalog in the config directory
 //!
-//! `agents --update` and `models --update` install and verify their catalogs the same way, so the
-//! source handling, validation and freshness check live here once, and [`DefaultsCommand`]
-//! describes each catalog command for the CLI.
+//! `agents --update` installs and verifies `agent-defaults.yml`; the source handling, validation
+//! and freshness check live in [`CatalogFile`], and [`DefaultsCommand`] describes the catalog
+//! command for the CLI. The model catalog that shared them was retired in v27.0.0.
 
 use std::{fs, path::Path};
 
@@ -14,16 +14,12 @@ use crate::{
     agent_defaults::{self, AGENT_DEFAULTS_FILE},
     git,
     github::GitHub,
-    model_defaults::{self, MODEL_DEFAULTS_FILE},
     template_layer::SourceManifest,
     ui::Mark
 };
 
 /// Manifest recording where `agent-defaults.yml` was fetched from (SPEC-08)
 pub(crate) const AGENT_DEFAULTS_MANIFEST: &str = ".agent-defaults-source.yml";
-
-/// Manifest recording where `model-defaults.yml` was fetched from (SPEC-08)
-pub(crate) const MODEL_DEFAULTS_MANIFEST: &str = ".model-defaults-source.yml";
 
 /// A YAML catalog stored as one file in the config directory and refreshed from a source
 pub(crate) struct CatalogFile
@@ -187,17 +183,6 @@ const AGENT_CATALOG: CatalogFile = CatalogFile {
     }
 };
 
-/// The model defaults catalog in the config directory
-const MODEL_CATALOG: CatalogFile = CatalogFile {
-    file_name: MODEL_DEFAULTS_FILE,
-    manifest:  MODEL_DEFAULTS_MANIFEST,
-    command:   "models",
-    validate:  |content| {
-        model_defaults::parse_model_catalog(content)
-            .map(|catalog| format!("version {}, {} provider{}", catalog.version, catalog.providers.len(), crate::utils::plural(catalog.providers.len(), "", "s")))
-    }
-};
-
 impl TemplateManager
 {
     /// List known agent defaults
@@ -235,45 +220,9 @@ impl TemplateManager
 
         Ok(())
     }
-
-    /// List known model defaults from the catalog
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the effective catalog cannot be loaded.
-    pub fn list_models_catalog(&self) -> Result<()>
-    {
-        let catalog = model_defaults::load_model_catalog_from_dir(&self.config_dir).map_err(|e| anyhow::anyhow!("{}\nRun: slopctl models --update", e))?;
-        let source = self.config_dir.join(MODEL_DEFAULTS_FILE).display().to_string();
-
-        self.ui.heading("Model Defaults:");
-        self.ui.item(Mark::Info, &format!("Source: {}", source.yellow()));
-        self.ui.item(Mark::Info, &format!("Version: {}", catalog.version.to_string().green()));
-        self.ui.blank();
-
-        for provider in &catalog.providers
-        {
-            self.ui.heading(&provider.name);
-            self.ui.item(Mark::Info, &format!("api: {}", provider.api.name().yellow()));
-            self.ui.item(Mark::Info, &format!("default model: {}", provider.default_model.yellow()));
-            self.ui.item(Mark::Info, &format!("max tokens: {}", provider.max_tokens.to_string().yellow()));
-            self.ui.item(Mark::Info, &format!("endpoint: {}", provider.endpoint.yellow()));
-            self.ui.item(Mark::Info, &format!("models endpoint: {}", provider.models_endpoint.yellow()));
-            if let Some(env_var) = &provider.api_key_env
-            {
-                self.ui.item(Mark::Info, &format!("api key env: {}", env_var.yellow()));
-            }
-            for (name, value) in &provider.headers
-            {
-                self.ui.item(Mark::Info, &format!("header {}: {}", name, value.yellow()));
-            }
-        }
-
-        Ok(())
-    }
 }
 
-/// A defaults catalog with its own `--update`/`--verify`/`--list` command (`agents`, `models`)
+/// A defaults catalog with its own `--update`/`--verify`/`--list` command (`agents`)
 pub(crate) struct DefaultsCommand
 {
     /// Command name, also the config section (`agents.uri`, `agents.ref`, `agents.fallbackUri`)
@@ -287,8 +236,5 @@ pub(crate) struct DefaultsCommand
 
 pub(crate) const AGENTS_COMMAND: DefaultsCommand =
     DefaultsCommand { command: "agents", label: "agent defaults", catalog: &AGENT_CATALOG, list: TemplateManager::list_agents };
-
-pub(crate) const MODELS_COMMAND: DefaultsCommand =
-    DefaultsCommand { command: "models", label: "model defaults", catalog: &MODEL_CATALOG, list: TemplateManager::list_models_catalog };
 
 #[cfg(test)] mod tests;

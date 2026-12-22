@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::file_tracker::FileStatus::{Deleted, Merged, Modified, NotTracked, Unmodified};
+use crate::file_tracker::FileStatus::{Deleted, Modified, NotTracked, Unmodified};
 
 const ANY: Option<bool> = None;
 const YES: Option<bool> = Some(true);
@@ -14,7 +14,7 @@ type Row<T> = (FileStatus, Option<bool>, Option<bool>, Option<bool>, Option<bool
 type Combination = (FileStatus, bool, bool, bool, bool);
 
 /// Every tracker status a file at an existing target can have
-const STATUSES: [FileStatus; 5] = [NotTracked, Unmodified, Modified, Merged, Deleted];
+const STATUSES: [FileStatus; 4] = [NotTracked, Unmodified, Modified, Deleted];
 
 /// The values a table cell stands for: `None` means both
 fn values(cell: Option<bool>) -> Vec<bool>
@@ -69,13 +69,9 @@ fn test_plan_install_covers_every_status_and_flag()
         (Unmodified, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
         (Unmodified, NO, ANY, YES, ANY, Err(InstallConflict::OwnedElsewhere)),
         (Unmodified, NO, ANY, NO, ANY, Ok(Copy)),
-        (Merged, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
-        (Merged, NO, ANY, YES, ANY, Err(InstallConflict::LocalChanges)),
-        (Merged, NO, ANY, NO, YES, Ok(Copy)),
-        (Merged, NO, ANY, NO, NO, Ok(SkipModified)),
-        (Modified, ANY, ANY, YES, ANY, Err(InstallConflict::LocalChanges)),
-        (Modified, ANY, ANY, NO, YES, Ok(Copy)),
-        (Modified, ANY, ANY, NO, NO, Ok(SkipModified)),
+        // A modified file is kept, its new owners recorded (decision with user, v27.0.0).
+        (Modified, ANY, ANY, ANY, YES, Ok(Copy)),
+        (Modified, ANY, ANY, ANY, NO, Ok(SkipModified)),
         (Deleted, ANY, ANY, ANY, ANY, Ok(Copy))
     ];
     for ((status, current, identical, adds, force), expected) in expand(rows)
@@ -96,9 +92,6 @@ fn test_plan_install_for_skills_never_conflicts_on_owners_or_untracked_copies()
         (NotTracked, ANY, NO, ANY, NO, Ok(SkipUntracked)),
         (Unmodified, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
         (Unmodified, NO, ANY, ANY, ANY, Ok(Copy)),
-        (Merged, YES, ANY, ANY, ANY, Ok(RefreshTracker)),
-        (Merged, NO, ANY, ANY, YES, Ok(Copy)),
-        (Merged, NO, ANY, ANY, NO, Ok(SkipModified)),
         (Modified, ANY, ANY, ANY, YES, Ok(Copy)),
         (Modified, ANY, ANY, ANY, NO, Ok(SkipModified)),
         (Deleted, ANY, ANY, ANY, ANY, Ok(Copy))
@@ -131,14 +124,11 @@ fn test_plan_install_handles_missing_directory_and_changelog_targets()
 #[test]
 fn test_classify_refresh_covers_every_status_and_flag()
 {
-    use RefreshBucket::{Refresh, SkipMerged, SkipModified, SkipUntracked, UpToDate};
+    use RefreshBucket::{Refresh, SkipModified, SkipUntracked, UpToDate};
     let rows: &[Row<RefreshBucket>] = &[
         // (status, current, identical, adds_new_owners, force) -> bucket; ownership and identity do not matter to update
         (Unmodified, YES, ANY, ANY, ANY, UpToDate),
         (Unmodified, NO, ANY, ANY, ANY, Refresh),
-        (Merged, YES, ANY, ANY, ANY, UpToDate),
-        (Merged, NO, ANY, ANY, YES, Refresh),
-        (Merged, NO, ANY, ANY, NO, SkipMerged),
         (Modified, ANY, ANY, ANY, YES, Refresh),
         (Modified, ANY, ANY, ANY, NO, SkipModified),
         (NotTracked, ANY, ANY, ANY, YES, Refresh),
@@ -167,10 +157,14 @@ fn test_classify_refresh_handles_missing_directory_and_changelog_targets()
 fn test_install_conflicts_name_the_target()
 {
     let target = Path::new("/ws/.rpp.toml");
-    for conflict in [InstallConflict::Directory, InstallConflict::Untracked, InstallConflict::OwnedElsewhere, InstallConflict::LocalChanges]
+    for conflict in [InstallConflict::Directory, InstallConflict::Untracked, InstallConflict::OwnedElsewhere]
     {
-        assert!(conflict.describe(target).starts_with("target '/ws/.rpp.toml' ") == true, "{:?}", conflict);
+        assert!(conflict.describe(target, &[]).starts_with("target '/ws/.rpp.toml' ") == true, "{:?}", conflict);
     }
+    assert_eq!(
+        InstallConflict::OwnedElsewhere.describe(target, &["language 'Rust++'".to_string()]),
+        "target '/ws/.rpp.toml' is already installed for language 'Rust++' from a different template; both cannot own this file: fix the catalog, or remove it first"
+    );
 }
 
 #[test]
@@ -206,4 +200,67 @@ fn test_inspect_target_reports_a_symlink_before_what_it_points_to() -> anyhow::R
     assert_eq!(inspect_target(&tracker, &dir.path().join("CLAUDE.md"), &sha, &provenance)?, TargetState::Symlink);
     assert_eq!(inspect_target(&tracker, &dir.path().join("dangling.md"), &sha, &provenance)?, TargetState::Symlink);
     Ok(())
+}
+
+/// One `plan_part` row: provided, fenced, recorded, edited, current, heading, force (`None` means both), then the action
+type PartRow = (Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, PartAction);
+
+#[test]
+fn test_plan_part_covers_every_fact_and_flag()
+{
+    use PartAction::{Forget, Insert, KeepEdited, KeepUnfenced, LeaveDeleted, Refresh, Register, Remove, Resync, Unchanged};
+    let rows: &[PartRow] = &[
+        // (provided, fenced, recorded, edited, current, heading, force) -> action
+        // A fenced part the catalog provides: refreshed while unedited, kept once edited.
+        (YES, YES, ANY, NO, YES, ANY, ANY, Unchanged),
+        (YES, YES, ANY, YES, YES, ANY, ANY, Resync),
+        (YES, YES, ANY, NO, NO, ANY, ANY, Refresh),
+        (YES, YES, ANY, YES, NO, ANY, YES, Refresh),
+        (YES, YES, ANY, YES, NO, ANY, NO, KeepEdited),
+        // Provided but not fenced: deleted by the user, an unfenced copy, or new.
+        (YES, NO, YES, ANY, ANY, ANY, NO, LeaveDeleted),
+        (YES, NO, YES, ANY, ANY, ANY, YES, Insert),
+        (YES, NO, NO, ANY, YES, ANY, ANY, Register),
+        (YES, NO, NO, ANY, NO, YES, ANY, KeepUnfenced),
+        (YES, NO, NO, ANY, NO, NO, ANY, Insert),
+        // A fenced part the catalog dropped: removed unless the user edited it.
+        (NO, YES, ANY, YES, ANY, ANY, NO, KeepEdited),
+        (NO, YES, ANY, YES, ANY, ANY, YES, Remove),
+        (NO, YES, ANY, NO, ANY, ANY, ANY, Remove),
+        // Gone from the file and the catalog: only the record goes.
+        (NO, NO, ANY, ANY, ANY, ANY, ANY, Forget)
+    ];
+
+    let mut table = HashMap::new();
+    for &(provided, fenced, recorded, edited, current, heading, force, expected) in rows
+    {
+        for provided in values(provided)
+        {
+            for fenced in values(fenced)
+            {
+                for recorded in values(recorded)
+                {
+                    for edited in values(edited)
+                    {
+                        for current in values(current)
+                        {
+                            for heading in values(heading)
+                            {
+                                for force in values(force)
+                                {
+                                    let facts = PartFacts { provided, fenced, recorded, edited, current, heading };
+                                    assert!(table.insert((facts, force), expected).is_none() == true, "rows overlap at {:?}", (facts, force));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(table.len(), 128, "the rows must cover every fact and flag combination");
+    for ((facts, force), expected) in table
+    {
+        assert_eq!(plan_part(&facts, force), expected, "{:?}", (facts, force));
+    }
 }

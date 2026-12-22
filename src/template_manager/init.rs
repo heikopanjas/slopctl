@@ -10,6 +10,7 @@ use owo_colors::OwoColorize;
 
 use super::{
     TemplateManager,
+    agents_md::{self, PartSync},
     scope::{assign_skill_owners, catalog_skill_names, stale_skill_copies, target_set},
     update::{RefreshPlan, apply_refresh, plan_refresh}
 };
@@ -17,7 +18,8 @@ use crate::{
     Result,
     agent_overlay::EffectiveCatalogs,
     decision::{self, PlannedFileActionKind},
-    file_tracker::{FileStatus, FileTracker},
+    file_tracker::{FileMetadata, FileStatus, FileTracker},
+    parts,
     template_engine::{self, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions},
     ui::Mark,
     utils::{copy_file_with_mkdir, write_file_with_mkdir}
@@ -74,8 +76,8 @@ impl TemplateManager
                 let requested: Vec<String> =
                     options.agent.map(|agent| format!("agent '{}'", agent)).into_iter().chain(options.lang.map(|lang| format!("language '{}'", lang))).collect();
                 return Err(anyhow::anyhow!(
-                    "Workspace is already initialized with {}.\nUse 'slopctl update' to refresh templates, 'slopctl merge' to combine customized files, or --force \
-                     to reinstall.",
+                    "Workspace is already initialized with {}.\nUse 'slopctl update' to refresh templates, 'slopctl diff' to see template changes in customized \
+                     files, or --force to reinstall.",
                     requested.join(" and ")
                 ));
             }
@@ -156,7 +158,10 @@ impl TemplateManager
 
             let state = decision::inspect_target(file_tracker, &entry.target, &source_sha, &entry.provenance)?;
             let kind = decision::plan_install(&state, options.force, entry.provenance.category == "skill")
-                .map_err(|conflict| conflicts.push(conflict.describe(&entry.target)))
+                .map_err(|conflict| {
+                    let owners = file_tracker.get_metadata(&entry.target).map(FileMetadata::owner_labels).unwrap_or_default();
+                    conflicts.push(conflict.describe(&entry.target, &owners));
+                })
                 .ok();
             planned_files.extend(kind.map(|kind| PlannedFileAction { index, source_sha, kind }));
         }
@@ -204,10 +209,17 @@ impl TemplateManager
         let mut file_tracker = tracker?;
 
         // AGENTS.md is regenerated from the full installed state while it is the unedited assembly
-        // slopctl wrote; local changes, or a file slopctl never wrote, are kept for 'merge' (SPEC-15,
-        // SPEC-16). A file that cannot be read counts as customized. Anything but a file in the way is
-        // reported by preflight.
+        // slopctl wrote (SPEC-15, SPEC-16). In an edited one slopctl updates only its own parts
+        // (SPEC-52); a file slopctl never wrote, or one that cannot be read, is kept. Anything but a
+        // file in the way is reported by preflight.
         let skip_agents_md = ctx.target.is_file() == true && file_tracker.check_modification(&ctx.target).unwrap_or(FileStatus::Modified) != FileStatus::Unmodified;
+        let main_sync = (skip_agents_md == true && options.force == false && file_tracker.get_metadata(&ctx.target).is_some() == true)
+            .then(|| fs::read_to_string(&ctx.target).ok())
+            .flatten()
+            .map(|content| {
+                let recorded = agents_md::recorded_parts(&file_tracker, &ctx.target);
+                agents_md::plan_sync(&content, &recorded, &template_engine::main_fragments(ctx, options.mission), false, false)
+            });
         // The resolved skills are the complete placement of the installed set after this run;
         // copies it no longer contains go (SPEC 10.2), which replaces hydration and sweeps.
         let stale = stale_skill_copies(&file_tracker, &catalog_skill_names(&catalogs.templates), &target_set(std::slice::from_ref(&resolved)));
@@ -219,17 +231,17 @@ impl TemplateManager
 
         if skip_agents_md && options.force == false
         {
-            self.ui.warn("AGENTS.md has local changes and is kept; run 'slopctl merge' to bring in the sections this run adds");
-            if options.dry_run == false
+            match main_sync
             {
-                self.ui.info("Other files will still be updated");
+                | Some(_) => self.ui.info("AGENTS.md has local changes; only the sections slopctl wrote are updated"),
+                | None => self.ui.warn("AGENTS.md was not installed by slopctl, or cannot be read, and is kept")
             }
             self.ui.info("Use --force to overwrite AGENTS.md");
         }
 
         if options.dry_run == true
         {
-            self.show_dry_run_files(&resolved, skip_agents_md, options, &preflight, &reconcile);
+            self.show_dry_run_files(&resolved, skip_agents_md, options, &preflight, &reconcile, main_sync.as_ref());
             return Ok(());
         }
 
@@ -237,7 +249,7 @@ impl TemplateManager
         // workspace; they share one error path. Each file is recorded right after it is written, and
         // a failed write still saves the tracker, so it matches the disk (SPEC-14).
         let written = self
-            .handle_main_template(ctx, options, skip_agents_md, &mut file_tracker)
+            .handle_main_template(ctx, options, skip_agents_md, main_sync, &mut file_tracker)
             .and_then(|()| {
                 resolved
                     .directories
@@ -278,15 +290,23 @@ impl TemplateManager
     /// * `options` - Update options containing force and dry_run settings
     /// * `preflight` - The planned action for every resolved file
     /// * `reconcile` - Skill copies that are no longer placed
-    fn show_dry_run_files(&self, resolved: &ResolvedFiles, skip_agents_md: bool, options: &UpdateOptions, preflight: &PreflightPlan, reconcile: &RefreshPlan)
+    fn show_dry_run_files(
+        &self, resolved: &ResolvedFiles, skip_agents_md: bool, options: &UpdateOptions, preflight: &PreflightPlan, reconcile: &RefreshPlan,
+        main_sync: Option<&PartSync>
+    )
     {
         let (ctx, files_to_copy, directories) = (&resolved.context, &resolved.files, &resolved.directories);
         self.ui.blank();
         self.ui.info("Files that would be created/modified:");
 
-        if skip_agents_md && options.force == false
+        if let Some(sync) = main_sync
         {
-            self.ui.item(Mark::Skip, &format!("{} (skipped - customized)", ctx.target.display()));
+            agents_md::report_sync(&self.ui, sync, &ctx.target, &self.workspace, true);
+            self.report_kept_sections(sync, &ctx.target);
+        }
+        else if skip_agents_md && options.force == false
+        {
+            self.ui.item(Mark::Skip, &format!("{} (skipped - not installed by slopctl)", ctx.target.display()));
         }
         else if ctx.target.exists()
         {
@@ -338,6 +358,15 @@ impl TemplateManager
         self.ui.dry_run_complete();
     }
 
+    /// Prints the AGENTS.md parts a sync leaves alone
+    fn report_kept_sections(&self, sync: &PartSync, target: &Path)
+    {
+        for line in agents_md::sync_skips(sync, target, &self.workspace)
+        {
+            self.ui.item(Mark::Skip, &line);
+        }
+    }
+
     /// Handles the main AGENTS.md template (merge fragments or copy as-is)
     ///
     /// Processes the main AGENTS.md template by either merging fragments into it
@@ -353,7 +382,9 @@ impl TemplateManager
     /// # Errors
     ///
     /// Returns an error if file operations fail
-    fn handle_main_template(&self, ctx: &TemplateContext, options: &UpdateOptions, skip_agents_md: bool, file_tracker: &mut FileTracker) -> Result<()>
+    fn handle_main_template(
+        &self, ctx: &TemplateContext, options: &UpdateOptions, skip_agents_md: bool, main_sync: Option<PartSync>, file_tracker: &mut FileTracker
+    ) -> Result<()>
     {
         if crate::utils::is_symlink(&ctx.target) == true
         {
@@ -367,7 +398,17 @@ impl TemplateManager
             // The kept file still records what this run installs, so a language or agent without
             // files of its own counts as installed (SPEC 10.1).
             file_tracker.add_owners(&ctx.target, &options.main_provenance());
-            self.ui.info("Skipping AGENTS.md (customized)");
+            match main_sync
+            {
+                | Some(sync) =>
+                {
+                    return agents_md::apply_sync(file_tracker, &ctx.target, &sync).map(|()| {
+                        agents_md::report_sync(&self.ui, &sync, &ctx.target, &self.workspace, false);
+                        self.report_kept_sections(&sync, &ctx.target);
+                    });
+                }
+                | None => self.ui.info("Skipping AGENTS.md (not installed by slopctl)")
+            }
             return Ok(());
         }
 
@@ -389,7 +430,8 @@ impl TemplateManager
         self.ui.item(Mark::Ok, &ctx.target.display().to_string().yellow().to_string());
 
         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
-        file_tracker.record(&ctx.target, sha, None, ctx.template_version, &options.main_provenance());
+        file_tracker.record(&ctx.target, sha, ctx.template_version, &options.main_provenance());
+        file_tracker.set_parts(&ctx.target, parts::parse(&content).shas());
 
         Ok(())
     }
@@ -421,10 +463,12 @@ impl TemplateManager
 
             if planned.kind == PlannedFileActionKind::SkipModified
             {
-                // Keep the user's version and the original tracker SHA; 'slopctl merge' is the update path.
+                // Keep the user's version and the original tracker SHA, and record the new owners, so the
+                // file counts as installed for them (decision with user, v27.0.0); 'slopctl diff' shows what changed.
+                file_tracker.add_owners(target, &entry.provenance);
                 self.ui.item(
                     Mark::Skip,
-                    &format!("{} (skipped - local modifications preserved; use 'slopctl merge' to apply template updates)", target.display().to_string().yellow())
+                    &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes)", target.display().to_string().yellow())
                 );
             }
             else if planned.kind == PlannedFileActionKind::SkipUntracked
@@ -439,11 +483,11 @@ impl TemplateManager
             }
             else if planned.kind == PlannedFileActionKind::SkipChangelog
             {
-                // Never write a changelog-marker file here; 'slopctl merge' splices the
-                // template half back in without touching the user-owned log below the marker.
+                // Never write a changelog-marker file here; 'slopctl update' refreshes the
+                // part above the marker without touching the user-owned log below it.
                 self.ui.item(
                     Mark::Skip,
-                    &format!("{} (skipped - changelog log preserved; use 'slopctl merge' to apply template updates)", target.display().to_string().yellow())
+                    &format!("{} (skipped - changelog log preserved; 'slopctl update' refreshes the part above the marker)", target.display().to_string().yellow())
                 );
             }
             else
@@ -458,7 +502,7 @@ impl TemplateManager
                     self.ui.line(&format!("  {} {} (already installed)", "○".green(), target.display().to_string().yellow()));
                 }
 
-                // A tracker refresh keeps the installed content, which may be a merge of the template.
+                // A tracker refresh keeps the recorded SHA of the installed content.
                 let installed_sha = if planned.kind == PlannedFileActionKind::RefreshTracker
                 {
                     file_tracker.get_metadata(target).map_or_else(|| planned.source_sha.clone(), |metadata| metadata.original_sha.clone())
@@ -467,7 +511,7 @@ impl TemplateManager
                 {
                     planned.source_sha.clone()
                 };
-                file_tracker.record(target, installed_sha, Some(planned.source_sha.clone()), template_version, &entry.provenance);
+                file_tracker.record(target, installed_sha, template_version, &entry.provenance);
             }
         }
 

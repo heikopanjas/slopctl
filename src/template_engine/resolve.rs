@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::{Path, PathBuf}
 };
 
@@ -14,7 +13,7 @@ use crate::{
     agent_overlay::EffectiveCatalogs,
     bom,
     file_tracker::{AGENT_ALL, LANG_NONE, Provenance},
-    github,
+    github, template_layer,
     utils::normalize_path
 };
 
@@ -28,10 +27,22 @@ pub struct TemplateContext
     pub source:           PathBuf,
     /// Path to the target AGENTS.md location in the workspace
     pub target:           PathBuf,
-    /// Fragment files to merge into AGENTS.md: (source_path, category) pairs
-    pub fragments:        Vec<(PathBuf, String)>,
+    /// Fragments to merge into AGENTS.md, in catalog order
+    pub fragments:        Vec<Fragment>,
     /// Template version from templates.yml for file tracking
     pub template_version: u32
+}
+
+/// One AGENTS.md fragment: where its text comes from, where it goes, and what it is called
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Fragment
+{
+    /// Cached file holding the fragment text
+    pub source:   PathBuf,
+    /// Section of AGENTS.md the fragment fills, the name of its marker (`languages`, `integration`, ...)
+    pub category: String,
+    /// Stable name of the fragment in its fence and the tracker: its source relative to its template system
+    pub key:      String
 }
 
 /// A single resolved file with its provenance metadata
@@ -62,8 +73,8 @@ fn with_requested(installed: &[String], requested: Option<&str>) -> Vec<String>
 
 /// All files, fragments, and directories resolved from templates.yml for a given set of options
 ///
-/// Produced by `TemplateEngine::resolve_all_files()` and consumed by both `update()` (init)
-/// and the merge command.
+/// Produced by `TemplateEngine::resolve_all_files_with()` and consumed by `init`, `update`,
+/// `remove`, `doctor` and `diff`.
 ///
 /// Holds an owned `TempDir` for any GitHub-downloaded sources so the temp files
 /// remain on disk until the consumer has finished copying or reading them.
@@ -110,14 +121,6 @@ fn merge_identical_entries(files: &mut Vec<ResolvedFile>)
         }
     }
     *files = merged;
-}
-
-/// A resolved file's content with provenance metadata for the merge command
-pub struct ResolvedContent
-{
-    pub content:    String,
-    /// Carried from the resolved file; category `"main"` and no origin for AGENTS.md, which merges fragments of every system
-    pub provenance: Provenance
 }
 
 impl TemplateEngine
@@ -270,7 +273,7 @@ impl TemplateEngine
             return Err(anyhow::anyhow!("Main template not found: {}", main_source.display()));
         }
 
-        let mut fragments: Vec<(PathBuf, String)> = Vec::new();
+        let mut fragments: Vec<Fragment> = Vec::new();
         let mut directories_to_create: Vec<PathBuf> = Vec::new();
         let temp_path = temp_dir.path();
         let local_cache_only = options.local_cache_only;
@@ -291,7 +294,14 @@ impl TemplateEngine
                 }
                 match self.source_file(source, temp_path, local_cache_only)
                 {
-                    | Ok(source_path) if target.starts_with("$instructions") == true => fragments.push((source_path, category.to_string())),
+                    | Ok(source_path) if target.starts_with("$instructions") == true =>
+                    {
+                        fragments.push(Fragment {
+                            source:   source_path,
+                            category: category.to_string(),
+                            key:      template_layer::relative_source(&catalogs.systems.systems, source)
+                        });
+                    }
                     | Ok(source_path) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
                     | Err(e) if github::is_url(source) == false => missing_sources.push(format!("Failed to resolve {}: {}", source, e)),
                     | Err(e) => process_errors.push(format!("Failed to resolve {}: {}", source, e))
@@ -383,40 +393,5 @@ impl TemplateEngine
         merge_identical_entries(&mut files_to_copy);
 
         Ok(ResolvedFiles { context: ctx, files: files_to_copy, directories: directories_to_create, _temp_dir: temp_dir })
-    }
-
-    /// Builds a map from resolved workspace target path to fresh template content
-    ///
-    /// Calls `resolve_all_files()` and reads each source file into a `HashMap`.
-    /// For the main AGENTS.md, generates a fresh merged version with all fragments
-    /// filled in. This is consumed by the merge command to compare against disk.
-    ///
-    /// # Arguments
-    ///
-    /// * `options` - Aggregated CLI parameters controlling which sections are resolved
-    /// * `catalogs` - Shipped catalogs merged with agent overlays
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if file resolution or reading fails
-    pub fn build_target_content_map(&self, options: &UpdateOptions, catalogs: &EffectiveCatalogs) -> Result<HashMap<PathBuf, ResolvedContent>>
-    {
-        let resolved = self.resolve_all_files_with(options, catalogs)?;
-        let mut map: HashMap<PathBuf, ResolvedContent> = HashMap::new();
-
-        let fresh_main = Self::generate_fresh_main(&resolved.context, options)?;
-        let main_target = normalize_path(&resolved.context.target);
-        map.insert(main_target, ResolvedContent { content: fresh_main, provenance: options.main_provenance() });
-
-        for entry in &resolved.files
-        {
-            // Binary files such as images in a skill are not merged.
-            if let Ok(content) = fs::read_to_string(&entry.source)
-            {
-                map.insert(normalize_path(&entry.target), ResolvedContent { content, provenance: entry.provenance.clone() });
-            }
-        }
-
-        Ok(map)
     }
 }

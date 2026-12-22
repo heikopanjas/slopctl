@@ -112,10 +112,10 @@ impl Provenance
 pub struct FileMetadata
 {
     pub original_sha:     String,
-    /// SHA-256 of the template content the installed file was based on, stored only when it
-    /// differs from `original_sha` (a merged file); `None` means the file is a plain template copy
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template_sha:     Option<String>,
+    /// Read from trackers `merge` wrote before v27.0.0 and never written: the template SHA a merged
+    /// file was based on. Loading moves it into `original_sha`, so the merged content reads as edited
+    #[serde(rename = "template_sha", default, skip_serializing)]
+    merged_from:          Option<String>,
     pub template_version: u32,
     pub installed_date:   String,
     #[serde(default)]
@@ -128,15 +128,19 @@ pub struct FileMetadata
     /// Id of the template system that provided the installed content; `None` for legacy entries,
     /// AGENTS.md (which merges every system) and overlay agent files
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin:           Option<String>
+    pub origin:           Option<String>,
+    /// SHA-256 of the body of each fenced part slopctl wrote into the file, by part key; only
+    /// AGENTS.md has parts (`parts::parse`)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts:            BTreeMap<String, String>
 }
 
 impl FileMetadata
 {
-    /// SHA-256 of the template content the installed file was based on
-    pub fn template_sha(&self) -> &str
+    /// The owners as `language '<name>'` and `agent '<name>'` labels, languages first
+    pub fn owner_labels(&self) -> Vec<String>
     {
-        self.template_sha.as_deref().unwrap_or(&self.original_sha)
+        owner_labels(&self.lang, &self.agent)
     }
 
     /// The owners of one kind
@@ -229,6 +233,12 @@ impl FileMetadata
     }
 }
 
+/// Labels such as `language 'Rust++'` and `agent 'bogus'` for owner lists, languages first
+pub(crate) fn owner_labels(lang: &[String], agent: &[String]) -> Vec<String>
+{
+    lang.iter().map(|name| format!("language '{}'", name)).chain(agent.iter().map(|name| format!("agent '{}'", name))).collect()
+}
+
 /// Status of a tracked file
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileStatus
@@ -239,18 +249,16 @@ pub enum FileStatus
     Unmodified,
     /// File exists but SHA differs from original (user modified)
     Modified,
-    /// File exists and matches what slopctl wrote, but that content was merged and differs from its template
-    Merged,
     /// File was tracked but no longer exists on disk
     Deleted
 }
 
 impl FileStatus
 {
-    /// Returns true when the file on disk differs from its template: edited by the user or merged
+    /// Returns true when the user edited the file since slopctl wrote it
     pub fn has_local_changes(&self) -> bool
     {
-        matches!(self, Self::Modified | Self::Merged)
+        *self == Self::Modified
     }
 }
 
@@ -427,6 +435,12 @@ impl FileTracker
         for meta in metadata.values_mut()
         {
             meta.normalize_ownership();
+            // A file `merge` wrote is the user's combination with its template, so it is compared
+            // with the template from now on and kept like any edited file.
+            if let Some(template_sha) = meta.merged_from.take()
+            {
+                meta.original_sha = template_sha;
+            }
         }
         metadata.retain(|_, meta| meta.is_registration_leftover() == false);
 
@@ -472,22 +486,20 @@ impl FileTracker
         format!("{:x}", Sha256::digest(content))
     }
 
-    /// Records an installation: what slopctl wrote, the template it came from, and its provenance
+    /// Records an installation: what slopctl wrote and its provenance
     ///
     /// Owners are added to those an existing entry already has; category and origin are replaced.
     ///
     /// # Arguments
     ///
     /// * `sha` - SHA-256 of the content slopctl wrote
-    /// * `template_sha` - SHA-256 of the template content it was based on, when that differs (a merged file)
     /// * `template_version` - Version of the catalog the template comes from
     /// * `provenance` - Owners, category and origin of the file
-    pub fn record(&mut self, file_path: &Path, sha: String, template_sha: Option<String>, template_version: u32, provenance: &Provenance)
+    pub fn record(&mut self, file_path: &Path, sha: String, template_version: u32, provenance: &Provenance)
     {
         let installed_date = (self.now)();
         let key = self.to_relative_key(file_path);
         let metadata = self.metadata.entry(key).or_default();
-        metadata.template_sha = template_sha.filter(|template_sha| *template_sha != sha);
         metadata.original_sha = sha;
         metadata.template_version = template_version;
         metadata.installed_date = installed_date;
@@ -500,17 +512,18 @@ impl FileTracker
         metadata.normalize_ownership();
     }
 
+    /// Replaces the recorded parts of a tracked file with the parts slopctl just wrote; untracked files are ignored
+    pub fn set_parts(&mut self, file_path: &Path, parts: BTreeMap<String, String>)
+    {
+        let key = self.to_relative_key(file_path);
+        self.metadata.entry(key).and_modify(|metadata| metadata.parts = parts);
+    }
+
     /// Replaces the recorded SHA of a tracked file after slopctl rewrote it in place; untracked files are ignored
-    ///
-    /// The file stays unmerged (no template SHA), so commands treat the rewritten content as what
-    /// slopctl installed.
     pub fn set_installed_sha(&mut self, file_path: &Path, sha: String)
     {
         let key = self.to_relative_key(file_path);
-        self.metadata.entry(key).and_modify(|metadata| {
-            metadata.original_sha = sha;
-            metadata.template_sha = None;
-        });
+        self.metadata.entry(key).and_modify(|metadata| metadata.original_sha = sha);
     }
 
     /// Where [`Self::save`] moves an unreadable tracker of `workspace` (`.slopctl/tracker.yml.bak`)
@@ -539,14 +552,7 @@ impl FileTracker
         let current_sha = Self::calculate_sha256(&absolute)?;
         if current_sha == metadata.original_sha
         {
-            if metadata.template_sha.is_some() == true
-            {
-                Ok(FileStatus::Merged)
-            }
-            else
-            {
-                Ok(FileStatus::Unmodified)
-            }
+            Ok(FileStatus::Unmodified)
         }
         else
         {
@@ -603,7 +609,7 @@ impl FileTracker
     /// Returns true when `file_path` is tracked and was installed from the template content with `template_sha`
     pub fn is_current(&self, file_path: &Path, template_sha: &str) -> bool
     {
-        self.get_metadata(file_path).is_some_and(|metadata| metadata.template_sha() == template_sha)
+        self.get_metadata(file_path).is_some_and(|metadata| metadata.original_sha == template_sha)
     }
 
     /// Every tracked entry with its absolute path (workspace keys joined to the workspace)

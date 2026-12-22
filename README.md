@@ -25,9 +25,9 @@ slopctl is a command-line tool that helps you:
 - **Custom agents without forking** – Add your own agent with a small `agent.yml` overlay in the workspace or your global config ([example](#example-add-an-agent-called-acme))
 - **Layered template systems** – Stack your own or private template systems (local folders, public or private git repos) on a baseline catalog; every installed file records which system it came from ([details](#adding-template-systems-layers))
 - **Keep catalogs synchronized** – Update global templates and agent defaults from remote sources
-- **AI-assisted merge** – Merge customized files with updated templates using any LLM provider the model catalog describes (Anthropic and OpenAI ship; add others such as Ollama or Mistral to your own catalog)
-- **Append-only decision log** – `UPDATES.md` keeps the "Recent Updates & Decisions" history below a changelog marker that init, update, and merge never overwrite
-- **Workspace health checks** – Detect and fix stale or broken managed files with `doctor --fix`; run `doctor --smart` for AI-assisted linting of `AGENTS.md`
+- **Keeps your edits** – `update` refreshes only the sections of AGENTS.md slopctl wrote and the header of `UPDATES.md`; `slopctl diff` shows template changes for files you edited, ready to hand to your coding agent
+- **Append-only decision log** – `UPDATES.md` keeps the "Recent Updates & Decisions" history below a changelog marker that slopctl never writes
+- **Workspace health checks** – Detect and fix stale or broken managed files with `doctor --fix`
 - **Enforce governance** – Built-in guardrails for no auto-commits and human confirmation
 - **Support multiple agents** – Compatible with every agent in the default catalog (see [Supported Agents](#supported-agents)), plus your own via [agent overlays](#adding-a-custom-agent)
 - **Flexible file placement** – Place files anywhere in the workspace with the `$workspace` placeholder; slopctl never writes outside the workspace
@@ -266,8 +266,8 @@ slopctl update
 slopctl will:
 
 - Restore missing files and refresh unmodified ones
-- Skip locally modified files (use `slopctl merge` to combine them, or `--force` to overwrite)
-- Leave AGENTS.md untouched (`slopctl merge` is its update path)
+- Skip locally modified files (`slopctl diff` shows the template changes, `--force` overwrites)
+- Keep AGENTS.md current: an unedited one is regenerated; in an edited one only the sections slopctl wrote are added, refreshed or removed, and your own text stays as it is
 
 Re-running `slopctl init` with an already-installed language/agent is rejected with guidance; `init` is for installing something new.
 
@@ -275,14 +275,15 @@ Re-running `slopctl init` with an already-installed language/agent is rejected w
 
 **Scenario: Modified AGENTS.md locally**
 
-A customized AGENTS.md is never overwritten by `update`. Use `slopctl merge` for an AI-assisted combination with the latest template, or force a reinstall:
+A customized AGENTS.md is never overwritten by `update`. slopctl changes only the sections it wrote, the ones between `<!-- {fragment ...} -->` and `<!-- {/fragment} -->` lines: new sections are added, sections you did not edit are refreshed, and sections the catalog dropped are removed. A section you edited or deleted is kept as it is and listed; `--force` replaces it or restores it. An AGENTS.md from before slopctl v26.2.0 has no fence lines yet; the first `update` finds the sections that still match their template word for word and fences them:
 
 ```bash
 git diff AGENTS.md              # Review changes
 git add AGENTS.md
 git commit -m "docs: customize project instructions"
-slopctl merge                   # AI-assisted merge (recommended)
-slopctl init --lang rust --force   # Or: overwrite with fresh templates
+slopctl update --dry-run        # Shows which sections would be added, refreshed or removed
+slopctl update                  # Syncs the sections slopctl wrote
+slopctl init --lang rust --force   # Or: overwrite the whole file with fresh templates
 ```
 
 **Scenario: Clean up project templates**
@@ -327,7 +328,7 @@ slopctl doctor --verbose
 slopctl doctor --fix
 
 # Assemble AGENTS.md after fixing an unmerged or missing one
-slopctl merge
+slopctl update
 ```
 
 **Scenario: Switch from Cursor to Claude (keep Rust setup)**
@@ -368,7 +369,7 @@ slopctl init --lang rust
 
 ## CLI Commands
 
-Commands work on the workspace: the nearest directory at or above the current one that holds `.slopctl/`, searched no higher than the git root or your home directory. Run slopctl from any subdirectory of a project. `init` creates the workspace in the current directory when there is none; `update`, `merge`, `remove` and `doctor` refuse to run outside one, and `status` says that none was found.
+Commands work on the workspace: the nearest directory at or above the current one that holds `.slopctl/`, searched no higher than the git root or your home directory. Run slopctl from any subdirectory of a project. `init` creates the workspace in the current directory when there is none; `update`, `diff`, `remove` and `doctor` refuse to run outside one, and `status` says that none was found.
 
 slopctl never writes through a symbolic link at a target. If you link `CLAUDE.md` to `AGENTS.md`, every command leaves the link alone and reports it as skipped.
 
@@ -387,7 +388,7 @@ slopctl templates --update --verify --list
 
 **Options:**
 
-- `--update` / `-u` - Download or update global templates from source; also refreshes `agent-defaults.yml` and `model-defaults.yml` from their sources (see [Configuration](#config---manage-configuration))
+- `--update` / `-u` - Download or update global templates from source; also refreshes `agent-defaults.yml` from its source (see [Configuration](#config---manage-configuration))
 - `--verify` / `-V` - Validate the local template catalog (YAML structure, local file integrity, source freshness). Returns non-zero exit code if any issue is found (useful for CI).
 - `--strict` - With `--verify`: fail when the source cannot be reached, instead of warning
 - `--list` / `-l` - Show available agents, languages, and skills
@@ -493,7 +494,7 @@ slopctl init --agent <agent> [--mission <text|@file>] [--force] [--dry-run]
 
 - `--lang <string>` - Programming language or framework (e.g., c++, rust, shell, swift, c). Optional; omit for language-independent setup.
 - `--agent <string>` - AI coding agent (e.g., claude, copilot, codex, cursor). Optional; when specified alone, preserves existing language when switching agents.
-- `--mission <string>` - Custom mission statement to override the template default. Use `@filename` to read from a file (e.g., `--mission @mission.md`). The mission is stored as `mission` in `.slopctl/config.yml`, so later `init` and `merge` runs keep it; change it with another `--mission` or `slopctl config --set mission <text>`
+- `--mission <string>` - Custom mission statement to override the template default. Use `@filename` to read from a file (e.g., `--mission @mission.md`). The mission is stored as `mission` in `.slopctl/config.yml`, so later `init` and `update` runs keep it; change it with another `--mission` or `slopctl config --set mission <text>`
 - `--force` - Replace files you modified, files slopctl did not install, and a customized AGENTS.md; also bypasses the already-initialized guard for reinstalls
 - `--dry-run` - Preview changes without applying them
 
@@ -534,11 +535,12 @@ slopctl init --lang rust --dry-run
 - **GitHub URL sources**: Any `source` field in templates.yml can be a full GitHub URL (cached by `templates --update` or fetched via tarball during `init`)
 - **With `--agent` only** (no `--lang`): Creates AGENTS.md with mission, principles, integration (no language files); preserves existing language if previously installed; installs agent-associated skills from templates.yml; creates agent-declared directories (e.g. `.cursor/plans`)
 - **With `--lang`**: Creates single AGENTS.md plus language config files; installs language-associated skills (own + inherited from shared groups) from templates.yml to cross-client directory; optional `--agent` adds agent prompts and agent skills
-- **Already-initialized guard**: when every requested `--lang`/`--agent` is already installed (per the file tracker), init errors with guidance pointing to `slopctl update`, `slopctl merge`, or `--force`; adding anything new proceeds normally
+- **Already-initialized guard**: when every requested `--lang`/`--agent` is already installed (per the file tracker), init errors with guidance pointing to `slopctl update`, `slopctl diff`, or `--force`; adding anything new proceeds normally
 - AGENTS.md is assembled from everything installed: the sections of every installed language and agent plus the ones this run adds, and the stored mission
-- While AGENTS.md is the unedited version slopctl wrote (per the file tracker), init regenerates it; once you edited it, or if slopctl did not write it, init keeps it and tells you to run `slopctl merge` to bring in the new sections (`--force` overwrites it)
-- Tracked files with local modifications that add no new owners are skipped (local version kept); `merge` is their update path, `--force` overwrites
-- **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint to combine it with `slopctl merge`, move it aside, or replace it with `--force`. slopctl never records your existing files on its own, so no command overwrites or deletes them without `--force`
+- Each section slopctl writes into AGENTS.md sits between two comment lines, `<!-- {fragment <name>} -->` and `<!-- {/fragment} -->`, and the file tracker records what slopctl wrote there. You can move a section with its two lines or delete it whole; keep the two lines when you edit the text inside, so slopctl can still tell your text from its own. Markdown viewers do not show the lines
+- While AGENTS.md is the unedited version slopctl wrote (per the file tracker), init regenerates it; once you edited it, init adds only the sections of the new language or agent and keeps your text; one slopctl did not write is kept (`--force` overwrites it)
+- Tracked files with local modifications are kept, and a language or agent that also installs them is recorded as an owner; `slopctl diff` shows the template changes, `--force` overwrites
+- **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint: `slopctl diff` shows how it differs; move it aside, or replace it with `--force`. slopctl never records your existing files on its own, so no command overwrites or deletes them without `--force`
 - If `--force` is specified, overwrites local files regardless of modifications, except changelog-marker files and symbolic links
 - If `--dry-run` is specified, shows what would be created/modified without making changes. A dry run never downloads: without a template cache, or with a template layer that is not fetched yet, it stops with a hint to run `slopctl templates --update` first
 - A template file the cache does not have stops `init` and `update` with a hint to run `slopctl templates --verify`, which lists missing files; a URL file that cannot be downloaded is only a warning
@@ -572,11 +574,11 @@ slopctl remove --source <id> [--force] [--yes] [--dry-run]
 **Options:**
 
 - `--agent <string>` - AI coding agent (e.g., claude, copilot, codex, cursor)
-- `--lang <string>` - Language to remove disk files and language-associated skills for (e.g., rust, c++, shell, swift). Skips `$instructions` fragments (merged into AGENTS.md).
+- `--lang <string>` - Language to remove disk files and language-associated skills for (e.g., rust, c++, shell, swift). Its sections leave AGENTS.md; a section you edited stays unless `--force` is given
 - `--source <id>` - Remove every tracked file whose recorded template system is `<id>` (see [Adding Template Systems](#adding-template-systems-layers)); AGENTS.md and changelog-marker files are kept. Mutually exclusive with the other selectors.
 - `--all` - Remove all agent-specific files and skills (keeps AGENTS.md). Mutually exclusive with `--agent`, `--lang`, and `--purge`.
 - `--purge` - Remove all slopctl files including AGENTS.md (full cleanup). Mutually exclusive with `--agent`, `--lang`, and `--all`.
-- `--force` - Also delete installed files you modified (or that hold merged content); combined with `--purge`, also deletes a customized AGENTS.md and changelog-marker files. It does not skip the confirmation; add `--yes` for that.
+- `--force` - Also delete installed files you modified; combined with `--purge`, also deletes a customized AGENTS.md and changelog-marker files. It does not skip the confirmation; add `--yes` for that.
 - `--yes` / `-y` - Answer the confirmation prompt with yes, for scripts. Files slopctl did not install, and files outside the workspace such as `$userprofile` skills, are never deleted, with or without `--force`.
 - `--dry-run` - Preview what would be deleted without making changes
 
@@ -611,7 +613,7 @@ slopctl remove --purge --dry-run
 
 **Behavior:**
 
-- **Only slopctl's own, unedited files are deleted.** Every mode applies the same rule to each candidate: a file slopctl did not install (no tracker entry) is never deleted, not even with `--force`; neither is a file outside the workspace (e.g. a skill installed to `$userprofile`), since other projects may use it, so `remove` lists it for you to delete by hand; a file slopctl installed that you modified, or that holds `merge` output, is kept unless `--force` is given. Kept files are listed with the reason in the preview, the confirmation list, and the summary
+- **Only slopctl's own, unedited files are deleted.** Every mode applies the same rule to each candidate: a file slopctl did not install (no tracker entry) is never deleted, not even with `--force`; neither is a file outside the workspace (e.g. a skill installed to `$userprofile`), since other projects may use it, so `remove` lists it for you to delete by hand; a file slopctl installed that you modified is kept unless `--force` is given. Kept files are listed with the reason in the preview, the confirmation list, and the summary
 - Loads templates.yml from global storage to build Bill of Materials (BoM)
 - `--agent`: removes agent instruction, prompt, and skill files; candidates come from the BoM, tracked files solely owned by the agent, and files inside the agent's catalog directories (markers, skill dir, prompt dir)
 - Removing an agent or language releases its ownership across ALL tracker entries, so shared files keep correct owners and `status`/re-init stay truthful. This also happens when its files were already deleted by hand ("No files found"); `--all` releases every agent, and `--purge` leaves the files it kept in the tracker without owners, so nothing counts as installed afterwards
@@ -630,12 +632,12 @@ slopctl remove --purge --dry-run
 
 ### `doctor` - Check Workspace Health
 
-Check the workspace for stale or broken managed files and optionally fix them. With `--smart`, additionally run LLM-assisted linting of `AGENTS.md` for contradictions, stale references, and unclear instructions.
+Check the workspace for stale or broken managed files and optionally fix them.
 
 **Usage:**
 
 ```bash
-slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
+slopctl doctor [--fix] [--dry-run] [--verbose]
 ```
 
 **Options:**
@@ -643,7 +645,6 @@ slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
 - `--fix` - Automatically repair detected issues where safe to do so
 - `--dry-run` - Preview what `--fix` would do without applying changes (requires `--fix`)
 - `--verbose` - Print every checked file and its result during the scan
-- `--smart` - Run AI-assisted linting of `AGENTS.md` after the standard checks. Reports contradictions, stale references, and unclear instructions. Provider is resolved from config `merge.provider` or env API keys.
 
 **Issue categories detected:**
 
@@ -657,19 +658,18 @@ slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
 | **Unowned** | An orphaned file that no language or agent owns, so no `remove` reaches it | `!` |
 | **Outside** | Tracked outside the workspace by an older slopctl; it is refreshed but never deleted | `!` |
 | **Untracked** | A file slopctl did not install sits where the catalog would install one | `!` |
+| **Fence** | A section fence in AGENTS.md is broken: a `<!-- {fragment ...} -->` line without its `<!-- {/fragment} -->`, or the other way round, or a section name used twice. Repair the lines by hand | `!` |
 
 Doctor also reports, as warnings: a backed-up tracker (`.slopctl/tracker.yml.bak`), a configured template layer that is not fetched or was fetched from another source (run `slopctl templates --update`), an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed.
 
 **What `--fix` repairs:**
 
-- **Missing** — Restores the file from the local template cache. When the catalog no longer provides it, the tracker entry is pruned instead; a missing AGENTS.md is left for `slopctl merge`, which recreates it. Without a usable template cache the entry is kept.
+- **Missing** — Restores the file from the local template cache. When the catalog no longer provides it, the tracker entry is pruned instead; a missing AGENTS.md is left for `slopctl update`, which recreates it. Without a usable template cache the entry is kept.
 - **Owners** — Adds the missing languages and agents to the tracker entry; the file itself is not touched.
-- **Unmerged** — Strips the template marker from the file in place, keeping its line endings, and records its new checksum. Run `slopctl merge` afterward to assemble AGENTS.md from the installed templates.
-- **Modified** — No automatic fix; shown as informational. Use `slopctl merge` to combine, or `slopctl update --force` to overwrite if intended.
+- **Unmerged** — Strips the template marker from the file in place, keeping its line endings, and records its new checksum. Run `slopctl update` afterward to assemble AGENTS.md from the installed templates.
+- **Modified** — No automatic fix; shown as informational. `slopctl diff` shows the template changes; `slopctl update --force` overwrites if intended.
 - **Orphaned** — No automatic fix; `update` deliberately leaves such files alone. Remove them with `slopctl remove --lang`/`--agent`/`--source`, or delete them manually.
 - **Unowned**, **Outside**, **Untracked** — No automatic fix; informational.
-
-`--smart` checks that AGENTS.md exists before it sets up the provider, and fails when the reply was cut off at the token limit.
 
 **Examples:**
 
@@ -686,8 +686,6 @@ slopctl doctor --fix
 # Preview fixes without applying them
 slopctl doctor --fix --dry-run
 
-# Run AI-assisted linting of AGENTS.md after the standard checks
-slopctl doctor --smart
 ```
 
 **Example output (with --verbose and issues present):**
@@ -794,46 +792,17 @@ slopctl completions fish > ~/.config/fish/completions/slopctl.fish
 slopctl completions powershell > slopctl.ps1
 ```
 
-### `merge` - AI-Assisted Merge
+### Retired in v27.0.0: `merge`, `models`, `doctor --smart`
 
-Merge customized workspace files with updated templates using AI assistance. `merge` runs the same workflow as `init` but resolves conflicts via an LLM instead of prompting the user. By default, merged content replaces the original file directly. Use `--preview` to write `.merged` sidecar files for manual review instead.
+slopctl no longer calls an LLM. What replaces each part:
 
-The provider is resolved from the `merge.provider` config key, or auto-detected from environment variables (the `api_key_env` of each provider in `model-defaults.yml`, in catalog order; the shipped catalog checks `ANTHROPIC_API_KEY`, then `OPENAI_API_KEY`). The model is resolved from the `merge.model` config key, or the provider's default. There are no `--provider`/`--model` CLI flags; configure them via `slopctl config --set merge.provider <name>` or env vars.
+- `merge` → `slopctl update` keeps the sections slopctl wrote into AGENTS.md and the part of `UPDATES.md` above its marker in sync without touching your text; `slopctl diff` shows the template changes for any file you edited, so you or your coding agent can apply what fits; `slopctl update --force` takes the template
+- `doctor --smart` → `slopctl doctor` runs the other checks; ask your coding agent to review AGENTS.md if you want a lint
+- `models` and `model-defaults.yml` → not needed
 
-**Usage:**
+Through 27.x the three still exist as hidden commands that exit with this note. A `merge:` or `models:` section in a configuration file is ignored with a warning on every command; delete it, or let the next `config --set` drop it. From v28.0.0 both are errors.
 
-```bash
-slopctl merge                                    # Merge using config/env provider
-slopctl merge --lang rust                        # Limit to one installed language
-slopctl merge --agent cursor                     # Limit to one installed agent
-slopctl merge --mission "My new mission"         # Use a custom mission for the fresh template
-slopctl merge --preview                          # Write .merged sidecars instead of replacing
-slopctl merge --dry-run                          # Show candidates without calling the LLM
-slopctl merge --resume                           # Keep the .partial an interrupted merge left
-slopctl merge --discard-partial                  # Delete a leftover .partial and merge again
-slopctl merge --verbose                          # Show token usage summary after merging
-```
-
-**Options:**
-
-- `--lang` / `-l` - Programming language override; must be installed. Falls back to every installed language.
-- `--agent` / `-a` - AI coding agent override; must be installed. Falls back to every installed agent.
-- `--mission` / `-m` - Custom mission statement for the fresh template (use `@filename` to read from a file); stored like `init --mission`, and the stored mission is used when it is left out.
-- `--preview` - Write `.merged` sidecar files instead of replacing originals
-- `--dry-run` / `-n` - Show merge candidates without calling the LLM
-- `--resume` - Use the `.partial` file an interrupted merge left as that file's merge result
-- `--discard-partial` - Delete the `.partial` file an interrupted merge left and merge the file again (conflicts with `--resume`)
-- `--verbose` / `-v` - Show token usage summary after merging (input/output tokens, stop reason). Warns if any file was truncated due to max token limits.
-
-**Provider priority:** config `merge.provider` > environment auto-detect > error. Set with `slopctl config --set merge.provider <name>` or via API key env vars.
-
-**Changelog preservation:** For files carrying the `<!-- {changelog} -->` marker (AGENTS.md-style templates, `UPDATES.md`), only the content above the marker is compared and merged; the user-owned log below the marker is never sent to the LLM and is re-attached verbatim.
-
-**Merged files:** After a merge, the tracker records both the merged content and the template it was based on. A later `merge` skips a merged file that nobody edited and whose template has not changed, so it is not sent to the LLM again.
-
-**Merge candidates:** Files that differ from their template and that you changed (SHA changed since install), plus untracked files at a template target. A file slopctl wrote that you never edited is refreshed with a plain copy, without the LLM; a file that matches its template again only gets its checksum recorded. A run that needs no merge needs no provider. Without `--agent`, every installed agent is included, so every installed agent's instruction and prompt files participate.
-
-**Failures and leftovers:** When a merge fails or the reply is cut off at the token limit, `merge` saves the tracker for the files it did finish and exits with an error. A cut-off reply leaves `<file>.partial`; the next `merge` skips that file until you pass `--resume` (keep the partial) or `--discard-partial` (merge again).
+**Upgrading from v26:** files `merge` wrote count as edited from now on, so `update` keeps them and `slopctl diff` shows how they differ from the template. Run `slopctl templates --update` once; it drops the cached `model-defaults.yml`.
 
 ### `update` - Refresh Installed Templates
 
@@ -843,13 +812,13 @@ Run `slopctl templates --update` first to refresh the global catalog (including 
 
 Files and skills are routed to the same workspace locations as `init`. The scope defaults to the installed languages and agents (from the FileTracker); `--lang`/`--agent` narrow it and must name an installed language or agent. Explicitly selected targets are overwritten directly, but a customized or untracked selected target is an error unless `--force` is given; in full-workspace mode such files are skipped with a report instead.
 
-An agent is installed when it owns at least one tracker entry, and only `init` installs one. A marker directory (such as `.claude/`, created when you run the agent app) never counts: `update` and `merge` create no files and place no skills for such an agent, and `status` lists it as "Detected, not installed". Run `slopctl init --agent <name>` to install it. An explicit `--agent <name>` that is not installed errors with that hint, in bare and partial mode.
+An agent is installed when it owns at least one tracker entry, and only `init` installs one. A marker directory (such as `.claude/`, created when you run the agent app) never counts: `update` creates no files and place no skills for such an agent, and `status` lists it as "Detected, not installed". Run `slopctl init --agent <name>` to install it. An explicit `--agent <name>` that is not installed errors with that hint, in bare and partial mode.
 
 When a skill is refreshed, slopctl-managed files that were removed upstream are also deleted from the workspace and pruned from the tracker. User-added files inside the skill directory that slopctl does not track are preserved. A file counts as removed upstream only when the whole workspace no longer needs it, so `--agent`/`--lang` never delete another agent's copy of a skill with the same name; a narrowed run also prunes only inside the skill directories it refreshes.
 
-Files written by `merge` are tracked as merged: the tracker remembers which template content the merge was based on. `update` and `init` leave a merged file alone while that template is unchanged. When the template changes, they skip the file with a hint to run `slopctl merge` again; `--force` replaces it with the plain template. Selecting a merged file with `--file`/`--skill` needs `--force`, like a customized file.
+Files the retired `merge` wrote count as customized: `update` and `init` keep them, and `--force` replaces them with the plain template.
 
-This differs from `templates --update` (which downloads/updates the *global* catalog) and from `init` (which installs something *new*: a language or an agent). `AGENTS.md` and changelog-marker files (e.g. `UPDATES.md`) are never refreshed by `update`, under any flag; use `merge`.
+This differs from `templates --update` (which downloads/updates the *global* catalog) and from `init` (which installs something *new*: a language or an agent). `AGENTS.md` is kept current section by section (see [Modified AGENTS.md locally](#common-scenarios)); in changelog-marker files (e.g. `UPDATES.md`) `update` refreshes only the part above the marker while it is unedited (`--force` replaces an edited one) and never writes the log below it, under any flag. `update --file AGENTS.md` is refused: run a bare `update`.
 
 **Usage:**
 
@@ -876,53 +845,38 @@ slopctl update --skill git-workflow --dry-run       # Preview without writing
 - `--force` / `-f` - Overwrite locally customized or untracked files
 - `--dry-run` / `-n` - Preview changes without applying them
 
-A `--file` path that lives inside a skill directory is rejected with a hint to use `--skill <name>` instead (skills refresh as whole units so upstream-removed files get pruned). Without `--file`/`--skill` the whole workspace is refreshed. `AGENTS.md` is excluded in both modes (it is fragment-merged); use `merge` to update it. Changelog-marker files (e.g. `UPDATES.md`) are excluded the same way, under `--force` too, and `--file UPDATES.md` is a hard error; `merge` is the only command that refreshes the template half above the marker. Agent instruction and prompt files are created only for agents that slopctl installed; an agent detected merely through its marker directory receives skills but no agent files.
+A `--file` path that lives inside a skill directory is rejected with a hint to use `--skill <name>` instead (skills refresh as whole units so upstream-removed files get pruned). Without `--file`/`--skill` the whole workspace is refreshed. `AGENTS.md` cannot be selected with `--file`: a bare `update` syncs its sections. Changelog-marker files (e.g. `UPDATES.md`) get only the part above the marker refreshed, in both modes; an edited one needs `--force`, and the log below the marker is never written. Agent instruction and prompt files are created only for agents that slopctl installed; an agent detected merely through its marker directory receives skills but no agent files.
 
-### `models` - Manage Global Model Defaults Catalog
+### `diff` - Show What `update --force` Would Change
 
-Download, update, verify, or browse the global model defaults catalog (`model-defaults.yml`). It holds everything `merge` and `doctor --smart` know about LLM providers; slopctl names no provider or model in code.
-
-Each provider entry has these fields:
-
-| Field | Required | Meaning |
-| --- | --- | --- |
-| `name` | yes | Provider name, used by `merge.provider` |
-| `api` | yes | Wire format of the chat endpoint: `openai` (Chat Completions), `anthropic` (Messages) or `ollama` |
-| `api_key_env` | no | Environment variable holding the API key; without it no key is sent and the provider is never auto-detected |
-| `endpoint` | yes | Chat endpoint URL |
-| `models_endpoint` | yes | Model-listing endpoint URL |
-| `default_model` | yes | Model used when `merge.model` is not set |
-| `max_tokens` | yes | Upper bound of generated tokens per request |
-| `headers` | no | Fixed headers sent with every request, such as an API version |
-
-Without `merge.provider`, the first provider whose `api_key_env` is set is used, so the order of the entries matters. Any provider whose endpoint speaks one of the three formats needs only an entry, for example a local Ollama:
-
-```yaml
-  - name: ollama
-    api: ollama
-    endpoint: http://localhost:11434/api/chat
-    models_endpoint: http://localhost:11434/api/tags
-    default_model: llama3.2
-    max_tokens: 32768
-```
+Shows, as plain unified diffs from your workspace to the templates, what `slopctl update --force` would write. Nothing is written and nothing is downloaded.
 
 **Usage:**
 
 ```bash
-slopctl models --update [--from <PATH or URL>] [--dry-run]
-slopctl models --verify [--from <PATH or URL>]
-slopctl models --list
+slopctl diff [PATH]... [--name-only]
 ```
 
 **Options:**
 
-- `--update` / `-u` - Download or update global model defaults from source
-- `--verify` / `-V` - Validate local `model-defaults.yml` and compare it with the source it was fetched from (or `--from`); `--strict` fails when the source cannot be reached
-- `--list` / `-l` - Show every provider with its settings (from the catalog, no live API calls)
-- `--from` / `-f` - Path or URL used by `--update` and `--verify`
-- `--dry-run` / `-n` - Preview what would be downloaded (requires `--update`)
+- `PATH` - Workspace files to show (for example `AGENTS.md` or `.rustfmt.toml`); all of them when none is given
+- `--name-only` - Print only the files and AGENTS.md sections that differ
 
-`templates --update` refreshes `model-defaults.yml` too, by the same precedence as the agent defaults; `slopctl models --update` refreshes it on its own, and `slopctl models --list` shows it.
+What it shows:
+
+- Every file the templates provide whose content differs from its template, including files you changed and files slopctl did not install
+- For an AGENTS.md you edited, one diff per section slopctl would add, refresh or remove; a section with no fence lines in the file, or without its section marker, is shown as all added, next to the copy you keep
+- For `UPDATES.md` and other changelog-marker files, only the part above the marker; the log is never shown
+- Symbolic links are left out, because slopctl never writes through them
+
+The output has no colors, so it can go straight into a file or a prompt.
+
+**Handing template changes to your coding agent:** `update` keeps your edits and lists them as skipped. Instead of overwriting them with `--force`, show your agent what changed upstream and let it merge what fits:
+
+```bash
+slopctl diff > template-changes.diff
+# Then ask your agent: "Apply the template changes in template-changes.diff that fit this project, and keep our own rules."
+```
 
 ### `config` - Manage Configuration
 
@@ -952,7 +906,7 @@ slopctl config --global --delete <k>  # Delete from global configuration
 - `--delete <key>` (`-d`) - Delete a configuration key
 - `--global` (`-g`) - Operate on the global config instead of the workspace config
 
-Configuration keys follow the convention `<command>.<parameter>`, e.g. `templates.uri` configures the `templates` command and `merge.provider` configures the `merge` command.
+Configuration keys follow the convention `<command>.<parameter>`, e.g. `templates.uri` configures the `templates` command and `agents.uri` the `agents` command.
 
 Every `uri` and `fallbackUri` key accepts a GitHub tree URL, a git URL, an `http(s)` URL of a `.tar.gz` or `.tgz` archive, or a local filesystem path. Git sources take a `ref`; git, archive and local sources can take a `path` below their root (a GitHub tree URL names its folder itself; see [Adding Template Systems](#adding-template-systems-layers)). An archive must hold exactly one top-level directory, which `path` is relative to.
 
@@ -1000,12 +954,6 @@ slopctl config --global --set templates.layers.my-private.path templates
 
 # Remove the layer again
 slopctl config --global --delete templates.layers.my-private
-
-# Set default LLM provider for merge (workspace-specific)
-slopctl config --set merge.provider anthropic
-
-# Set default model for merge (global default)
-slopctl config --global --set merge.model claude-sonnet-4-6
 ```
 
 **Valid Configuration Keys:**
@@ -1020,14 +968,9 @@ slopctl config --global --set merge.model claude-sonnet-4-6
 - `agents.uri` - Agent defaults source (GitHub tree URL, git URL, archive URL, or local file or folder) used by `agents --update` and `templates --update`
 - `agents.fallbackUri` - Fallback source for agent defaults when the primary source fails or is unreachable
 - `agents.ref`, `agents.path` - Branch or tag of a git `agents.uri`, and the folder holding `agent-defaults.yml` (or the file itself); read from the same config scope as `agents.uri`
-- `merge.provider` - Default LLM provider for the `merge` command (a provider `name` from `model-defaults.yml`)
-- `merge.model` - Default model for the `merge` command (e.g., `gpt-5.6-terra`, `claude-sonnet-5`)
-- `mission` - Mission statement for AGENTS.md; set by `init --mission` and `merge --mission`, read from the workspace configuration only
+- `mission` - Mission statement for AGENTS.md; set by `init --mission` or `config --set mission` (then run `update`), read from the workspace configuration only
 
-A configuration file that exists but is not valid YAML, or contains a key slopctl does not know (usually a typo), stops every command that reads it, with an error naming the file; slopctl never falls back to its defaults silently. `config --set` checks a value before storing it: a layer id may exist in only one scope, and `merge.provider` must be a provider of `model-defaults.yml` once that file exists. `config --list` marks a `ref` or `path` of `templates`, `agents` or `models` as inactive when it is set in a scope that does not set that section's `uri`.
-- `models.uri` - Model defaults source used by `models --update` and `templates --update`
-- `models.fallbackUri` - Fallback source for model defaults when the primary source fails or is unreachable
-- `models.ref`, `models.path` - Branch or tag of a git `models.uri`, and the folder holding `model-defaults.yml`
+A configuration file that exists but is not valid YAML, or contains a key slopctl does not know (usually a typo), stops every command that reads it, with an error naming the file; slopctl never falls back to its defaults silently. `config --set` checks a value before storing it: a layer id may exist in only one scope. `config --list` marks a `ref` or `path` of `templates` or `agents` as inactive when it is set in a scope that does not set that section's `uri`. The `merge.*` and `models.*` keys were retired in v27.0.0 (see above).
 
 **Configuration File Locations:**
 
@@ -1037,7 +980,7 @@ A configuration file that exists but is not valid YAML, or contains a key slopct
 
 **Precedence:**
 
-Consumer commands (`templates --update`, `agents --update`, `models --update`, `init`, `update`, `merge`) read the effective merged config. For each key, the workspace value wins; if not set there, the global value is used. This allows setting shared defaults globally while overriding per-project as needed.
+Consumer commands (`templates --update`, `agents --update`, `init`, `update`) read the effective merged config. For each key, the workspace value wins; if not set there, the global value is used. This allows setting shared defaults globally while overriding per-project as needed.
 
 **Behavior:**
 
@@ -1048,7 +991,7 @@ Consumer commands (`templates --update`, `agents --update`, `models --update`, `
 - If primary source fails and `templates.fallbackUri` is configured, automatically tries the fallback
 - `templates --update` also fetches every configured template layer; `init` fetches layers that were never fetched or whose configuration changed
 - Template layers are not shadowed per key: global layers come first, then workspace layers; the same id in both scopes is an error
-- `templates --update` refreshes `agent-defaults.yml` (and `model-defaults.yml`) from `agents.uri` (`models.uri`) with its fallback, else from the copy the template catalog ships, else from the built-in starter catalog (with its GitHub fallback); when that fails and a cached copy exists, the copy is kept with a warning
+- `templates --update` refreshes `agent-defaults.yml` from `agents.uri` with its fallback, else from the copy the template catalog ships, else from the built-in starter catalog (with its GitHub fallback); when that fails and a cached copy exists, the copy is kept with a warning
 - Empty configuration file is valid (all defaults used)
 - `--list` (without `--global`) annotates each key with `[workspace]` or `[global]` to show its origin
 
@@ -1110,7 +1053,6 @@ Templates include:
 
 - **templates.yml**: Configuration file defining structure and file mappings (with version field)
 - **agent-defaults.yml**: Configuration file defining known agent filesystem conventions
-- **model-defaults.yml**: Configuration file defining known LLM provider endpoints, API key env vars, and default models
 - **Main template**: AGENTS.md (primary instruction file)
 - **Language fragments**: Language-specific coding standards and build commands - merged into AGENTS.md
 - **Integration fragments**: Tool/workflow templates (e.g., git-workflow-conventions.md) - merged into AGENTS.md
@@ -1552,12 +1494,11 @@ slopctl detects if you've customized AGENTS.md by checking for the template mark
 
 ```bash
 $ slopctl update
-→ Skipping AGENTS.md (customized)
-→ Other files are still refreshed
-→ Use 'slopctl merge' to combine AGENTS.md with template updates
+  ● AGENTS.md: section 'github-workflow-summary.md' added
+  ○ AGENTS.md: section 'rust-skills-hint.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)
 ```
 
-Whether AGENTS.md is customized comes from the file tracker: once you edit the file slopctl wrote, `init` keeps it and `merge` is its update path. Use `--force` to overwrite it anyway.
+Whether AGENTS.md is customized comes from the file tracker: once you edit the file slopctl wrote, `init` and `update` change only the sections between `<!-- {fragment ...} -->` lines that you left as slopctl wrote them. Use `init --force` to overwrite the whole file anyway.
 
 ## Customization
 
@@ -1623,7 +1564,7 @@ skills:
   - source: skills/helper                 # a directory containing SKILL.md
 ```
 
-Then use it like any other agent: `slopctl init --agent myagent`, `update`, `merge`, `remove --agent myagent`, `status` and `agents --list` all see it.
+Then use it like any other agent: `slopctl init --agent myagent`, `update`, `diff`, `remove --agent myagent`, `status` and `agents --list` all see it.
 
 Rules:
 
@@ -1757,7 +1698,7 @@ The layer cache lives next to the baseline cache: `~/.cache/slopctl/layers/<id>/
   `$XDG_CACHE_HOME` if set)
 
 **What happens if I modify AGENTS.md?**
-slopctl notices the change through its file tracker and keeps your AGENTS.md; `slopctl merge` brings in template updates. Use `init --force` to overwrite it.
+slopctl notices the change through its file tracker and keeps your text; `slopctl update` still adds, refreshes and removes the sections slopctl wrote, and `slopctl diff` shows template changes to sections you edited. Use `init --force` to overwrite the whole file.
 
 **Can I use my own template repository?**
 Yes! Use the `--from` option with the `templates --update` command to specify a local path or GitHub URL.
@@ -1769,7 +1710,7 @@ Centralized updates prevent drift and make it easier to maintain consistency acr
 Yes! MIT license allows commercial use. Attribution appreciated but not required.
 
 **How do I update templates?**
-Run `slopctl templates --update` to download the latest global templates, then `slopctl update` to refresh your workspace from the cache (`slopctl merge` for customized files).
+Run `slopctl templates --update` to download the latest global templates, then `slopctl update` to refresh your workspace from the cache (`slopctl diff` shows template changes for files you customized).
 
 **How do I remove local templates?**
 Run `slopctl remove --purge` to remove all agent files and AGENTS.md, or `slopctl remove --all` to keep AGENTS.md.

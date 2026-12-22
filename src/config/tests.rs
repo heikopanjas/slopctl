@@ -153,50 +153,8 @@ fn test_config_valid_keys()
     let keys = Config::valid_keys();
     assert_eq!(keys, vec![
         "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "templates.layers.<id>.uri", "templates.layers.<id>.ref",
-        "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "models.uri", "models.fallbackUri", "models.ref",
-        "models.path", "merge.provider", "merge.model", "mission"
+        "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "mission"
     ]);
-}
-
-#[test]
-fn test_config_get_set_merge_provider() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("merge.provider", "openai")?;
-    assert_eq!(config.get("merge.provider").ok_or_else(|| anyhow::anyhow!("merge.provider not set"))?, "openai");
-    Ok(())
-}
-
-#[test]
-fn test_config_get_set_merge_model() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("merge.model", "gpt-4o")?;
-    assert_eq!(config.get("merge.model").ok_or_else(|| anyhow::anyhow!("merge.model not set"))?, "gpt-4o");
-    Ok(())
-}
-
-#[test]
-fn test_config_unset_merge_provider() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("merge.provider", "anthropic")?;
-    config.unset("merge.provider")?;
-    assert!(config.get("merge.provider").is_none() == true);
-    Ok(())
-}
-
-#[test]
-fn test_config_list_includes_merge() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("merge.provider", "openai")?;
-    config.set("merge.model", "gpt-4o")?;
-
-    let values = config.list();
-    assert_eq!(values.get("merge.provider").ok_or_else(|| anyhow::anyhow!("merge.provider not in list"))?, "openai");
-    assert_eq!(values.get("merge.model").ok_or_else(|| anyhow::anyhow!("merge.model not in list"))?, "gpt-4o");
-    Ok(())
 }
 
 #[test]
@@ -274,11 +232,11 @@ fn test_config_workspace_save_and_load() -> anyhow::Result<()>
     let ws = dir.path();
 
     let mut config = Config::default();
-    config.set("merge.provider", "anthropic")?;
+    config.set("agents.uri", "anthropic")?;
     config.save_workspace(ws)?;
 
     let loaded = Config::load_workspace(ws)?;
-    assert_eq!(loaded.get("merge.provider").ok_or_else(|| anyhow::anyhow!("not set"))?, "anthropic");
+    assert_eq!(loaded.get("agents.uri").ok_or_else(|| anyhow::anyhow!("not set"))?, "anthropic");
     Ok(())
 }
 
@@ -298,7 +256,7 @@ fn test_effective_config_workspace_wins() -> anyhow::Result<()>
     let ws_dir = tempfile::TempDir::new()?;
     let mut global = Config::default();
     global.set("templates.uri", "https://global.example.com")?;
-    global.set("merge.provider", "openai")?;
+    global.set("agents.uri", "openai")?;
     global.save_global(global_dir.path())?;
 
     let mut ws = Config::default();
@@ -307,7 +265,7 @@ fn test_effective_config_workspace_wins() -> anyhow::Result<()>
 
     let effective = EffectiveConfig::load(Some(global_dir.path()), ws_dir.path())?;
     assert_eq!(effective.get("templates.uri").ok_or_else(|| anyhow::anyhow!("not set"))?, "https://workspace.example.com");
-    assert_eq!(effective.get("merge.provider").ok_or_else(|| anyhow::anyhow!("not set"))?, "openai");
+    assert_eq!(effective.get("agents.uri").ok_or_else(|| anyhow::anyhow!("not set"))?, "openai");
 
     Ok(())
 }
@@ -318,20 +276,20 @@ fn test_effective_config_get_with_origin() -> anyhow::Result<()>
     let global_dir = tempfile::TempDir::new()?;
     let ws_dir = tempfile::TempDir::new()?;
     let mut global = Config::default();
-    global.set("merge.provider", "openai")?;
-    global.set("merge.model", "gpt-4o")?;
+    global.set("agents.uri", "openai")?;
+    global.set("agents.ref", "gpt-4o")?;
     global.save_global(global_dir.path())?;
 
     let mut ws = Config::default();
-    ws.set("merge.model", "claude-opus-4-6")?;
+    ws.set("agents.ref", "claude-opus-4-6")?;
     ws.save_workspace(ws_dir.path())?;
 
     let effective = EffectiveConfig::load(Some(global_dir.path()), ws_dir.path())?;
-    let (val, scope) = effective.get_with_origin("merge.model").ok_or_else(|| anyhow::anyhow!("not set"))?;
+    let (val, scope) = effective.get_with_origin("agents.ref").ok_or_else(|| anyhow::anyhow!("not set"))?;
     assert_eq!(val, "claude-opus-4-6");
     assert_eq!(scope, ConfigScope::Workspace);
 
-    let (val, scope) = effective.get_with_origin("merge.provider").ok_or_else(|| anyhow::anyhow!("not set"))?;
+    let (val, scope) = effective.get_with_origin("agents.uri").ok_or_else(|| anyhow::anyhow!("not set"))?;
     assert_eq!(val, "openai");
     assert_eq!(scope, ConfigScope::Global);
 
@@ -346,26 +304,26 @@ fn test_effective_config_list_with_origin_deterministic_order() -> anyhow::Resul
     let global_dir = tempfile::TempDir::new()?;
     let ws_dir = tempfile::TempDir::new()?;
     let mut global = Config::default();
-    global.set("merge.provider", "openai")?;
+    global.set("agents.uri", "openai")?;
     global.set("templates.uri", "https://global.example.com")?;
     global.save_global(global_dir.path())?;
 
     let mut ws = Config::default();
     ws.set("templates.uri", "/local/path")?;
-    ws.set("merge.model", "claude-opus-4-6")?;
+    ws.set("agents.ref", "claude-opus-4-6")?;
     ws.save_workspace(ws_dir.path())?;
 
     let effective = EffectiveConfig::load(Some(global_dir.path()), ws_dir.path())?;
     let list = effective.list_with_origin();
 
     let keys: Vec<&String> = list.keys().collect();
-    assert_eq!(keys, vec!["merge.model", "merge.provider", "templates.uri"]);
+    assert_eq!(keys, vec!["agents.ref", "agents.uri", "templates.uri"]);
 
     let (val, scope) = list.get("templates.uri").ok_or_else(|| anyhow::anyhow!("missing"))?;
     assert_eq!(val, "/local/path");
     assert_eq!(*scope, ConfigScope::Workspace);
 
-    let (val, scope) = list.get("merge.provider").ok_or_else(|| anyhow::anyhow!("missing"))?;
+    let (val, scope) = list.get("agents.uri").ok_or_else(|| anyhow::anyhow!("missing"))?;
     assert_eq!(val, "openai");
     assert_eq!(*scope, ConfigScope::Global);
 
@@ -377,54 +335,6 @@ fn test_config_scope_display()
 {
     assert_eq!(format!("{}", ConfigScope::Global), "global");
     assert_eq!(format!("{}", ConfigScope::Workspace), "workspace");
-}
-
-#[test]
-fn test_config_get_set_models_uri() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("models.uri", "https://example.com/models")?;
-    assert_eq!(config.get("models.uri").ok_or_else(|| anyhow::anyhow!("models.uri not set"))?, "https://example.com/models");
-    Ok(())
-}
-
-#[test]
-fn test_config_get_set_models_fallback_uri() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("models.fallbackUri", "https://fallback.com/models")?;
-    assert_eq!(config.get("models.fallbackUri").ok_or_else(|| anyhow::anyhow!("not set"))?, "https://fallback.com/models");
-    Ok(())
-}
-
-#[test]
-fn test_config_unset_models_uri() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("models.uri", "https://example.com/models")?;
-    config.unset("models.uri")?;
-    assert!(config.get("models.uri").is_none() == true);
-    Ok(())
-}
-
-#[test]
-fn test_config_unset_models_fallback_uri() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("models.fallbackUri", "https://fallback.com/models")?;
-    config.unset("models.fallbackUri")?;
-    assert!(config.get("models.fallbackUri").is_none() == true);
-    Ok(())
-}
-
-#[test]
-fn test_config_unset_merge_model() -> anyhow::Result<()>
-{
-    let mut config = Config::default();
-    config.set("merge.model", "gpt-4o")?;
-    config.unset("merge.model")?;
-    assert!(config.get("merge.model").is_none() == true);
-    Ok(())
 }
 
 #[test]
@@ -665,5 +575,27 @@ fn test_config_files_reject_unknown_keys() -> anyhow::Result<()>
     std::fs::write(dir.path().join(".slopctl/config.yml"), "templates:\n  urii: https://example.invalid\n")?;
     let error = Config::load_workspace(dir.path()).unwrap_err().to_string();
     assert!(error.contains("unknown field `urii`") == true && error.contains("config.yml") == true, "{}", error);
+    Ok(())
+}
+
+#[test]
+fn test_retired_sections_load_and_their_keys_name_the_retirement() -> anyhow::Result<()>
+{
+    let config: Config = serde_yaml::from_str("merge:\n  provider: openai\nmodels:\n  uri: /models\nmission: Ship it.\n")?;
+    assert_eq!(config.retired_sections(), ["merge", "models"]);
+    assert_eq!(config.mission.as_deref(), Some("Ship it."));
+    assert!(serde_yaml::to_string(&config)?.contains("merge") == false, "retired sections are never written back");
+    assert_eq!(Config::default().retired_sections(), Vec::<&str>::new());
+    // Older versions wrote every section; empty or blank ones set nothing and are not reported.
+    let written_by_v26: Config = serde_yaml::from_str("templates: {}\nagents: {}\nmodels: {}\nmerge:\n")?;
+    assert_eq!(written_by_v26.retired_sections(), Vec::<&str>::new());
+
+    let mut config = Config::default();
+    for key in ["merge.provider", "models.uri"]
+    {
+        assert!(config.set(key, "x").is_err_and(|e| e.to_string().contains("which was retired in v27.0.0")) == true, "{key}");
+        assert!(config.unset(key).is_err_and(|e| e.to_string().contains("which was retired in v27.0.0")) == true, "{key}");
+    }
+    assert!(config.set("nope.key", "x").is_err_and(|e| e.to_string() == "Unknown config key: nope.key") == true);
     Ok(())
 }

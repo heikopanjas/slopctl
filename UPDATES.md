@@ -4,6 +4,158 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v27.0.0, merge, doctor --smart and the model catalog retired)
+
+- phase 5 of `docs/MERGE-RETIREMENT-PLAN.md`: slopctl no longer calls an
+  LLM or reads an API key; `merge`, `doctor --smart`, `models`,
+  `llm.rs`, `model_defaults.rs` and their tests are gone (about 4,200
+  lines); `update` syncs AGENTS.md sections and changelog headers, and
+  `slopctl diff` hands template changes for edited files to the user or
+  their coding agent
+- soft retirement for one version, as decided: hidden `merge`/`models`
+  commands and a hidden `doctor --smart` flag exit with a note naming the
+  replacement; a `merge:` or `models:` config section that sets
+  something warns once per file on stderr, is ignored and dropped on the
+  next save, and `config --set`/`--delete` on its keys fails naming the
+  retirement; all become errors in v28.0.0 (phase 6)
+- found while testing on this repository: every config an older slopctl
+  saved has empty `merge: {}` and `models: {}` sections, so empty
+  sections stay silent; otherwise every user would see the warning
+- tracker: `FileStatus::Merged` and `template_sha` are gone; a
+  `template_sha` an older `merge` wrote is moved into `original_sha` on
+  load, so the merged file reads as edited and is kept (ignoring the
+  field would have made `update` overwrite it, the SPEC-10 data loss)
+- decisions with user: `init` keeps a modified file that would gain a
+  new owner and records the owner instead of stopping; an unmodified
+  file owned elsewhere with a different template stays an error, now
+  naming the owners and the catalog conflict
+- a template fetch drops a cached `model-defaults.yml`; the starter
+  archive keeps `starter/defaults/model-defaults.yml` until v28.0.0 for
+  slopctl v26 and older; the release job no longer verifies it
+- the starter `UPDATES.md` intro no longer mentions `merge`; workspaces
+  whose `update` since v26.4.0 recorded the header get it refreshed
+- SPEC sections 4.3, 8.2, 8.5, 9.4 describe the retirement; SPEC-10,
+  36, 37, 45 and 47 are superseded; README and AGENTS.md updated
+- upgrade impact: run `slopctl templates --update` once; files `merge`
+  wrote are kept as edited; delete `merge:`/`models:` config sections
+- version bump: 26.5.0 to 27.0.0 (MAJOR - commands removed)
+
+### 2026-12-22 (v26.5.0, slopctl diff)
+
+- phase 4 of `docs/MERGE-RETIREMENT-PLAN.md`: new read-only command
+  `slopctl diff [PATH]... [--name-only]` shows what `update --force`
+  would write, as plain unified diffs from the workspace to the
+  templates, for the user or the coding agent they already run
+- it covers every provided file that differs from its template, missing
+  and untracked files included; for an edited AGENTS.md one diff per
+  section `update --force` would add, refresh or remove; for changelog
+  files only the part above the marker; symbolic links are left out
+- the output has no colors, so it can be piped into a file or a prompt;
+  the README shows the handoff to a coding agent
+- the hints of `update`, `init` and `doctor` for modified, merged and
+  untracked files, kept AGENTS.md sections and kept changelog headers
+  now name `slopctl diff`; `doctor` sends a missing or unassembled
+  AGENTS.md to `update`, which handles both since v26.3.0
+- left for phase 5: the two `init` conflicts that name `merge`, because
+  `--force` does not override them
+- `Part` carries its body text; new dependency `similar` 2.7
+  (Apache-2.0, no dependencies of its own), already in the lock file
+  through mockito
+- version bump: 26.4.0 to 26.5.0 (MINOR - new command)
+
+### 2026-12-22 (v26.4.0, changelog header sync)
+
+- phase 3 of `docs/MERGE-RETIREMENT-PLAN.md`, SPEC-52 resolved: the part
+  of a changelog file above its marker, the header, follows its template
+  without an LLM; nothing writes below the marker, under any flag
+- bare `update` refreshes an unedited header, records one that equals
+  the template, and keeps and lists an edited one; `--force` replaces an
+  edited header and keeps the log
+- `update --file UPDATES.md` (and `--skill` on a skill file with a log)
+  refreshes only the header instead of failing; an edited header needs
+  `--force`
+- the header is the part `head` in the file's tracker entry and goes
+  through the same `decision::plan_part` table as an AGENTS.md part
+  (`template_manager/changelog.rs`); without a record, a file that is
+  still exactly what slopctl wrote has an unedited header
+- fixed while moving code: partial `update` planned changelog files
+  before dropping symbolic links, so `--force` would have written a
+  header through a link (SPEC-49); now planned after the link check
+- starter `recent-updates` skill (1.0 to 1.1) describes the new rule;
+  the starter `UPDATES.md` intro keeps its text until phase 5, because no
+  workspace has a recorded header yet and grown logs would see a changed
+  header as edited
+- version bump: 26.3.0 to 26.4.0 (MINOR - `update` writes changelog
+  headers, `update --file UPDATES.md` works)
+
+### 2026-12-22 (v26.3.0, AGENTS.md part sync)
+
+- phase 2 of `docs/MERGE-RETIREMENT-PLAN.md`, SPEC-52 partly resolved:
+  template changes reach a customized AGENTS.md without an LLM
+- bare `update` regenerates a missing, deleted or unedited AGENTS.md
+  and syncs the fenced parts of an edited one: new parts are inserted
+  after the last part of their section, unedited parts refreshed,
+  dropped parts removed; edited or deleted parts are kept and listed,
+  and `--force` replaces or restores them; the user's text is never
+  written and the file stays `Modified`
+- an AGENTS.md from before the fences registers on the first `update`:
+  fragments found word for word are fenced and recorded; one whose
+  heading is there but whose text differs is kept and listed
+- `init` on an edited AGENTS.md syncs its parts instead of pointing
+  to `merge`, so `init --lang B` adds B's sections
+- `remove --lang`/`--agent`/`--all` take the released owners' parts out
+  of AGENTS.md, listed in the dry run and before the confirmation
+- the decision is the pure, table-tested `decision::plan_part`; the
+  line editing is `parts::Document`; the I/O is
+  `template_manager/agents_md.rs`
+- `update` now resolves the stored mission for AGENTS.md
+  (`template_engine::main_fragments`), so the `mission` part is never
+  taken for a dropped part
+- `update --file AGENTS.md` points to bare `update` instead of `merge`
+- verified end to end: a workspace set up by v26.0.1 with its own team
+  section gets the `github-workflow` section from one `update`, its other
+  nine sections registered and its own text untouched
+- version bump: 26.2.0 to 26.3.0 (MINOR - `update`, `init` and `remove`
+  now write AGENTS.md)
+
+### 2026-12-22 (v26.2.0, fenced AGENTS.md fragments)
+
+- phase 1 of `docs/MERGE-RETIREMENT-PLAN.md`: every fragment slopctl
+  writes into AGENTS.md sits between `<!-- {fragment <key>} -->` and
+  `<!-- {/fragment} -->`; the key is the fragment's catalog source
+  relative to its template system, `mission` for a custom mission
+- the tracker entry of AGENTS.md records the SHA of each part's text
+  (`parts`); older slopctl versions ignore the field, so no tracker
+  format bump
+- new `src/parts.rs` (`fence`, `parse`); `doctor` reports a broken fence
+  as an informational `Fence` finding and reads AGENTS.md once for this
+  and the template-marker check (`has_template_marker` now takes content)
+- the layer fragment key moved to `template_layer::relative_source`,
+  shared by layer merging and the fence key
+- plan correction: overlays cannot define AGENTS.md fragments (their
+  targets must start with `$workspace`), so the overlay key rule the plan
+  proposed is not needed; section ranges and the in-place writer move to
+  phase 2, their first user
+- no behavior change for existing workspaces yet: a customized AGENTS.md
+  is still kept by `init` and never touched by `update`; phase 2 syncs it
+- version bump: 26.1.0 to 26.2.0 (MINOR - new AGENTS.md format and
+  doctor finding)
+
+### 2026-12-22 (plan to retire merge)
+
+- decided with user: retire `merge`, `doctor --smart` and the model
+  catalog (`model-defaults.yml`, `models`, `llm.rs`) in v27.0.0
+- replacement: `update` keeps the fenced fragments of AGENTS.md and the
+  header of changelog files in sync without an LLM, and a read-only
+  `slopctl diff` hands template changes to the user or their coding agent
+- retired config keys (`merge.*`, `models.*`) warn for one version and
+  become unknown keys in v28.0.0, to see how a soft retirement feels
+- new `docs/MERGE-RETIREMENT-PLAN.md` (six phases with todos), roadmap
+  track 4, and SPEC-52 for the gap the `github-workflow` skill exposed:
+  its AGENTS.md fragment cannot reach a customized AGENTS.md
+- rationale: `merge` is unused in practice, needs an API key, and its
+  provider handling churns (the temperature removal in v26.0.1)
+
 ### 2026-12-22 (v26.1.0, github-workflow skill in starter)
 
 - the starter catalog ships a new top-level `github-workflow` skill and a

@@ -58,7 +58,7 @@ pub struct SourceManifest
     /// SHA-256 over the files of a local source (`utils::hash_tree`), compared by `--verify`
     #[serde(rename = "hash", default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
-    /// Defaults catalogs (`agent-defaults.yml`, `model-defaults.yml`) the source itself ships
+    /// Defaults catalogs (`agent-defaults.yml`) the source itself ships; a `model-defaults.yml` is ignored since v27.0.0
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ships:        Vec<String>,
     /// RFC 3339 timestamp of the fetch
@@ -186,6 +186,23 @@ impl TemplateSystems
     {
         self.systems.iter().any(|system| system.id == id)
     }
+}
+
+/// Source path relative to its system directory, with `/` separators: the key of a fragment
+///
+/// Layer sources are absolute paths inside their cache directory; baseline sources are already
+/// relative to the baseline and stay as written. A layer fragment that replaces a baseline one has
+/// the same key, so its fence and tracker record carry over. Overlays define no fragments: their
+/// targets must start with `$workspace`.
+pub(crate) fn relative_source(systems: &[TemplateSystem], source: &str) -> String
+{
+    let path = Path::new(source);
+    systems
+        .iter()
+        .skip(1)
+        .find_map(|system| path.strip_prefix(&system.dir).ok())
+        .map_or_else(|| source.to_string(), |relative| relative.to_string_lossy().into_owned())
+        .replace('\\', "/")
 }
 
 /// Id of the system in `systems` (baseline first) whose cache contains `source`
@@ -398,18 +415,6 @@ impl Merger<'_>
         origin_in(self.systems, Path::new(source)).unwrap_or(BASELINE_ID).to_string()
     }
 
-    /// Source path relative to its system directory, with `/` separators (the fragment key)
-    fn relative_source(&self, source: &str) -> String
-    {
-        let path = Path::new(source);
-        self.systems
-            .iter()
-            .skip(1)
-            .find_map(|system| path.strip_prefix(&system.dir).ok())
-            .map_or_else(|| source.to_string(), |relative| relative.to_string_lossy().into_owned())
-            .replace('\\', "/")
-    }
-
     /// Records that `item`, defined by the system owning `shadowed_source`, was replaced
     fn record(&mut self, item: String, shadowed_source: &str)
     {
@@ -561,7 +566,7 @@ impl Merger<'_>
     {
         if mapping.target.starts_with("$instructions") == true
         {
-            self.relative_source(&mapping.source)
+            relative_source(self.systems, &mapping.source)
         }
         else
         {
