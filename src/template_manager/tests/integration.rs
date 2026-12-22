@@ -1199,7 +1199,7 @@ fn test_init_installs_updates_file() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_update_skips_the_changelog_file_and_checks_an_unedited_agents_md() -> anyhow::Result<()>
+fn test_update_checks_an_unedited_changelog_file_and_agents_md() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
     fixture.init(Some("bogus"), None)?;
@@ -1208,8 +1208,7 @@ fn test_update_skips_the_changelog_file_and_checks_an_unedited_agents_md() -> an
     let captured = crate::test_support::capture(&mut manager);
     manager.update_full(None, None, false, false)?;
     let out = captured.out.take();
-    assert!(out.contains("  ○ UPDATES.md (skipped - changelog log preserved; use 'slopctl merge')\n") == true, "{}", out);
-    assert!(out.contains("AGENTS.md") == false, "an unedited, current AGENTS.md is up to date (SPEC-52): {}", out);
+    assert_eq!(out, "✓ Workspace is up to date (5 files checked)\n", "an unedited, current AGENTS.md and changelog header are up to date (SPEC-52)");
     assert!(out.contains("→") == false, "no separate AGENTS.md note: {}", out);
 
     fs::remove_file(fixture.workspace().path().join("UPDATES.md"))?;
@@ -1476,40 +1475,46 @@ fn test_update_full_after_merge_resync_preserves_updates_log() -> anyhow::Result
 }
 
 #[test]
-fn test_update_file_updates_md_is_rejected() -> anyhow::Result<()>
+fn test_update_file_updates_md_refreshes_only_the_part_above_the_marker() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
     let workspace = fixture.workspace();
-
     fixture.init(Some("bogus"), None)?;
-
-    // Mirrors the existing AGENTS.md single-file rejection: changelog-marker
-    // files are refreshed only via 'slopctl merge', never as a --file selector.
-    let err = fixture
-        .manager()
-        .update_partial(&["UPDATES.md".to_string()], &[], None, Some("bogus"), false, false)
-        .expect_err("UPDATES.md must be rejected as a --file selector");
-    let message = err.to_string();
-    assert!(message.contains("UPDATES.md") == true, "error must name the rejected file: {}", message);
-    assert!(message.contains("slopctl merge") == true, "error must point to merge: {}", message);
-
     let updates = workspace.path().join("UPDATES.md");
-    let original = fs::read_to_string(&updates)?;
-    let err_force =
-        fixture.manager().update_partial(&["UPDATES.md".to_string()], &[], None, Some("bogus"), true, false).expect_err("--force must not bypass the rejection");
-    assert!(err_force.to_string().contains("slopctl merge") == true);
-    assert_eq!(fs::read_to_string(&updates)?, original, "rejected selector must not touch the file");
+    let template = fixture.config_dir.path().join("UPDATES.md");
+    let update_file = |force: bool| fixture.manager().update_partial(&["UPDATES.md".to_string()], &[], None, Some("bogus"), force, false);
+
+    // A log entry makes the file edited; its header still equals the template, so it is recorded.
+    let logged = format!("{}\n### 2026-02-02 (v1.2.3, user change)\n\n- user-authored entry\n", fs::read_to_string(&updates)?);
+    fs::write(&updates, &logged)?;
+    update_file(false)?;
+    assert_eq!(fs::read_to_string(&updates)?, logged);
+
+    // An unedited header follows the template; the log stays (SPEC-52).
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Decisions"))?;
+    update_file(false)?;
+    assert_eq!(fs::read_to_string(&updates)?, logged.replace("# Recent Updates & Decisions", "# Decisions"));
+
+    // An edited header needs --force, which replaces only the header.
+    fs::write(&updates, fs::read_to_string(&updates)?.replace("# Decisions", "# Our decisions"))?;
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Decisions", "# Log"))?;
+    let blocked = update_file(false);
+    assert!(blocked.is_err_and(|e| e.to_string().contains("UPDATES.md (the part above the changelog marker)")) == true);
+    assert!(fs::read_to_string(&updates)?.starts_with("# Our decisions") == true);
+    update_file(true)?;
+    assert_eq!(fs::read_to_string(&updates)?, logged.replace("# Recent Updates & Decisions", "# Log"));
 
     // The target decides (SPEC-17): a missing changelog file may be created again from its template.
     fs::remove_file(&updates)?;
-    fixture.manager().update_partial(&["UPDATES.md".to_string()], &[], None, Some("bogus"), false, false)?;
+    update_file(false)?;
     assert!(updates.is_file() == true);
 
-    // A skill copy that holds a user log is protected like any other target.
+    // A skill copy that holds a user log keeps the log; --force puts the template above it.
     let skill = workspace.path().join(".bogus/skills/git-workflow/SKILL.md");
     fs::write(&skill, format!("# my notes\n{}\n- entry\n", CHANGELOG_MARKER))?;
-    let protected = fixture.manager().update_partial(&[], &["git-workflow".to_string()], None, None, true, false);
-    assert!(protected.is_err_and(|e| e.to_string().contains("holds a user-owned changelog log")) == true);
+    fixture.manager().update_partial(&[], &["git-workflow".to_string()], None, None, true, false)?;
+    let content = fs::read_to_string(&skill)?;
+    assert!(content.contains("# my notes") == false && content.ends_with(&format!("{}\n- entry\n", CHANGELOG_MARKER)) == true, "{content}");
     Ok(())
 }
 
@@ -4845,5 +4850,100 @@ fn test_remove_lang_leaves_a_missing_or_foreign_agents_md_alone() -> anyhow::Res
     tracker.save()?;
     assert!(remove_lang_output(&fixture, "Rust++", false, false)?.contains("AGENTS.md:") == false);
     assert_eq!(fs::read_to_string(&path)?, "# Mine\n");
+    Ok(())
+}
+
+// ── Changelog header sync (MERGE-RETIREMENT-PLAN phase 3, SPEC-52) ────────────
+
+#[test]
+fn test_update_refreshes_the_changelog_header_and_never_the_log() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), None)?;
+    let updates = workspace.join("UPDATES.md");
+    let template = fixture.config_dir.path().join("UPDATES.md");
+    let logged = format!("{}\n### 2026-02-02 (v1.2.3, user change)\n\n- user-authored entry\n", fs::read_to_string(&updates)?);
+    fs::write(&updates, &logged)?;
+
+    // The first update records the header, which still matches; only the tracker changes.
+    assert_eq!(update_output(&fixture, false, true)?, "✓ Workspace is up to date (5 files checked)\n");
+    let recorded = || -> anyhow::Result<bool> {
+        let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+        Ok(tracker.get_metadata(&updates).is_some_and(|metadata| metadata.parts.contains_key("head")))
+    };
+    assert!(recorded()? == false, "a dry run records nothing");
+    update_output(&fixture, false, false)?;
+    assert!(recorded()? == true);
+
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Decisions"))?;
+    assert!(update_output(&fixture, false, true)?.contains("UPDATES.md: part above the changelog marker would be refreshed") == true);
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("UPDATES.md: part above the changelog marker refreshed") == true && out.contains("Refreshed 1 file;") == true, "{out}");
+    assert_eq!(fs::read_to_string(&updates)?, logged.replace("# Recent Updates & Decisions", "# Decisions"));
+
+    fs::write(&updates, fs::read_to_string(&updates)?.replace("# Decisions", "# Our decisions"))?;
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Decisions", "# Log"))?;
+    let kept = update_output(&fixture, false, false)?;
+    assert!(
+        kept.contains("UPDATES.md (skipped - the part above the changelog marker differs from the template; --force replaces it and keeps the log)") == true,
+        "{kept}"
+    );
+    update_output(&fixture, true, false)?;
+    assert_eq!(fs::read_to_string(&updates)?, logged.replace("# Recent Updates & Decisions", "# Log"), "--force replaces only the header");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_update_saves_the_tracker_when_a_changelog_header_cannot_be_written() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), None)?;
+    let updates = workspace.join("UPDATES.md");
+    let template = fixture.config_dir.path().join("UPDATES.md");
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Decisions"))?;
+    fs::set_permissions(&updates, fs::Permissions::from_mode(0o444))?;
+    let result = update_output(&fixture, false, false);
+    let partial = fixture.manager().update_partial(&["UPDATES.md".to_string()], &[], None, None, false, false);
+    fs::set_permissions(&updates, fs::Permissions::from_mode(0o644))?;
+    assert!(result.is_err() == true && partial.is_err() == true, "a read-only changelog file cannot get its header");
+    Ok(())
+}
+
+#[test]
+fn test_update_file_previews_a_changelog_header_refresh() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    fixture.init(Some("bogus"), None)?;
+    let template = fixture.config_dir.path().join("UPDATES.md");
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Decisions"))?;
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.update_partial(&["UPDATES.md".to_string()], &[], None, None, false, true)?;
+    assert!(captured.out.text().contains("UPDATES.md: part above the changelog marker would be refreshed") == true);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_update_never_writes_a_changelog_header_through_a_symbolic_link() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), None)?;
+    let updates = workspace.join("UPDATES.md");
+    fs::rename(&updates, workspace.join("LOG.md"))?;
+    std::os::unix::fs::symlink("LOG.md", &updates)?;
+    let template = fixture.config_dir.path().join("UPDATES.md");
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Decisions"))?;
+
+    fixture.manager().update_partial(&["UPDATES.md".to_string()], &[], None, None, true, false)?;
+    update_output(&fixture, true, false)?;
+    assert!(fs::read_to_string(workspace.join("LOG.md"))?.starts_with("# Recent Updates & Decisions") == true, "the linked file keeps its header (SPEC-49)");
+    assert!(crate::utils::is_symlink(&updates) == true);
     Ok(())
 }

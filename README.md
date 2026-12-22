@@ -26,7 +26,7 @@ slopctl is a command-line tool that helps you:
 - **Layered template systems** – Stack your own or private template systems (local folders, public or private git repos) on a baseline catalog; every installed file records which system it came from ([details](#adding-template-systems-layers))
 - **Keep catalogs synchronized** – Update global templates and agent defaults from remote sources
 - **AI-assisted merge** – Merge customized files with updated templates using any LLM provider the model catalog describes (Anthropic and OpenAI ship; add others such as Ollama or Mistral to your own catalog)
-- **Append-only decision log** – `UPDATES.md` keeps the "Recent Updates & Decisions" history below a changelog marker that init, update, and merge never overwrite
+- **Append-only decision log** – `UPDATES.md` keeps the "Recent Updates & Decisions" history below a changelog marker that slopctl never writes
 - **Workspace health checks** – Detect and fix stale or broken managed files with `doctor --fix`; run `doctor --smart` for AI-assisted linting of `AGENTS.md`
 - **Enforce governance** – Built-in guardrails for no auto-commits and human confirmation
 - **Support multiple agents** – Compatible with every agent in the default catalog (see [Supported Agents](#supported-agents)), plus your own via [agent overlays](#adding-a-custom-agent)
@@ -852,7 +852,7 @@ When a skill is refreshed, slopctl-managed files that were removed upstream are 
 
 Files written by `merge` are tracked as merged: the tracker remembers which template content the merge was based on. `update` and `init` leave a merged file alone while that template is unchanged. When the template changes, they skip the file with a hint to run `slopctl merge` again; `--force` replaces it with the plain template. Selecting a merged file with `--file`/`--skill` needs `--force`, like a customized file.
 
-This differs from `templates --update` (which downloads/updates the *global* catalog) and from `init` (which installs something *new*: a language or an agent). `AGENTS.md` is kept current section by section (see [Modified AGENTS.md locally](#common-scenarios)); changelog-marker files (e.g. `UPDATES.md`) are never refreshed by `update`, under any flag; use `merge`. `update --file AGENTS.md` is refused: run a bare `update`.
+This differs from `templates --update` (which downloads/updates the *global* catalog) and from `init` (which installs something *new*: a language or an agent). `AGENTS.md` is kept current section by section (see [Modified AGENTS.md locally](#common-scenarios)); in changelog-marker files (e.g. `UPDATES.md`) `update` refreshes only the part above the marker while it is unedited (`--force` replaces an edited one) and never writes the log below it, under any flag. `update --file AGENTS.md` is refused: run a bare `update`.
 
 **Usage:**
 
@@ -879,7 +879,7 @@ slopctl update --skill git-workflow --dry-run       # Preview without writing
 - `--force` / `-f` - Overwrite locally customized or untracked files
 - `--dry-run` / `-n` - Preview changes without applying them
 
-A `--file` path that lives inside a skill directory is rejected with a hint to use `--skill <name>` instead (skills refresh as whole units so upstream-removed files get pruned). Without `--file`/`--skill` the whole workspace is refreshed. `AGENTS.md` is excluded in both modes (it is fragment-merged); use `merge` to update it. Changelog-marker files (e.g. `UPDATES.md`) are excluded the same way, under `--force` too, and `--file UPDATES.md` is a hard error; `merge` is the only command that refreshes the template half above the marker. Agent instruction and prompt files are created only for agents that slopctl installed; an agent detected merely through its marker directory receives skills but no agent files.
+A `--file` path that lives inside a skill directory is rejected with a hint to use `--skill <name>` instead (skills refresh as whole units so upstream-removed files get pruned). Without `--file`/`--skill` the whole workspace is refreshed. `AGENTS.md` cannot be selected with `--file`: a bare `update` syncs its sections. Changelog-marker files (e.g. `UPDATES.md`) get only the part above the marker refreshed, in both modes; an edited one needs `--force`, and the log below the marker is never written. Agent instruction and prompt files are created only for agents that slopctl installed; an agent detected merely through its marker directory receives skills but no agent files.
 
 ### `models` - Manage Global Model Defaults Catalog
 

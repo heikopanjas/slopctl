@@ -70,7 +70,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | **Fragment** | A catalog entry whose target starts with `$instructions`. Its content is inserted into AGENTS.md instead of being written as a file. |
 | **Main file** | `AGENTS.md`, assembled from the `main` template and fragments. |
 | **Part** | A fenced fragment inside AGENTS.md: a begin line `<!-- {fragment <key>} -->`, the fragment text, and an end line `<!-- {/fragment} -->` (since v26.2.0). The key is the fragment's catalog source, relative to its template system; a custom mission is keyed `mission`. The tracker records the SHA of each part's text. |
-| **Changelog-protected file** | A file containing the line `<!-- {changelog} -->` on its own (for example `UPDATES.md`). Everything below the marker belongs to the user. |
+| **Changelog-protected file** | A file containing the line `<!-- {changelog} -->` on its own (for example `UPDATES.md`). Everything below the marker belongs to the user; the part above it, the header, is the part `head` of the file (since v26.4.0). |
 | **Owner** | A language or agent recorded in a tracker entry's `lang` or `agent` array. |
 | **Origin** | The id of the template system that provided a tracked file. |
 | **Pristine / modified** | A tracked file is pristine when its content equals what slopctl last wrote and modified otherwise. See [SPEC-10](#spec-10) for why "what slopctl last wrote" is not enough. |
@@ -298,7 +298,7 @@ No request sets a temperature: current models of the shipped providers do not ac
 | `ref_count` | Always `lang.len() + agent.len()`, recomputed on load and on every change (`normalize_ownership`). |
 | `category` | Catalog section the file came from. |
 | `origin` | Template system id. None for AGENTS.md, overlay files and migrated entries. |
-| `parts` | AGENTS.md only (since v26.2.0): the SHA-256 of the text of each fenced part slopctl wrote, by part key ([section 6.1](#61-assembly)). Omitted when empty. Older slopctl versions ignore it. |
+| `parts` | AGENTS.md (since v26.2.0): the SHA-256 of the text of each fenced part slopctl wrote, by part key ([section 6.1](#61-assembly)). Changelog-protected files (since v26.4.0): the SHA-256 of the header slopctl wrote or found matching its template, under `head` (CRLF read as LF). Omitted when empty. Older slopctl versions ignore it. |
 
 Paths outside the workspace are stored as absolute keys (`FileTracker::to_relative_key`). Only an older slopctl wrote such entries, through `$userprofile` targets; v24.0.0 installs nothing outside the workspace.
 
@@ -461,8 +461,11 @@ A file that cannot be read counts as customized.
 ### 6.3 Changelog-protected files
 
 - A file is protected when a trimmed line equals `<!-- {changelog} -->` (`template_engine::is_changelog_protected`).
-- `init` and `update` (full and `--file`) MUST NOT write a protected file, under any flag. `update --file` on one is a hard error pointing to `merge`.
-- `merge` is the only command that may refresh the part above the marker. It keeps everything below.
+- No command writes below the marker, under any flag; `remove --purge --force` deletes the whole file.
+- `init` never writes a protected file.
+- Since v26.4.0 `update` (full and `--file`, also a file selected through `--skill`) keeps the header, the part above the marker, in sync with the template's header (`template_manager/changelog.rs`); a template without a marker is all header. The header is the part `head` and goes through the AGENTS.md part table ([section 6.4](#64-part-sync), the fenced and provided rows): refreshed while unedited, recorded when it equals the template, kept and reported when edited. `--force` replaces an edited header; partial `update` on an edited header without `--force` fails like any customized target. Before v26.4.0, `update --file` on a protected file was an error and only `merge` refreshed the header.
+- Without a recorded header, a file whose whole content is still what slopctl wrote has an unedited header; any other file counts as edited until its header equals the template and is recorded. A symbolic link is never written, as everywhere ([SPEC-49](#spec-49)).
+- `merge` refreshes the header too and keeps everything below.
 - `remove` and `remove --purge` keep the whole file; `--purge --force` deletes it.
 
 > <a id="spec-17"></a>**SPEC-17** · P1 · changelog protection
@@ -485,7 +488,9 @@ A file that cannot be read counts as customized.
 >
 > **Proposal.** `update` keeps the parts of these files that slopctl wrote in sync: fenced fragments with a SHA per part in the tracker, a pure decision table, the user's text never written. A read-only `diff` shows what a kept part would change. `merge`, `doctor --smart` and the model catalog are retired (decision with user, 2026-12-22). Plan: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md).
 >
-> **Partly resolved in v26.3.0.** AGENTS.md: `update`, `init` and `remove` sync its parts ([section 6.4](#64-part-sync)); a workspace from before the fences registers its unfenced fragments on the first `update`. The changelog header is still open (plan phase 3). `test_update_brings_new_and_changed_sections_into_an_edited_agents_md`, `test_update_registers_the_sections_of_an_agents_md_written_before_fences`, `test_remove_lang_takes_its_sections_out_of_an_edited_agents_md`.
+> **Partly resolved in v26.3.0.** AGENTS.md: `update`, `init` and `remove` sync its parts ([section 6.4](#64-part-sync)); a workspace from before the fences registers its unfenced fragments on the first `update`. The changelog header is still open (plan phase 3).
+>
+> **Resolved in v26.4.0.** `update` keeps the header of a changelog file in sync ([section 6.3](#63-changelog-protected-files)), full and `--file`, with the same part table. `test_update_refreshes_the_changelog_header_and_never_the_log`, `test_update_file_updates_md_refreshes_only_the_part_above_the_marker`. `test_update_brings_new_and_changed_sections_into_an_edited_agents_md`, `test_update_registers_the_sections_of_an_agents_md_written_before_fences`, `test_remove_lang_takes_its_sections_out_of_an_edited_agents_md`.
 
 ### 6.4 Part sync
 
@@ -809,7 +814,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 | `-s`, `--skill` | Skill name to refresh. Repeatable. Selects partial mode. |
 | `-l`, `--lang` | Replaces the installed languages, in bare and partial mode. Must exist in the catalog and be installed, else error with a `slopctl init --lang` hint (since v24.0.1, [SPEC-31](#spec-31)). |
 | `-a`, `--agent` | Must exist in the catalog and be installed, else error with a `slopctl init --agent` hint, in bare and partial mode (partial since v25.0.0, [SPEC-19](#spec-19)). |
-| `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection. |
+| `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Replaces an edited changelog header, never the log below it. |
 | `-n`, `--dry-run` | Show the plan, write nothing. |
 
 `update` never fetches and reads only the local cache. Since v26.3.0 bare `update` keeps AGENTS.md current ([section 6.2](#62-customized), [section 6.4](#64-part-sync)), whatever `--lang`/`--agent` narrow: it is assembled from the full installed state and the stored mission. Its changes are listed per part, the parts it keeps as skipped lines that do not count as files; from v25.3.1 to v26.2.0 it listed AGENTS.md as a skipped file. Partial `update --file AGENTS.md` is an error that points to bare `update`.
@@ -832,7 +837,7 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 **Partial update** (`update_partial`, `partial_update.rs:45`):
 1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every installed agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
 2. `--file` matches language files, integration files, agent instructions and prompts. `--skill` matches agent, language and top-level skills. A missing cached source is a hard error.
-3. Errors: AGENTS.md selected; a selected target, file or skill file, holds the changelog marker (since v25.0.0 the target decides, [SPEC-17](#spec-17)); a file inside a skill directory (use `--skill`); no match (lists what exists).
+3. Errors: AGENTS.md selected; a file inside a skill directory (use `--skill`); no match (lists what exists). A selected target that holds the changelog marker, file or skill file, gets only its header refreshed (since v26.4.0, [section 6.3](#63-changelog-protected-files); from v25.0.0 it was an error, and the target decides since then, [SPEC-17](#spec-17)).
 4. Any modified, merged or untracked target without `--force` fails the whole run.
 5. Write, prune, save.
 
@@ -1310,7 +1315,7 @@ All issues are open unless marked resolved.
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | **resolved in v25.0.0** |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
-| [SPEC-52](#spec-52) | P1 | AGENTS.md | template changes reach a customized AGENTS.md or changelog header only through the LLM | **partly resolved in v26.3.0** (AGENTS.md); changelog header: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md), phase 3 |
+| [SPEC-52](#spec-52) | P1 | AGENTS.md | template changes reach a customized AGENTS.md or changelog header only through the LLM | **resolved in v26.4.0** (AGENTS.md in v26.3.0) |
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | **resolved in v25.0.0** |
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | **resolved in v25.0.0** |
 | [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | **resolved in v25.0.0** |

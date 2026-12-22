@@ -4,6 +4,31 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v26.4.0, changelog header sync)
+
+- phase 3 of `docs/MERGE-RETIREMENT-PLAN.md`, SPEC-52 resolved: the part
+  of a changelog file above its marker, the header, follows its template
+  without an LLM; nothing writes below the marker, under any flag
+- bare `update` refreshes an unedited header, records one that equals
+  the template, and keeps and lists an edited one; `--force` replaces an
+  edited header and keeps the log
+- `update --file UPDATES.md` (and `--skill` on a skill file with a log)
+  refreshes only the header instead of failing; an edited header needs
+  `--force`
+- the header is the part `head` in the file's tracker entry and goes
+  through the same `decision::plan_part` table as an AGENTS.md part
+  (`template_manager/changelog.rs`); without a record, a file that is
+  still exactly what slopctl wrote has an unedited header
+- fixed while moving code: partial `update` planned changelog files
+  before dropping symbolic links, so `--force` would have written a
+  header through a link (SPEC-49); now planned after the link check
+- starter `recent-updates` skill (1.0 to 1.1) describes the new rule;
+  the starter `UPDATES.md` intro keeps its text until phase 5, because no
+  workspace has a recorded header yet and grown logs would see a changed
+  header as edited
+- version bump: 26.3.0 to 26.4.0 (MINOR - `update` writes changelog
+  headers, `update --file UPDATES.md` works)
+
 ### 2026-12-22 (v26.3.0, AGENTS.md part sync)
 
 - phase 2 of `docs/MERGE-RETIREMENT-PLAN.md`, SPEC-52 partly resolved:

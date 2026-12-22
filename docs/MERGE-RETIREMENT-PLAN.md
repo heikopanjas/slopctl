@@ -21,7 +21,7 @@ Hard constraints (AGENTS.md): 100% coverage on all four metrics with no suppress
 | --- | --- | --- | --- | --- |
 | [x] | 1 | Fenced fragments and part records | MINOR (26.2.0) | +180 |
 | [x] | 2 | `update` syncs AGENTS.md parts; `remove` drops them | MINOR (26.3.0) | +700 |
-| [ ] | 3 | Changelog header as a part | MINOR | +150 |
+| [x] | 3 | Changelog header as a part | MINOR (26.4.0) | +450 |
 | [ ] | 4 | `slopctl diff` | MINOR | +350 |
 | [ ] | 5 | Retire `merge`, `doctor --smart`, the model catalog | MAJOR (27.0.0) | −2,400 |
 | [ ] | 6 | Retirement warnings become errors | MAJOR (28.0.0) | −100 |
@@ -111,11 +111,12 @@ Design:
 
 Todos:
 
-- [ ] `head` part for changelog-protected entries in `update_full` and partial `update`
-- [ ] tests: head refreshed, edited head kept, log bytes unchanged in every case, `--force --file` replaces only the head
-- [ ] SPEC 6.3 and SPEC-17 note; SPEC-52 resolved
-- [ ] starter `skills/recent-updates/SKILL.md` and `UPDATES.md` template text: what `update` does to the head
-- [ ] README; AGENTS.md (changelog bullet); UPDATES.md entry; version bump
+- [x] `head` part for changelog-protected entries in `update_full` and partial `update` (`template_manager/changelog.rs`, decided by the same `plan_part` table)
+- [x] tests: head refreshed, edited head kept, log bytes unchanged in every case, `--force --file` replaces only the head
+- [x] SPEC 6.3 and SPEC-17 note; SPEC-52 resolved
+- [x] starter `skills/recent-updates/SKILL.md`: what `update` does to the head
+- [ ] starter `UPDATES.md` template intro: moved to phase 5. Existing workspaces have no recorded header, and most logs have grown since install, so a header that changes in the same release looks edited to all of them. Each `update` from 26.4.0 on records a header that still matches the template, so a change in a later release refreshes it
+- [x] README; AGENTS.md (changelog bullet); UPDATES.md entry; version bump
 
 ## Phase 4: `slopctl diff`
 
@@ -171,7 +172,7 @@ Documentation:
 - [ ] SPEC: remove sections 4.3, 8.2 (models part), 8.5, 9.4; rewrite 3.2/3.3 (keys, provider precedence), 5.1/5.2/10.3 (one hash plus parts), 6.2/6.3, 9.3; mark SPEC-10, 36, 37, 45, 47 as superseded by the retirement; never reuse their IDs
 - [ ] README: remove `merge`, `models`, `doctor --smart`, provider keys; add an "Upgrading to 27" note (config warnings, `diff`)
 - [ ] AGENTS.md: technology stack (no model-defaults), Development Guidelines (`merge` settle rule), the two LLM bullets in Agent Overlays, the LLM test bullet in Security & Safety, the environment-injection bullet in Testing (`TemplateManager.env`), every tracker bullet that names `Merged` or `template_sha`, the `merge` split bullet; the `starter` text that mentions `merge`
-- [ ] Starter text: `UPDATES.md` template intro and `recent-updates` skill no longer mention `merge`
+- [ ] Starter text: `UPDATES.md` template intro no longer mentions `merge` (deferred from phase 3; the `recent-updates` skill was updated there)
 - [ ] Every user-facing hint that names `merge` (about 28) repointed; a test asserts no output names `merge` outside the retirement notes
 - [ ] UPDATES.md entry (MAJOR, with the upgrade impact); version 27.0.0
 

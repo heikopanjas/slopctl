@@ -1,6 +1,7 @@
 //! Template management functionality for slopctl
 
 mod agents_md;
+mod changelog;
 mod defaults;
 mod doctor;
 mod init;
