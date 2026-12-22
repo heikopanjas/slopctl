@@ -4,6 +4,29 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v26.2.0, fenced AGENTS.md fragments)
+
+- phase 1 of `docs/MERGE-RETIREMENT-PLAN.md`: every fragment slopctl
+  writes into AGENTS.md sits between `<!-- {fragment <key>} -->` and
+  `<!-- {/fragment} -->`; the key is the fragment's catalog source
+  relative to its template system, `mission` for a custom mission
+- the tracker entry of AGENTS.md records the SHA of each part's text
+  (`parts`); older slopctl versions ignore the field, so no tracker
+  format bump
+- new `src/parts.rs` (`fence`, `parse`); `doctor` reports a broken fence
+  as an informational `Fence` finding and reads AGENTS.md once for this
+  and the template-marker check (`has_template_marker` now takes content)
+- the layer fragment key moved to `template_layer::relative_source`,
+  shared by layer merging and the fence key
+- plan correction: overlays cannot define AGENTS.md fragments (their
+  targets must start with `$workspace`), so the overlay key rule the plan
+  proposed is not needed; section ranges and the in-place writer move to
+  phase 2, their first user
+- no behavior change for existing workspaces yet: a customized AGENTS.md
+  is still kept by `init` and never touched by `update`; phase 2 syncs it
+- version bump: 26.1.0 to 26.2.0 (MINOR - new AGENTS.md format and
+  doctor finding)
+
 ### 2026-12-22 (plan to retire merge)
 
 - decided with user: retire `merge`, `doctor --smart` and the model

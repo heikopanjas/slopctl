@@ -2,7 +2,7 @@
 //! canonical test agent archetypes (bogus, fake, foobar) and both synthetic
 //! languages (Rust++, CppScript).
 
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use crate::{
     MergeOptions, TemplateManager, UpdateOptions,
@@ -4443,5 +4443,68 @@ fn test_update_creates_agent_directories_and_fails_on_missing_sources() -> anyho
     assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string().contains("Unsupported template version: 9")) == true);
     fs::write(&templates, fs::read_to_string(&templates)?.replacen("version: 9", "version: 1", 1))?;
     assert!(fixture.manager().update_full(None, None, false, false).is_err_and(|e| e.to_string().contains("V1 templates are no longer supported")) == true);
+    Ok(())
+}
+
+// ── Fenced fragments (MERGE-RETIREMENT-PLAN phase 1) ─────────────────────────
+
+/// The parts the tracker records for the workspace's AGENTS.md
+fn recorded_parts(workspace: &Path) -> anyhow::Result<BTreeMap<String, String>>
+{
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    Ok(tracker.get_metadata(&workspace.join("AGENTS.md")).ok_or_else(|| anyhow::anyhow!("AGENTS.md must be tracked"))?.parts.clone())
+}
+
+#[test]
+fn test_init_fences_every_fragment_and_records_its_part() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+
+    let agents_md = fs::read_to_string(workspace.join("AGENTS.md"))?;
+    assert!(
+        agents_md.contains("<!-- {languages} -->\n\n<!-- {fragment rpp-hint.md} -->\n## Rust++ Conventions\n<!-- {/fragment} -->") == true,
+        "the fragment is fenced under its catalog source: {agents_md}"
+    );
+    let written = crate::parts::parse(&agents_md);
+    assert_eq!(written.problems, Vec::new());
+    let recorded = recorded_parts(workspace)?;
+    assert_eq!(recorded, written.shas(), "the tracker records every part init wrote");
+    assert!(recorded.contains_key("rpp-hint.md") == true && recorded.contains_key("git-workflow-summary.md") == true, "{recorded:?}");
+    Ok(())
+}
+
+#[test]
+fn test_layer_fragments_are_keyed_by_their_path_inside_the_layer() -> anyhow::Result<()>
+{
+    let fixture = LayeredFixture::new()?;
+    let cwd = fixture.workspace().path().to_path_buf();
+    fixture.enable_layer(&cwd)?;
+    fixture.init(Some("fake"), Some("Rust++"))?;
+
+    let keys: Vec<String> = recorded_parts(&cwd)?.into_keys().collect();
+    assert!(keys.contains(&"private-hint.md".to_string()) == true && keys.contains(&"rpp-hint.md".to_string()) == true, "{keys:?}");
+    assert!(keys.iter().all(|key| Path::new(key).is_absolute() == false), "keys never name a cache path: {keys:?}");
+    Ok(())
+}
+
+#[test]
+fn test_doctor_reports_a_broken_fragment_fence_in_agents_md() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    let agents_md = workspace.join("AGENTS.md");
+    fs::write(&agents_md, fs::read_to_string(&agents_md)?.replacen(crate::parts::FRAGMENT_END, "", 1))?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.doctor(false, false, false, false)?;
+
+    let out = captured.out.text();
+    assert!(out.contains("Fence: AGENTS.md (a fragment starts inside fragment '") == true, "{out}");
+    assert!(out.contains("1 broken fragment fence (no automatic fix available; repair the fence lines by hand)") == true, "{out}");
+    assert!(out.contains("doctor --fix") == false, "a broken fence is informational: {out}");
     Ok(())
 }

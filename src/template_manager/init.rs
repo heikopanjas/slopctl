@@ -18,6 +18,7 @@ use crate::{
     agent_overlay::EffectiveCatalogs,
     decision::{self, PlannedFileActionKind},
     file_tracker::{FileStatus, FileTracker},
+    parts,
     template_engine::{self, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions},
     ui::Mark,
     utils::{copy_file_with_mkdir, write_file_with_mkdir}
@@ -390,6 +391,7 @@ impl TemplateManager
 
         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
         file_tracker.record(&ctx.target, sha, None, ctx.template_version, &options.main_provenance());
+        file_tracker.set_parts(&ctx.target, parts::parse(&content).shas());
 
         Ok(())
     }

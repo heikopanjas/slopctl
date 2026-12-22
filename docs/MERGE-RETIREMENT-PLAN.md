@@ -19,7 +19,7 @@ Hard constraints (AGENTS.md): 100% coverage on all four metrics with no suppress
 
 | Done | # | Theme | Version | Est. net lines |
 | --- | --- | --- | --- | --- |
-| [ ] | 1 | Fenced fragments and part records | MINOR (26.2.0) | +300 |
+| [x] | 1 | Fenced fragments and part records | MINOR (26.2.0) | +180 |
 | [ ] | 2 | `update` syncs AGENTS.md parts; `remove` drops them | MINOR | +400 |
 | [ ] | 3 | Changelog header as a part | MINOR | +150 |
 | [ ] | 4 | `slopctl diff` | MINOR | +350 |
@@ -45,19 +45,19 @@ Design:
   <!-- {/fragment} -->
   ```
 
-  The key is the fragment's source path relative to its system, the key layers already merge on. A custom mission is keyed `mission`. Fences are standalone lines, matched trimmed like the section markers, so CRLF works. A fence never equals a section marker (`<!-- {integration} -->`).
+  The key is the fragment's source path relative to its system (`template_layer::relative_source`), the key layers already merge on. A custom mission is keyed `mission`. Overlays define no fragments (their targets must start with `$workspace`), so they need no key rule. Fences are standalone lines, matched trimmed like the section markers; CRLF is read as LF. A fence never equals a section marker (`<!-- {integration} -->`).
 - **Part record.** `FileMetadata` gains `parts: BTreeMap<String, String>` (key to the SHA of the fenced content slopctl wrote), `#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]`. No tracker format bump: entries accept unknown fields, so older clients ignore it.
-- **Parser.** One pure function, `parse_parts(content) -> Parts` (new `src/parts.rs`): the section markers, each fence with its key, content range and SHA, and the problems it found (an unclosed fence, a nested fence, a fence outside any section, a duplicate key). A writer, `render_parts`, puts content back without touching a byte outside the fences.
+- **Parser.** One pure function, `parts::parse(content) -> Parts` (new `src/parts.rs`): each complete part with its key and SHA, and the problems it found (an unclosed fence, a nested fence, a stray end line, a duplicate key). Section membership, content ranges and a writer that edits parts in place come with phase 2, their first user.
 
 Todos:
 
-- [ ] `src/parts.rs`: `parse_parts`, `render_parts`, `Part`, `PartProblem`; tests in `src/parts/tests.rs` (CRLF, empty fragment, unclosed, nested, duplicate key, text between fences preserved byte for byte)
-- [ ] `generate_fresh_main` writes fences; `handle_main_template` (`template_manager/init.rs`) records `parts`
-- [ ] `FileMetadata.parts`; `FileTracker::record_parts`
-- [ ] `doctor`: report a broken fence (`PartProblem`) as an issue on AGENTS.md, with no automatic fix
-- [ ] SPEC: section 6.1 (fences), 5.1 (`parts`), 8.7 (new doctor finding)
-- [ ] README: what the fence comments are and that they may be moved but not edited away
-- [ ] AGENTS.md: bullet under File Tracker Ownership; UPDATES.md entry; version bump
+- [x] `src/parts.rs`: `fence`, `parse`, `Part`, `PartProblem`; tests in `src/parts/tests.rs` (CRLF, empty fragment, unclosed, nested, stray end, duplicate key)
+- [x] `generate_fresh_main` writes fences; `handle_main_template` (`template_manager/init.rs`) records `parts`
+- [x] `FileMetadata.parts`; `FileTracker::set_parts`
+- [x] `doctor`: report a broken fence (`PartProblem`) as a `Fence` finding on AGENTS.md, with no automatic fix
+- [x] SPEC: glossary (Part), section 6.1 (fences), 5.1 (`parts`), 8.7 (new doctor finding)
+- [x] README: what the fence comments are and that they may be moved but not edited away
+- [x] AGENTS.md: bullet under File Tracker Ownership; UPDATES.md entry; version bump
 
 ## Phase 2: `update` syncs AGENTS.md parts
 
@@ -82,7 +82,7 @@ Design:
   | no | no | yes | | `Forget` (drop the record) |
 
   The heading is the fragment's first Markdown heading line. A fragment without a heading falls back to verbatim text only.
-- **Placement of an insert.** After the last fence of the same section, else directly after the section marker. A missing section marker keeps the fragment out and reports it.
+- **Placement of an insert.** After the last fence of the same section, else directly after the section marker. A missing section marker keeps the fragment out and reports it. `parts::parse` gains the section markers and each part's byte range for this, plus a writer that changes only the bytes inside fences and inserts new parts.
 - **Scope.** The fragments are those of `resolve_all_files_with` for the installed set, exactly what `init` assembles. An `Unmodified` AGENTS.md is regenerated whole, as `init` does today.
 - **Report.** Kept parts go into the `SkipReport` with the reason, replacing today's single "AGENTS.md left alone" line. The hint names `slopctl diff AGENTS.md` once phase 4 exists, `update --force` until then.
 - **`remove`.** `remove --lang`/`--agent` plan the fragment removals of the released owners through the same table, so a removed language's rules leave AGENTS.md. The preview and the confirmation list them.

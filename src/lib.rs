@@ -42,6 +42,7 @@ mod github;
 mod http;
 mod llm;
 mod model_defaults;
+mod parts;
 mod placement;
 mod starter;
 mod template_engine;

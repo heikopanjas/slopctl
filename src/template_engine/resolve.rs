@@ -14,7 +14,7 @@ use crate::{
     agent_overlay::EffectiveCatalogs,
     bom,
     file_tracker::{AGENT_ALL, LANG_NONE, Provenance},
-    github,
+    github, template_layer,
     utils::normalize_path
 };
 
@@ -28,10 +28,22 @@ pub struct TemplateContext
     pub source:           PathBuf,
     /// Path to the target AGENTS.md location in the workspace
     pub target:           PathBuf,
-    /// Fragment files to merge into AGENTS.md: (source_path, category) pairs
-    pub fragments:        Vec<(PathBuf, String)>,
+    /// Fragments to merge into AGENTS.md, in catalog order
+    pub fragments:        Vec<Fragment>,
     /// Template version from templates.yml for file tracking
     pub template_version: u32
+}
+
+/// One AGENTS.md fragment: where its text comes from, where it goes, and what it is called
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Fragment
+{
+    /// Cached file holding the fragment text
+    pub source:   PathBuf,
+    /// Section of AGENTS.md the fragment fills, the name of its marker (`languages`, `integration`, ...)
+    pub category: String,
+    /// Stable name of the fragment in its fence and the tracker: its source relative to its template system
+    pub key:      String
 }
 
 /// A single resolved file with its provenance metadata
@@ -270,7 +282,7 @@ impl TemplateEngine
             return Err(anyhow::anyhow!("Main template not found: {}", main_source.display()));
         }
 
-        let mut fragments: Vec<(PathBuf, String)> = Vec::new();
+        let mut fragments: Vec<Fragment> = Vec::new();
         let mut directories_to_create: Vec<PathBuf> = Vec::new();
         let temp_path = temp_dir.path();
         let local_cache_only = options.local_cache_only;
@@ -291,7 +303,14 @@ impl TemplateEngine
                 }
                 match self.source_file(source, temp_path, local_cache_only)
                 {
-                    | Ok(source_path) if target.starts_with("$instructions") == true => fragments.push((source_path, category.to_string())),
+                    | Ok(source_path) if target.starts_with("$instructions") == true =>
+                    {
+                        fragments.push(Fragment {
+                            source:   source_path,
+                            category: category.to_string(),
+                            key:      template_layer::relative_source(&catalogs.systems.systems, source)
+                        });
+                    }
                     | Ok(source_path) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
                     | Err(e) if github::is_url(source) == false => missing_sources.push(format!("Failed to resolve {}: {}", source, e)),
                     | Err(e) => process_errors.push(format!("Failed to resolve {}: {}", source, e))

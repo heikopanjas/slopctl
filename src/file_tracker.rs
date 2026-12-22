@@ -128,7 +128,11 @@ pub struct FileMetadata
     /// Id of the template system that provided the installed content; `None` for legacy entries,
     /// AGENTS.md (which merges every system) and overlay agent files
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin:           Option<String>
+    pub origin:           Option<String>,
+    /// SHA-256 of the body of each fenced part slopctl wrote into the file, by part key; only
+    /// AGENTS.md has parts (`parts::parse`)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts:            BTreeMap<String, String>
 }
 
 impl FileMetadata
@@ -498,6 +502,13 @@ impl FileTracker
             metadata.owners_mut(kind).extend_from_slice(provenance.owners(kind));
         }
         metadata.normalize_ownership();
+    }
+
+    /// Replaces the recorded parts of a tracked file with the parts slopctl just wrote; untracked files are ignored
+    pub fn set_parts(&mut self, file_path: &Path, parts: BTreeMap<String, String>)
+    {
+        let key = self.to_relative_key(file_path);
+        self.metadata.entry(key).and_modify(|metadata| metadata.parts = parts);
     }
 
     /// Replaces the recorded SHA of a tracked file after slopctl rewrote it in place; untracked files are ignored

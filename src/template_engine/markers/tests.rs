@@ -1,7 +1,12 @@
 use std::{fs, path::PathBuf};
 
 use super::*;
-use crate::template_engine::UpdateOptions;
+use crate::template_engine::{UpdateOptions, resolve::Fragment};
+
+fn fragment(source: PathBuf, category: &str, key: &str) -> Fragment
+{
+    Fragment { source, category: category.to_string(), key: key.to_string() }
+}
 
 static TEMPLATE_BASE: &str = "\
 # AGENTS.md
@@ -92,21 +97,12 @@ fn test_is_changelog_protected_missing_file_false()
 }
 
 #[test]
-fn test_has_template_marker_finds_the_marker_on_its_own_line() -> anyhow::Result<()>
+fn test_has_template_marker_finds_the_marker_on_its_own_line()
 {
-    let dir = tempfile::TempDir::new()?;
-    let path = dir.path().join("test.md");
-    let check = |content: &str| -> anyhow::Result<bool> {
-        fs::write(&path, content)?;
-        has_template_marker(&path)
-    };
-
-    assert!(check(&format!("{}\n# Content", TEMPLATE_MARKER))? == true);
-    assert!(check(&format!("{}\r\n# Content\r\n", TEMPLATE_MARKER))? == true, "CRLF files are recognized (SPEC-15)");
-    assert!(check("# Custom content with no marker")? == false);
-    assert!(check(&format!("The marker {} is explained here.\n", TEMPLATE_MARKER))? == false, "a mention in running text is no marker");
-    assert!(has_template_marker(Path::new("/nonexistent/file.md"))? == false);
-    Ok(())
+    assert!(has_template_marker(&format!("{}\n# Content", TEMPLATE_MARKER)) == true);
+    assert!(has_template_marker(&format!("{}\r\n# Content\r\n", TEMPLATE_MARKER)) == true, "CRLF files are recognized (SPEC-15)");
+    assert!(has_template_marker("# Custom content with no marker") == false);
+    assert!(has_template_marker(&format!("The marker {} is explained here.\n", TEMPLATE_MARKER)) == false, "a mention in running text is no marker");
 }
 
 #[test]
@@ -117,12 +113,14 @@ fn test_generate_fresh_main_single_category() -> anyhow::Result<()>
     let target = dir.path().join("output/AGENTS.md");
     let frag = write_fragment(dir.path(), "rpp.md", "## Rust++ Conventions\n\nUse the configured build tool.")?;
 
-    let ctx = TemplateContext { source, target: target.clone(), fragments: vec![(frag, "languages".to_string())], template_version: 5 };
+    let ctx = TemplateContext { source, target: target.clone(), fragments: vec![fragment(frag, "languages", "rpp.md")], template_version: 5 };
     let options = UpdateOptions { lang: Some("Rust++"), ..Default::default() };
 
     let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
-    assert!(output.contains("## Rust++ Conventions") == true);
-    assert!(output.contains("<!-- {languages} -->") == true);
+    assert!(
+        output.contains("<!-- {languages} -->\n\n<!-- {fragment rpp.md} -->\n## Rust++ Conventions\n\nUse the configured build tool.\n<!-- {/fragment} -->") == true,
+        "the fragment is fenced right after its section marker: {output}"
+    );
     Ok(())
 }
 
@@ -140,12 +138,18 @@ fn test_generate_fresh_main_multiple_categories() -> anyhow::Result<()>
     let ctx = TemplateContext {
         source,
         target: target.clone(),
-        fragments: vec![(mission_frag, "mission".to_string()), (principles_frag, "principles".to_string()), (lang_frag, "languages".to_string())],
+        fragments: vec![
+            fragment(mission_frag, "mission", "mission.md"),
+            fragment(principles_frag, "principles", "principles.md"),
+            fragment(lang_frag, "languages", "lang.md"),
+        ],
         template_version: 5
     };
     let options = UpdateOptions { lang: Some("Rust++"), ..Default::default() };
 
     let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
+    let keys: Vec<String> = crate::parts::parse(&output).parts.into_iter().map(|part| part.key).collect();
+    assert_eq!(keys, ["mission.md", "principles.md", "lang.md"], "every fragment is fenced under its key, in template order");
     assert!(output.contains("Build great software") == true);
     assert!(output.contains("Keep it simple") == true);
     assert!(output.contains("Use the configured linter") == true);
@@ -180,8 +184,10 @@ fn test_generate_fresh_main_custom_mission() -> anyhow::Result<()>
     let options = UpdateOptions { mission: Some("We build CLI tools."), ..Default::default() };
 
     let output = TemplateEngine::generate_fresh_main(&ctx, &options)?;
-    assert!(output.contains("## Mission Statement") == true);
-    assert!(output.contains("We build CLI tools.") == true);
+    assert!(
+        output.contains("<!-- {fragment mission} -->\n## Mission Statement\n\nWe build CLI tools.\n<!-- {/fragment} -->") == true,
+        "a custom mission is fenced under the key 'mission': {output}"
+    );
     Ok(())
 }
 

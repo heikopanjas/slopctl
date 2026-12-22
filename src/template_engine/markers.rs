@@ -3,27 +3,25 @@
 use std::{collections::HashMap, fs, path::Path};
 
 use super::{TemplateContext, TemplateEngine, UpdateOptions};
-use crate::Result;
+use crate::{Result, parts};
 
 /// Template marker comment used to detect unmerged template files
 pub const TEMPLATE_MARKER: &str = "<!-- SLOPCTL-TEMPLATE: This marker indicates an unmerged template. Do not remove manually. -->";
 
+/// Fragment key of a mission given with `--mission` or stored in the workspace configuration
+pub(crate) const MISSION_KEY: &str = "mission";
+
 /// Changelog marker comment separating template-managed content from the user-owned log tail
 pub const CHANGELOG_MARKER: &str = "<!-- {changelog} -->";
 
-/// True when a file still carries the template marker on a line of its own
+/// True when content still carries the template marker on a line of its own
 ///
 /// The marker has one job (SPEC-15): showing that a raw template was installed without being
 /// assembled, which `doctor` reports. Whether a file is customized comes from the tracker, never
 /// from the marker. A line is compared trimmed, so CRLF files are recognized.
-///
-/// # Errors
-///
-/// Returns an error if the file exists but cannot be read
-pub fn has_template_marker(path: &Path) -> Result<bool>
+pub fn has_template_marker(content: &str) -> bool
 {
-    require!(path.exists() == true, Ok(false));
-    Ok(fs::read_to_string(path)?.lines().any(|line| line.trim() == TEMPLATE_MARKER))
+    content.lines().any(|line| line.trim() == TEMPLATE_MARKER)
 }
 
 /// Checks whether a file contains the changelog marker comment as its own line
@@ -98,23 +96,23 @@ impl TemplateEngine
         if let Some(mission_content) = options.mission
         {
             let formatted_mission = format!("## Mission Statement\n\n{}", mission_content.trim());
-            fragments_by_category.entry("mission".to_string()).or_default().push(formatted_mission);
+            fragments_by_category.entry("mission".to_string()).or_default().push(parts::fence(MISSION_KEY, &formatted_mission));
         }
 
         // Resolution leaves out the catalog's mission fragments when a mission is given; a fragment
-        // that is not readable text is left out.
-        for (fragment_path, category) in &ctx.fragments
+        // that is not readable text is left out. Each fragment is fenced, so `update` can find it again.
+        for fragment in &ctx.fragments
         {
-            if let Ok(frag) = fs::read_to_string(fragment_path)
+            if let Ok(text) = fs::read_to_string(&fragment.source)
             {
-                fragments_by_category.entry(category.clone()).or_default().push(frag);
+                fragments_by_category.entry(fragment.category.clone()).or_default().push(parts::fence(&fragment.key, &text));
             }
         }
 
         for (category, contents) in &fragments_by_category
         {
             let insertion_point = format!("<!-- {{{}}} -->", category);
-            let combined = contents.iter().map(|c| c.trim()).collect::<Vec<_>>().join("\n\n");
+            let combined = contents.join("\n\n");
             let replacement = format!("<!-- {{{}}} -->\n\n{}", category, combined);
             content = content.replace(&insertion_point, &replacement);
         }

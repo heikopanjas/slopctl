@@ -536,6 +536,7 @@ slopctl init --lang rust --dry-run
 - **With `--lang`**: Creates single AGENTS.md plus language config files; installs language-associated skills (own + inherited from shared groups) from templates.yml to cross-client directory; optional `--agent` adds agent prompts and agent skills
 - **Already-initialized guard**: when every requested `--lang`/`--agent` is already installed (per the file tracker), init errors with guidance pointing to `slopctl update`, `slopctl merge`, or `--force`; adding anything new proceeds normally
 - AGENTS.md is assembled from everything installed: the sections of every installed language and agent plus the ones this run adds, and the stored mission
+- Each section slopctl writes into AGENTS.md sits between two comment lines, `<!-- {fragment <name>} -->` and `<!-- {/fragment} -->`, and the file tracker records what slopctl wrote there. You can move a section with its two lines or delete it whole; keep the two lines when you edit the text inside, so slopctl can still tell your text from its own. Markdown viewers do not show the lines
 - While AGENTS.md is the unedited version slopctl wrote (per the file tracker), init regenerates it; once you edited it, or if slopctl did not write it, init keeps it and tells you to run `slopctl merge` to bring in the new sections (`--force` overwrites it)
 - Tracked files with local modifications that add no new owners are skipped (local version kept); `merge` is their update path, `--force` overwrites
 - **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint to combine it with `slopctl merge`, move it aside, or replace it with `--force`. slopctl never records your existing files on its own, so no command overwrites or deletes them without `--force`
@@ -657,6 +658,7 @@ slopctl doctor [--fix] [--dry-run] [--verbose] [--smart]
 | **Unowned** | An orphaned file that no language or agent owns, so no `remove` reaches it | `!` |
 | **Outside** | Tracked outside the workspace by an older slopctl; it is refreshed but never deleted | `!` |
 | **Untracked** | A file slopctl did not install sits where the catalog would install one | `!` |
+| **Fence** | A section fence in AGENTS.md is broken: a `<!-- {fragment ...} -->` line without its `<!-- {/fragment} -->`, or the other way round, or a section name used twice. Repair the lines by hand | `!` |
 
 Doctor also reports, as warnings: a backed-up tracker (`.slopctl/tracker.yml.bak`), a configured template layer that is not fetched or was fetched from another source (run `slopctl templates --update`), an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed.
 

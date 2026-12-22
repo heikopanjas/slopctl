@@ -69,6 +69,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | **Registration** | Recording a file that already exists on disk in the tracker. Since v23.3.6 the only case is `init` recording an untracked file that is byte-identical to its template ([SPEC-11](#spec-11)). Older code called this "adoption" ([SPEC-18](#spec-18)). |
 | **Fragment** | A catalog entry whose target starts with `$instructions`. Its content is inserted into AGENTS.md instead of being written as a file. |
 | **Main file** | `AGENTS.md`, assembled from the `main` template and fragments. |
+| **Part** | A fenced fragment inside AGENTS.md: a begin line `<!-- {fragment <key>} -->`, the fragment text, and an end line `<!-- {/fragment} -->` (since v26.2.0). The key is the fragment's catalog source, relative to its template system; a custom mission is keyed `mission`. The tracker records the SHA of each part's text. |
 | **Changelog-protected file** | A file containing the line `<!-- {changelog} -->` on its own (for example `UPDATES.md`). Everything below the marker belongs to the user. |
 | **Owner** | A language or agent recorded in a tracker entry's `lang` or `agent` array. |
 | **Origin** | The id of the template system that provided a tracked file. |
@@ -297,6 +298,7 @@ No request sets a temperature: current models of the shipped providers do not ac
 | `ref_count` | Always `lang.len() + agent.len()`, recomputed on load and on every change (`normalize_ownership`). |
 | `category` | Catalog section the file came from. |
 | `origin` | Template system id. None for AGENTS.md, overlay files and migrated entries. |
+| `parts` | AGENTS.md only (since v26.2.0): the SHA-256 of the text of each fenced part slopctl wrote, by part key ([section 6.1](#61-assembly)). Omitted when empty. Older slopctl versions ignore it. |
 
 Paths outside the workspace are stored as absolute keys (`FileTracker::to_relative_key`). Only an older slopctl wrote such entries, through `$userprofile` targets; v24.0.0 installs nothing outside the workspace.
 
@@ -409,7 +411,10 @@ Since v25.0.0 AGENTS.md is assembled from the full installed state ([SPEC-16](#s
 1. Read the `main` template and drop every line that is `TEMPLATE_MARKER`, whatever its line ending.
 2. Insert a `languages` group, so its marker is always filled, possibly empty.
 3. A mission replaces the `mission` fragments with `## Mission Statement\n\n<text>`.
-4. For each category, replace every `<!-- {category} -->` with itself, a blank line, and the trimmed fragments joined by blank lines. Categories without a marker in the template are dropped silently.
+4. Fence every fragment (`parts::fence`): a begin line `<!-- {fragment <key>} -->`, the trimmed fragment text, and the end line `<!-- {/fragment} -->` (since v26.2.0). The key is the fragment's source relative to its template system (`template_layer::relative_source`), so a layer fragment that replaces a baseline fragment keeps its key; a custom mission is keyed `mission`. Overlays cannot define fragments, because their targets must start with `$workspace`.
+5. For each category, replace every `<!-- {category} -->` with itself, a blank line, and the fenced fragments joined by blank lines. Categories without a marker in the template are dropped silently.
+
+`parts::parse` finds the parts again: fence lines are compared trimmed, CRLF is read as LF, and a part's SHA covers the lines between its fences. A begin line inside an open part, an end line without an open part, an unclosed part and a repeated key are reported as problems; only complete parts count, and of two with one key only the first. `init` records the SHA of every part it wrote in the tracker's `parts`.
 
 Categories are the section names: `preamble`, `principles`, `mission`, `languages`, `integration`, `agent`.
 
@@ -1007,6 +1012,7 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
 | Unowned | an orphan no language or agent owns, so no `remove` reaches it | none |
 | Outside | tracker key is an absolute path outside the workspace ([SPEC-25](#spec-25)) | none |
 | Untracked | a file slopctl did not install sits at a provided target | none (`update --force` replaces, `merge` combines) |
+| Fence | a fragment fence in a `main` file that does not form a complete part ([section 6.1](#61-assembly); since v26.2.0) | none; repair the fence lines by hand |
 
 Workspace-level findings (since v25.0.0, informational): a `tracker.yml.bak`; a configured layer that is not fetched or was fetched from another source; with the cache, an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed. The `--fix` hint is printed only when a fixable issue exists.
 

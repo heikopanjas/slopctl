@@ -15,6 +15,7 @@ use crate::{
     config::EffectiveConfig,
     file_tracker::{FileMetadata, FileStatus, FileTracker, Owner, Provenance},
     llm::ChatMessage,
+    parts::{self, PartProblem},
     template_engine::{self, AGENTS_MD},
     template_layer::{self, SourceManifest},
     ui::Mark,
@@ -42,7 +43,9 @@ enum IssueKind
     UntrackedFile,
     /// The catalog provides the file for owners its tracker entry does not record, so `remove
     /// --lang`/`--agent` would skip it; carries only the missing owners
-    MissingOwners(Provenance)
+    MissingOwners(Provenance),
+    /// A fragment fence in AGENTS.md that does not form a complete fragment (informational; fixed by hand)
+    BrokenFence(PartProblem)
 }
 
 impl IssueKind
@@ -65,7 +68,8 @@ impl IssueKind
             | Self::UnownedFile => "Unowned:",
             | Self::OutsideWorkspace => "Outside:",
             | Self::UntrackedFile => "Untracked:",
-            | Self::MissingOwners(_) => "Owners:"
+            | Self::MissingOwners(_) => "Owners:",
+            | Self::BrokenFence(_) => "Fence:"
         }
     }
 
@@ -88,6 +92,7 @@ impl IssueKind
                     missing.lang.iter().map(|name| format!("language '{}'", name)).chain(missing.agent.iter().map(|name| format!("agent '{}'", name))).collect();
                 format!("(its tracker entry does not record {} as {}, so 'slopctl remove' would skip it)", names.join(", "), plural(names.len(), "an owner", "owners"))
             }
+            | Self::BrokenFence(problem) => format!("({})", problem.describe())
         }
     }
 }
@@ -211,6 +216,7 @@ impl TemplateManager
         let modified = count(|kind| matches!(kind, IssueKind::ModifiedFile));
         let orphaned = count(|kind| matches!(kind, IssueKind::OrphanedFile(_)));
         let unrecorded = count(|kind| matches!(kind, IssueKind::MissingOwners(_)));
+        let fences = count(|kind| matches!(kind, IssueKind::BrokenFence(_)));
         let summaries = [
             (missing, Mark::Fail, format!("missing file{}", plural(missing, "", "s"))),
             (unmerged, Mark::Fail, format!("file{} with unmerged template marker", plural(unmerged, "", "s"))),
@@ -220,7 +226,8 @@ impl TemplateManager
                 orphaned,
                 Mark::Warn,
                 format!("orphaned file{} (remove with 'slopctl remove --source <id>', '--lang' or '--agent', or delete manually)", plural(orphaned, "", "s"))
-            )
+            ),
+            (fences, Mark::Warn, format!("broken fragment fence{} (no automatic fix available; repair the fence lines by hand)", plural(fences, "", "s")))
         ];
 
         self.ui.blank();
@@ -477,8 +484,10 @@ impl TemplateManager
         {
             let path = workspace.join(&rel_path);
             let status = tracker.check_modification(&path)?;
-            // Only main files carry the template marker; one still present means merge never ran.
-            let unmerged = matches!(status, FileStatus::Unmodified) == true && metadata.category == "main" && template_engine::has_template_marker(&path)? == true;
+            // Only main files carry the template marker and fragment fences; they are read once for both.
+            let main_content = (metadata.category == "main" && matches!(status, FileStatus::Deleted) == false).then(|| fs::read_to_string(&path)).transpose()?;
+            // A template marker still present means merge never ran.
+            let unmerged = matches!(status, FileStatus::Unmodified) == true && main_content.as_deref().is_some_and(template_engine::has_template_marker) == true;
             let (icon, label, kind) = match status
             {
                 | FileStatus::Deleted => ("✗".red().to_string(), "Missing: ", Some(IssueKind::MissingFile)),
@@ -499,6 +508,12 @@ impl TemplateManager
             // A key that is an absolute path was installed outside the workspace (SPEC-25).
             let outside = rel_path.is_absolute() == true && matches!(status, FileStatus::Deleted) == false;
             issues.extend(outside.then(|| DoctorIssue { kind: IssueKind::OutsideWorkspace, path: path.clone() }));
+            issues.extend(
+                main_content
+                    .iter()
+                    .flat_map(|content| parts::parse(content).problems)
+                    .map(|problem| DoctorIssue { kind: IssueKind::BrokenFence(problem), path: path.clone() })
+            );
             issues.extend(kind.map(|kind| DoctorIssue { kind, path }));
         }
 
