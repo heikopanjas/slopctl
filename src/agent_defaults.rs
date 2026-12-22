@@ -4,7 +4,7 @@
 //! prompt/command directories, and skill directories. The registry is loaded
 //! from `agent-defaults.yml` in the global template cache. There is no
 //! compile-time embedded fallback: the catalog is authoritative, matching
-//! `templates.yml` and `model-defaults.yml`, and callers must handle a missing
+//! `templates.yml`, and callers must handle a missing
 //! or unparsable cache by pointing the user at `slopctl templates --update`.
 
 use std::path::{Component, Path, PathBuf};

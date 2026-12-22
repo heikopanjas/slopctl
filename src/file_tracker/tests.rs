@@ -18,40 +18,30 @@ fn test_calculate_sha256() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_record_installation_with_template_reports_merged() -> anyhow::Result<()>
+fn test_load_reads_a_file_merge_wrote_as_edited_and_never_writes_its_template_sha_again() -> anyhow::Result<()>
 {
     let temp_dir = TempDir::new()?;
     let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
-
     let merged_file = workspace.join("merged.md");
     fs::write(&merged_file, b"template plus user lines")?;
-    let installed_sha = FileTracker::calculate_sha256(&merged_file)?;
+    let merged_sha = FileTracker::calculate_sha256(&merged_file)?;
     let template_sha = FileTracker::calculate_sha256_bytes(b"template");
 
-    tracker.record(&merged_file, installed_sha.clone(), Some(template_sha.clone()), 5, &crate::file_tracker::Provenance {
-        lang:     Vec::new(),
-        agent:    Vec::new(),
-        category: "language".into(),
-        origin:   None
-    });
-    assert_eq!(tracker.check_modification(&merged_file)?, FileStatus::Merged);
-    assert_eq!(tracker.get_metadata(&merged_file).map(|metadata| metadata.template_sha().to_string()), Some(template_sha));
+    // What `merge` recorded before v27.0.0: the merged content, plus the template it came from.
+    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    tracker.record_installation(&merged_file, merged_sha.clone(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
+    tracker.record_installation(&workspace.join("plain.md"), "plain".into(), 5, "Rust++".into(), AGENT_ALL.into(), "language".into());
+    tracker.save()?;
+    let path = workspace.join(SLOPCTL_DIR).join(TRACKER_FILE);
+    let saved = fs::read_to_string(&path)?;
+    fs::write(&path, saved.replacen(&format!("original_sha: {}\n", merged_sha), &format!("original_sha: {}\n    template_sha: {}\n", merged_sha, template_sha), 1))?;
 
-    fs::write(&merged_file, b"edited after the merge")?;
-    assert_eq!(tracker.check_modification(&merged_file)?, FileStatus::Modified, "an edit after a merge is a modification");
-
-    // A plain copy over a merged file clears the template SHA again.
-    tracker.record(&merged_file, installed_sha.clone(), None, 5, &crate::file_tracker::Provenance {
-        lang:     Vec::new(),
-        agent:    Vec::new(),
-        category: "language".into(),
-        origin:   None
-    });
-    let metadata = tracker.get_metadata(&merged_file).expect("entry must exist");
-    assert!(metadata.template_sha.is_none() == true);
-    assert_eq!(metadata.template_sha(), installed_sha);
-
+    let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_metadata(&merged_file).map(|metadata| metadata.original_sha.clone()), Some(template_sha));
+    assert_eq!(tracker.check_modification(&merged_file)?, FileStatus::Modified, "the merged content is the user's, kept like any edit");
+    assert_eq!(tracker.get_metadata(&workspace.join("plain.md")).map(|metadata| metadata.original_sha.clone()), Some("plain".to_string()));
+    tracker.save()?;
+    assert!(fs::read_to_string(&path)?.contains("template_sha") == false);
     Ok(())
 }
 
@@ -72,36 +62,6 @@ fn test_load_drops_registration_leftovers() -> anyhow::Result<()>
     assert!(reloaded.get_metadata(&workspace.join("registered.md")).is_none() == true, "a registration leftover must be dropped");
     assert!(reloaded.get_metadata(&workspace.join("UPDATES.md")).is_some() == true, "an installed file without owners must be kept");
     assert!(reloaded.get_metadata(&workspace.join("lang.toml")).is_some() == true, "an owned entry must be kept");
-
-    Ok(())
-}
-
-#[test]
-fn test_plain_copy_omits_template_sha_in_tracker_file() -> anyhow::Result<()>
-{
-    let temp_dir = TempDir::new()?;
-    let workspace = temp_dir.path();
-    let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
-
-    tracker.record(&workspace.join("plain.md"), "sha1".into(), Some("sha1".into()), 5, &crate::file_tracker::Provenance {
-        lang:     Vec::new(),
-        agent:    Vec::new(),
-        category: "language".into(),
-        origin:   None
-    });
-    tracker.record(&workspace.join("merged.md"), "sha2".into(), Some("sha3".into()), 5, &crate::file_tracker::Provenance {
-        lang:     Vec::new(),
-        agent:    Vec::new(),
-        category: "language".into(),
-        origin:   None
-    });
-    tracker.save()?;
-
-    let saved = fs::read_to_string(workspace.join(SLOPCTL_DIR).join(TRACKER_FILE))?;
-    assert_eq!(saved.matches("template_sha").count(), 1, "only the merged entry stores a template SHA:\n{}", saved);
-
-    let reloaded = FileTracker::new(workspace, crate::test_support::fixed_now)?;
-    assert_eq!(reloaded.get_metadata(&workspace.join("merged.md")).map(|metadata| metadata.template_sha().to_string()), Some("sha3".to_string()));
 
     Ok(())
 }
@@ -597,7 +557,7 @@ fn test_owner_lists_drop_empty_and_sentinel_owners() -> anyhow::Result<()>
     let temp_dir = TempDir::new()?;
     let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
     let file = temp_dir.path().join("a.md");
-    tracker.record(&file, "sha".into(), None, 5, &crate::file_tracker::Provenance {
+    tracker.record(&file, "sha".into(), 5, &crate::file_tracker::Provenance {
         lang:     vec!["".into(), "none".into(), "Rust++".into()],
         agent:    vec!["".into(), "all".into()],
         category: "language".into(),
@@ -660,12 +620,7 @@ fn test_check_modification_reports_an_unreadable_tracked_path() -> anyhow::Resul
     let temp_dir = TempDir::new()?;
     let mut tracker = FileTracker::new(temp_dir.path(), crate::test_support::fixed_now)?;
     let path = temp_dir.path().join("now-a-directory");
-    tracker.record(&path, "sha".into(), None, 5, &crate::file_tracker::Provenance {
-        lang:     Vec::new(),
-        agent:    Vec::new(),
-        category: "agent".into(),
-        origin:   None
-    });
+    tracker.record(&path, "sha".into(), 5, &crate::file_tracker::Provenance { lang: Vec::new(), agent: Vec::new(), category: "agent".into(), origin: None });
     fs::create_dir_all(&path)?;
     assert!(tracker.check_modification(&path).is_err() == true);
     Ok(())

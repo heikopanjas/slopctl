@@ -23,7 +23,7 @@ Hard constraints (AGENTS.md): 100% coverage on all four metrics with no suppress
 | [x] | 2 | `update` syncs AGENTS.md parts; `remove` drops them | MINOR (26.3.0) | +700 |
 | [x] | 3 | Changelog header as a part | MINOR (26.4.0) | +450 |
 | [x] | 4 | `slopctl diff` | MINOR (26.5.0) | +450 |
-| [ ] | 5 | Retire `merge`, `doctor --smart`, the model catalog | MAJOR (27.0.0) | −2,400 |
+| [x] | 5 | Retire `merge`, `doctor --smart`, the model catalog | MAJOR (27.0.0) | −4,200 |
 | [ ] | 6 | Retirement warnings become errors | MAJOR (28.0.0) | −100 |
 
 Phases 1 to 4 are worth shipping on their own; phase 5 then only deletes code and repoints hints. Phase 6 waits until the warnings have been seen in use.
@@ -149,32 +149,37 @@ Goal: slopctl calls no LLM. Everything that existed only for the LLM goes.
 
 Remove:
 
-- [ ] `merge`: `template_manager/merge.rs` and tests, `Commands::Merge`, `PartialHandling`, `.partial`/`.merged` handling, `plan_diverged` and its table rows
-- [ ] `doctor --smart` and its parser (`extract_issue_array`)
-- [ ] `src/llm.rs`, `src/model_defaults.rs` and tests; `http` stays for GitHub
-- [ ] `models` command and its `DefaultsCommand` entry; `MODEL_DEFAULTS_FILE`/`MODEL_DEFAULTS_MANIFEST`; `refresh_defaults` and `SourceManifest::ships` cover `agent-defaults.yml` only
-- [ ] `FileStatus::Merged`, `FileMetadata::template_sha` and every match arm on them; an old entry with `template_sha` loads as a plain entry (the field is ignored), so a former merged file reads `Modified` and is kept
-- [ ] `TemplateManager.env`: only `merge` reads it (for API keys); `TemplateManager::new` keeps reading `XDG_CACHE_HOME`/`XDG_CONFIG_HOME` directly
-- [ ] test support: `write_ollama_model_defaults`, `mock_ollama_reply`, the `fake-chat`/`fake-messages`/`fake-local` fixtures
-- [ ] `merge --mission`: the mission changes with `config --set mission` followed by `update` (the `mission` part refreshes); `init --mission` stays
+- [x] `merge`: `template_manager/merge.rs` and tests, `Commands::Merge`, `PartialHandling`, `.partial`/`.merged` handling, `plan_diverged` and its table rows; also `ResolvedContent` and `build_target_content_map`, which only `merge` used
+- [x] `doctor --smart` and its parser (`extract_issue_array`)
+- [x] `src/llm.rs`, `src/model_defaults.rs` and tests; `http` stays for GitHub
+- [x] `models` command and its `DefaultsCommand` entry; `MODEL_DEFAULTS_FILE`/`MODEL_DEFAULTS_MANIFEST`; `refresh_defaults` and `SourceManifest::ships` cover `agent-defaults.yml` only. The `DefaultsCommand` table stays with its one entry
+- [x] `FileStatus::Merged`, `FileMetadata::template_sha` and every match arm on them. Correction: ignoring the field would have made a former merged file read `Unmodified` (its recorded SHA is the merged content), and `update` would have overwritten it, the SPEC-10 data loss. Loading moves `template_sha` into `original_sha` instead (`FileMetadata.merged_from`, read only), so the file reads `Modified` and is kept
+- [x] `TemplateManager.env`: only `merge` read it (for API keys); `TemplateManager::new` reads `XDG_CACHE_HOME`/`XDG_CONFIG_HOME` directly
+- [x] test support: `write_ollama_model_defaults`, `mock_ollama_reply`, the provider fixtures
+- [x] `merge --mission`: the mission changes with `config --set mission` followed by `update` (the `mission` part refreshes); `init --mission` stays
 
 Retirement for one version:
 
-- [ ] Config: `merge` and `models` sections still parse, into retired fields that are never written back. Loading one warns once per file: "`merge.provider` in <file> is ignored: `merge` was retired in v27.0.0; delete the key. From v28.0.0 it is an error." `config --set`/`--delete` on a retired key is an error with the same text. `config --list` leaves them out.
-- [ ] Commands: hidden `merge` and `models` subcommands and a hidden `doctor --smart` flag that exit non-zero with the retirement note and the replacement (`update`, `diff`)
-- [ ] Cache: `templates --update` deletes a leftover `model-defaults.yml` and `.model-defaults-source.yml` from the config directory and says so
-- [ ] Starter: keep `starter/defaults/model-defaults.yml` in the archive, because slopctl up to v26 fetches it with `templates --update`; add a comment that v27 ignores it
-- [ ] `release.yml`: drop the `models.uri` setting and `models --verify --strict` from the starter job
-- [ ] `about.toml`/license manifest: confirm nothing licensed only for the LLM path remains
+- [x] Config: `merge` and `models` sections still parse, into retired fields that are never written back. `app::warn_retired_config` warns once per file and section on stderr (so piped `diff` output stays clean). Found while checking this repository: every config an older slopctl saved has empty `merge: {}` and `models: {}` sections, so only sections that set something warn. `config --set`/`--delete` on a retired key is an error naming the retirement. `config --list` leaves them out
+- [x] Commands: hidden `merge` and `models` subcommands (any arguments) and a hidden `doctor --smart` flag that exit non-zero with the retirement note and the replacement (`update`, `diff`)
+- [x] Cache: a fetch no longer carries `model-defaults.yml` and `.model-defaults-source.yml` over, so the next `templates --update` drops them; silently, instead of the planned notice, since nothing reads them
+- [x] Starter: keep `starter/defaults/model-defaults.yml` in the archive, because slopctl up to v26 fetches it with `templates --update`; a comment says v27 ignores it
+- [x] `release.yml`: drop the `models.uri` setting and `models --verify --strict` from the starter job
+- [x] `about.toml`/license manifest: no crate was only on the LLM path (`reqwest` and `serde_json` stay for GitHub and the legacy tracker), so the manifest is unchanged
+
+Decisions taken with the user while implementing (2026-12-22):
+
+- `init` on a modified file that would gain a new owner keeps the file and records the owner (`SkipModified` plus `add_owners`), like `update` treats modified files; before, `LocalChanges` stopped the install and pointed to `merge`. The variant is gone
+- `init` on an unmodified file owned by another language or agent with different template content stays an error (`OwnedElsewhere`), now naming the current owners and saying the catalog conflicts; no `merge` hint
 
 Documentation:
 
-- [ ] SPEC: remove sections 4.3, 8.2 (models part), 8.5, 9.4; rewrite 3.2/3.3 (keys, provider precedence), 5.1/5.2/10.3 (one hash plus parts), 6.2/6.3, 9.3; mark SPEC-10, 36, 37, 45, 47 as superseded by the retirement; never reuse their IDs
-- [ ] README: remove `merge`, `models`, `doctor --smart`, provider keys; add an "Upgrading to 27" note (config warnings, `diff`)
-- [ ] AGENTS.md: technology stack (no model-defaults), Development Guidelines (`merge` settle rule), the two LLM bullets in Agent Overlays, the LLM test bullet in Security & Safety, the environment-injection bullet in Testing (`TemplateManager.env`), every tracker bullet that names `Merged` or `template_sha`, the `merge` split bullet; the `starter` text that mentions `merge`
-- [ ] Starter text: `UPDATES.md` template intro no longer mentions `merge` (deferred from phase 3; the `recent-updates` skill was updated there)
-- [ ] Every user-facing hint that names `merge` repointed (most done in phase 4); decide the `init` conflicts `OwnedElsewhere` and `LocalChanges`, which `--force` does not override and which today only name `merge`; a test asserts no output names `merge` outside the retirement notes
-- [ ] UPDATES.md entry (MAJOR, with the upgrade impact); version 27.0.0
+- [x] SPEC: sections 4.3, 8.2, 8.5 and 9.4 now describe the retirement; 3.2/3.3 (keys, provider precedence), 5.1/5.2/10.3 (one hash plus parts), 6.2/6.3, 8.3, 8.4, 8.7 and 9.3 rewritten; SPEC-10, 36, 37, 45, 47 marked superseded, their IDs kept
+- [x] README: `merge`, `models`, `doctor --smart` and the provider keys removed; a "Retired in v27.0.0" section with the upgrade note
+- [x] AGENTS.md: technology stack, Development Guidelines, the LLM bullets, the environment-injection and test bullets, every tracker bullet that named `Merged` or `template_sha`, the split bullet, and a coverage note on `?` regions learned in phases 2 to 4
+- [x] Starter text: `UPDATES.md` template intro no longer mentions `merge`
+- [x] Every user-facing hint that names `merge` repointed; `test_no_command_points_to_the_retired_merge` runs every command over edited, untracked and conflicting files and asserts no output names `merge`
+- [x] UPDATES.md entry (MAJOR, with the upgrade impact); version 27.0.0
 
 ## Phase 6: warnings become errors (28.0.0)
 

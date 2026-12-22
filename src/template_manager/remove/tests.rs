@@ -370,9 +370,8 @@ fn test_split_user_owned_keeps_untracked_and_modified_files() -> anyhow::Result<
     let ws = workspace.path();
     let unmodified = ws.join("unmodified.md");
     let modified = ws.join("modified.md");
-    let merged = ws.join("merged.md");
     let untracked = ws.join("untracked.md");
-    for (path, content) in [(&unmodified, "a"), (&modified, "b"), (&merged, "c"), (&untracked, "d")]
+    for (path, content) in [(&unmodified, "a"), (&modified, "b"), (&untracked, "d")]
     {
         fs::write(path, content)?;
     }
@@ -380,20 +379,14 @@ fn test_split_user_owned_keeps_untracked_and_modified_files() -> anyhow::Result<
     let mut tracker = FileTracker::new(ws, crate::test_support::fixed_now)?;
     tracker.record_installation(&unmodified, FileTracker::calculate_sha256(&unmodified)?, 5, LANG_NONE.into(), "bogus".into(), "agent".into());
     tracker.record_installation(&modified, "stale-sha".into(), 5, LANG_NONE.into(), "bogus".into(), "agent".into());
-    tracker.record(&merged, FileTracker::calculate_sha256(&merged)?, Some("template-sha".into()), 5, &crate::file_tracker::Provenance {
-        lang:     Vec::new(),
-        agent:    Vec::new(),
-        category: "agent".into(),
-        origin:   None
-    });
 
-    let candidates = vec![unmodified.clone(), modified.clone(), merged.clone(), untracked.clone()];
+    let candidates = vec![unmodified.clone(), modified.clone(), untracked.clone()];
     let (deletable, kept) = split_user_owned(candidates.clone(), &tracker, false)?;
     assert_eq!(deletable, vec![unmodified.clone()], "only unedited slopctl files are deletable");
-    assert_eq!(kept, vec![(modified.clone(), KeepReason::Modified), (merged.clone(), KeepReason::Modified), (untracked.clone(), KeepReason::Untracked)]);
+    assert_eq!(kept, vec![(modified.clone(), KeepReason::Modified), (untracked.clone(), KeepReason::Untracked)]);
 
     let (deletable, kept) = split_user_owned(candidates, &tracker, true)?;
-    assert_eq!(deletable, vec![unmodified, modified, merged], "--force also deletes modified and merged slopctl files");
+    assert_eq!(deletable, vec![unmodified, modified], "--force also deletes modified slopctl files");
     assert_eq!(kept, vec![(untracked, KeepReason::Untracked)], "--force never deletes untracked files");
     Ok(())
 }
@@ -948,7 +941,7 @@ fn workspace_with_tracked_agent_file() -> anyhow::Result<(tempfile::TempDir, tem
     fs::write(&agent_file, "instructions")?;
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
     let provenance = crate::file_tracker::Provenance { origin: Some("fake-layer".to_string()), ..crate::file_tracker::Provenance::new(LANG_NONE, "bogus", "agent") };
-    tracker.record(&agent_file, FileTracker::calculate_sha256(&agent_file)?, None, 5, &provenance);
+    tracker.record(&agent_file, FileTracker::calculate_sha256(&agent_file)?, 5, &provenance);
     tracker.save()?;
     Ok((data_dir, workspace, agent_file))
 }
@@ -1029,8 +1022,6 @@ fn test_keep_reason_covers_every_status_and_force()
         (FileStatus::Unmodified, true, None),
         (FileStatus::Modified, false, Some(KeepReason::Modified)),
         (FileStatus::Modified, true, None),
-        (FileStatus::Merged, false, Some(KeepReason::Modified)),
-        (FileStatus::Merged, true, None),
         (FileStatus::Deleted, false, None),
         (FileStatus::Deleted, true, None)
     ];

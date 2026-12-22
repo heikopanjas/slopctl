@@ -90,7 +90,7 @@ pub(super) fn plan_head(tracker: &FileTracker, target: &Path, source: &Path, for
     {
         | PartAction::Refresh =>
         {
-            let joined = join_at_changelog(template_head, Some(log));
+            let joined = join_at_changelog(template_head, log);
             (
                 Some(
                     if crlf == true

@@ -166,7 +166,7 @@ impl TemplateManager
             {
                 match tracker.check_modification(target)?
                 {
-                    | FileStatus::Modified | FileStatus::Merged | FileStatus::NotTracked => blocked.push(display_path(target, workspace)),
+                    | FileStatus::Modified | FileStatus::NotTracked => blocked.push(display_path(target, workspace)),
                     | FileStatus::Unmodified | FileStatus::Deleted =>
                     {}
                 }
@@ -368,8 +368,6 @@ pub(super) struct SkipReport
     pub(super) sections: Vec<String>,
     /// Locally modified or untracked files (`--force` overwrites)
     modified:            Vec<String>,
-    /// Merged files whose template changed (`merge` updates, `--force` overwrites)
-    merged:              Vec<String>,
     /// Changelog-marker files (`merge` only; `--force` does not override)
     changelog:           Vec<String>,
     /// Files slopctl did not install at catalog targets (`--force` replaces, `merge` combines)
@@ -383,7 +381,7 @@ impl SkipReport
     /// Number of skipped files
     pub(super) fn total(&self) -> usize
     {
-        self.modified.len() + self.merged.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
+        self.modified.len() + self.changelog.len() + self.untracked.len() + self.linked.len()
     }
 
     /// Records a file left alone; `bucket` is one of the skip buckets of [`decision::classify_refresh`]
@@ -391,7 +389,6 @@ impl SkipReport
     {
         let list = match bucket
         {
-            | RefreshBucket::SkipMerged => &mut self.merged,
             | RefreshBucket::SkipChangelog => &mut self.changelog,
             | RefreshBucket::SkipUntracked => &mut self.untracked,
             | RefreshBucket::SkipSymlink => &mut self.linked,
@@ -413,13 +410,6 @@ impl SkipReport
             ui.item(
                 Mark::Skip,
                 &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes, --force takes them)", path.yellow())
-            );
-        }
-        for path in &self.merged
-        {
-            ui.item(
-                Mark::Skip,
-                &format!("{} (skipped - merged file, template changed; 'slopctl diff' shows the template changes, --force takes them)", path.yellow())
             );
         }
         for path in &self.changelog
@@ -466,7 +456,7 @@ pub(super) struct RefreshPlan<'a>
 
 /// Classifies every candidate and stale file of a refresh
 ///
-/// Unmodified, missing and deleted targets are refreshed; modified, merged, untracked and
+/// Unmodified, missing and deleted targets are refreshed; modified, untracked and
 /// changelog files are skipped with a report (`--force` overwrites all but changelog files).
 /// Modified stale files are kept unless forced: user edits are not slopctl's to delete.
 ///
@@ -488,7 +478,7 @@ pub(super) fn plan_refresh<'a>(
     for (target, entry) in candidates
     {
         let state = FileTracker::calculate_sha256(&entry.source).and_then(|source_sha| decision::inspect_target(tracker, target, &source_sha, &entry.provenance))?;
-        let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target)))?;
+        let bucket = decision::classify_refresh(&state, force).map_err(|conflict| anyhow::anyhow!(conflict.describe(target, &[])))?;
         if matches!(state, TargetState::File(_)) == true && matches!(bucket, RefreshBucket::Refresh | RefreshBucket::SkipModified) == true
         {
             plan.origin_switches.extend(describe_origin_switch(tracker, target, entry, workspace));
@@ -498,7 +488,7 @@ pub(super) fn plan_refresh<'a>(
             | RefreshBucket::Refresh => plan.to_refresh.push((target, *entry)),
             | RefreshBucket::UpToDate => plan.up_to_date += 1,
             | RefreshBucket::SkipChangelog => plan.changelog.push((target, *entry)),
-            | skip @ (RefreshBucket::SkipModified | RefreshBucket::SkipMerged | RefreshBucket::SkipUntracked | RefreshBucket::SkipSymlink) =>
+            | skip @ (RefreshBucket::SkipModified | RefreshBucket::SkipUntracked | RefreshBucket::SkipSymlink) =>
             {
                 plan.skips.skip(skip, display_path(target, workspace));
             }
@@ -565,7 +555,7 @@ fn refresh_files(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: 
     for (target, entry) in to_refresh
     {
         let sha = crate::utils::copy_file_with_mkdir(&entry.source, target).and_then(|()| FileTracker::calculate_sha256(target))?;
-        tracker.record(target, sha, None, version, &entry.provenance);
+        tracker.record(target, sha, version, &entry.provenance);
         ui.item(Mark::Ok, &display_path(target, workspace).yellow().to_string());
     }
     for target in stale

@@ -14,7 +14,7 @@ mod skills;
 
 pub(crate) use markers::{MainFragment, join_at_changelog, main_fragments, split_at_changelog};
 pub use markers::{TEMPLATE_MARKER, file_contains_changelog_marker, has_template_marker, is_changelog_protected};
-pub use resolve::{ResolvedContent, ResolvedFile, ResolvedFiles, TemplateContext};
+pub use resolve::{ResolvedFile, ResolvedFiles, TemplateContext};
 use skills::Resolution;
 
 /// File name of the main instructions file in the workspace root

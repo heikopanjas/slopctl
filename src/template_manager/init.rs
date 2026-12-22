@@ -18,7 +18,7 @@ use crate::{
     Result,
     agent_overlay::EffectiveCatalogs,
     decision::{self, PlannedFileActionKind},
-    file_tracker::{FileStatus, FileTracker},
+    file_tracker::{FileMetadata, FileStatus, FileTracker},
     parts,
     template_engine::{self, ResolvedFile, ResolvedFiles, TemplateContext, TemplateEngine, UpdateOptions},
     ui::Mark,
@@ -158,7 +158,10 @@ impl TemplateManager
 
             let state = decision::inspect_target(file_tracker, &entry.target, &source_sha, &entry.provenance)?;
             let kind = decision::plan_install(&state, options.force, entry.provenance.category == "skill")
-                .map_err(|conflict| conflicts.push(conflict.describe(&entry.target)))
+                .map_err(|conflict| {
+                    let owners = file_tracker.get_metadata(&entry.target).map(FileMetadata::owner_labels).unwrap_or_default();
+                    conflicts.push(conflict.describe(&entry.target, &owners));
+                })
                 .ok();
             planned_files.extend(kind.map(|kind| PlannedFileAction { index, source_sha, kind }));
         }
@@ -427,7 +430,7 @@ impl TemplateManager
         self.ui.item(Mark::Ok, &ctx.target.display().to_string().yellow().to_string());
 
         let sha = FileTracker::calculate_sha256_bytes(content.as_bytes());
-        file_tracker.record(&ctx.target, sha, None, ctx.template_version, &options.main_provenance());
+        file_tracker.record(&ctx.target, sha, ctx.template_version, &options.main_provenance());
         file_tracker.set_parts(&ctx.target, parts::parse(&content).shas());
 
         Ok(())
@@ -460,7 +463,9 @@ impl TemplateManager
 
             if planned.kind == PlannedFileActionKind::SkipModified
             {
-                // Keep the user's version and the original tracker SHA; 'slopctl diff' shows what changed.
+                // Keep the user's version and the original tracker SHA, and record the new owners, so the
+                // file counts as installed for them (decision with user, v27.0.0); 'slopctl diff' shows what changed.
+                file_tracker.add_owners(target, &entry.provenance);
                 self.ui.item(
                     Mark::Skip,
                     &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes)", target.display().to_string().yellow())
@@ -497,7 +502,7 @@ impl TemplateManager
                     self.ui.line(&format!("  {} {} (already installed)", "○".green(), target.display().to_string().yellow()));
                 }
 
-                // A tracker refresh keeps the installed content, which may be a merge of the template.
+                // A tracker refresh keeps the recorded SHA of the installed content.
                 let installed_sha = if planned.kind == PlannedFileActionKind::RefreshTracker
                 {
                     file_tracker.get_metadata(target).map_or_else(|| planned.source_sha.clone(), |metadata| metadata.original_sha.clone())
@@ -506,7 +511,7 @@ impl TemplateManager
                 {
                     planned.source_sha.clone()
                 };
-                file_tracker.record(target, installed_sha, Some(planned.source_sha.clone()), template_version, &entry.provenance);
+                file_tracker.record(target, installed_sha, template_version, &entry.provenance);
             }
         }
 

@@ -4,6 +4,42 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v27.0.0, merge, doctor --smart and the model catalog retired)
+
+- phase 5 of `docs/MERGE-RETIREMENT-PLAN.md`: slopctl no longer calls an
+  LLM or reads an API key; `merge`, `doctor --smart`, `models`,
+  `llm.rs`, `model_defaults.rs` and their tests are gone (about 4,200
+  lines); `update` syncs AGENTS.md sections and changelog headers, and
+  `slopctl diff` hands template changes for edited files to the user or
+  their coding agent
+- soft retirement for one version, as decided: hidden `merge`/`models`
+  commands and a hidden `doctor --smart` flag exit with a note naming the
+  replacement; a `merge:` or `models:` config section that sets
+  something warns once per file on stderr, is ignored and dropped on the
+  next save, and `config --set`/`--delete` on its keys fails naming the
+  retirement; all become errors in v28.0.0 (phase 6)
+- found while testing on this repository: every config an older slopctl
+  saved has empty `merge: {}` and `models: {}` sections, so empty
+  sections stay silent; otherwise every user would see the warning
+- tracker: `FileStatus::Merged` and `template_sha` are gone; a
+  `template_sha` an older `merge` wrote is moved into `original_sha` on
+  load, so the merged file reads as edited and is kept (ignoring the
+  field would have made `update` overwrite it, the SPEC-10 data loss)
+- decisions with user: `init` keeps a modified file that would gain a
+  new owner and records the owner instead of stopping; an unmodified
+  file owned elsewhere with a different template stays an error, now
+  naming the owners and the catalog conflict
+- a template fetch drops a cached `model-defaults.yml`; the starter
+  archive keeps `starter/defaults/model-defaults.yml` until v28.0.0 for
+  slopctl v26 and older; the release job no longer verifies it
+- the starter `UPDATES.md` intro no longer mentions `merge`; workspaces
+  whose `update` since v26.4.0 recorded the header get it refreshed
+- SPEC sections 4.3, 8.2, 8.5, 9.4 describe the retirement; SPEC-10,
+  36, 37, 45 and 47 are superseded; README and AGENTS.md updated
+- upgrade impact: run `slopctl templates --update` once; files `merge`
+  wrote are kept as edited; delete `merge:`/`models:` config sections
+- version bump: 26.5.0 to 27.0.0 (MAJOR - commands removed)
+
 ### 2026-12-22 (v26.5.0, slopctl diff)
 
 - phase 4 of `docs/MERGE-RETIREMENT-PLAN.md`: new read-only command

@@ -1,5 +1,9 @@
 version: 1
 
+# Retired: slopctl v27.0.0 and later ignore this file, because they no longer call an LLM.
+# It stays in the starter archive for slopctl v26 and older, whose 'templates --update' fetches it,
+# and goes away in v28.0.0.
+#
 # Every provider slopctl can use, and everything it needs to know about it.
 # Order matters: without merge.provider, the first provider whose api_key_env is set is used.
 #

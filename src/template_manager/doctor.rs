@@ -1,4 +1,4 @@
-//! Doctor command - checks for stale or broken managed files in the workspace, and the AI-assisted `--smart` analysis of AGENTS.md
+//! Doctor command - checks for stale or broken managed files in the workspace
 
 use std::{
     collections::BTreeMap,
@@ -14,9 +14,8 @@ use crate::{
     agent_overlay::EffectiveCatalogs,
     config::EffectiveConfig,
     file_tracker::{FileMetadata, FileStatus, FileTracker, Owner, Provenance},
-    llm::ChatMessage,
     parts::{self, PartProblem},
-    template_engine::{self, AGENTS_MD},
+    template_engine,
     template_layer::{self, SourceManifest},
     ui::Mark,
     utils::{display_path, normalize_path, plural}
@@ -88,8 +87,7 @@ impl IssueKind
             | Self::UntrackedFile => "(not installed by slopctl; 'slopctl diff' shows how it differs, 'slopctl update --force' replaces it)".to_string(),
             | Self::MissingOwners(missing) =>
             {
-                let names: Vec<String> =
-                    missing.lang.iter().map(|name| format!("language '{}'", name)).chain(missing.agent.iter().map(|name| format!("agent '{}'", name))).collect();
+                let names = crate::file_tracker::owner_labels(&missing.lang, &missing.agent);
                 format!("(its tracker entry does not record {} as {}, so 'slopctl remove' would skip it)", names.join(", "), plural(names.len(), "an owner", "owners"))
             }
             | Self::BrokenFence(problem) => format!("({})", problem.describe())
@@ -120,8 +118,8 @@ enum MissingFix<'a>
     Restore(&'a (PathBuf, Provenance)),
     /// The catalog no longer provides it: drop the tracker entry
     Prune,
-    /// AGENTS.md: `merge` recreates it
-    Merge,
+    /// AGENTS.md: `update` recreates it from the installed templates
+    LeaveToUpdate,
     /// A dangling symbolic link: never written through (SPEC-49)
     Linked,
     /// The catalog could not be resolved: keep the entry
@@ -138,19 +136,17 @@ impl TemplateManager
     /// installed languages or agents the catalog lost, agents detected but not installed, and
     /// provided files whose tracker entry lacks an owner the catalog provides them for;
     /// configured layers that are not fetched and a backed-up tracker are reported too.
-    /// When `smart` is true, also runs AI-assisted linting of AGENTS.md.
     ///
     /// # Arguments
     ///
     /// * `fix` - If true, restore missing files, strip leftover markers and record missing owners
     /// * `dry_run` - If true, show what `fix` would do without applying any changes
     /// * `verbose` - If true, print every checked file and its check result
-    /// * `smart` - If true, run AI-assisted linting of AGENTS.md after the standard checks
     ///
     /// # Errors
     ///
     /// Returns an error if the current directory or FileTracker cannot be read
-    pub fn doctor(&self, fix: bool, dry_run: bool, verbose: bool, smart: bool) -> Result<()>
+    pub fn doctor(&self, fix: bool, dry_run: bool, verbose: bool) -> Result<()>
     {
         let workspace = &self.workspace;
         let mut tracker = self.open_tracker(fix == true && dry_run == false)?;
@@ -176,11 +172,6 @@ impl TemplateManager
                 self.ui.blank();
                 self.ui.info("Run 'slopctl doctor --fix' to automatically fix issues");
             }
-        }
-
-        if smart == true
-        {
-            self.display_smart_analysis();
         }
 
         Ok(())
@@ -277,7 +268,7 @@ impl TemplateManager
                 {
                     | MissingFix::Restore(_) => "Would restore from the template cache",
                     | MissingFix::Prune => "Would prune tracker entry (no longer provided)",
-                    | MissingFix::Merge => "Would leave for 'slopctl update'",
+                    | MissingFix::LeaveToUpdate => "Would leave for 'slopctl update'",
                     | MissingFix::Linked => "Would leave the symbolic link alone",
                     | MissingFix::Keep => "Would keep tracker entry (catalog unavailable)"
                 };
@@ -306,7 +297,7 @@ impl TemplateManager
         {
             self.ui.item(Mark::Warn, &format!("Skipped {} modified file{} - run 'slopctl update --force' to overwrite", modified, plural(modified, "", "s")));
         }
-        if unmerged.is_empty() == false || missing.iter().any(|(_, fix)| matches!(fix, MissingFix::Merge)) == true
+        if unmerged.is_empty() == false || missing.iter().any(|(_, fix)| matches!(fix, MissingFix::LeaveToUpdate)) == true
         {
             self.ui.blank();
             self.ui.info("Run 'slopctl update' to assemble AGENTS.md from the installed templates");
@@ -326,7 +317,7 @@ impl TemplateManager
                 | MissingFix::Restore((source, provenance)) =>
                 {
                     let sha = crate::utils::copy_file_with_mkdir(source, path).and_then(|()| FileTracker::calculate_sha256(path))?;
-                    tracker.record(path, sha, None, version, provenance);
+                    tracker.record(path, sha, version, provenance);
                     self.ui.item(Mark::Ok, &format!("Restored: {}", rel(path)));
                 }
                 | MissingFix::Prune =>
@@ -334,7 +325,7 @@ impl TemplateManager
                     tracker.remove_entry(path);
                     self.ui.item(Mark::Ok, &format!("Pruned tracker entry (no longer provided): {}", rel(path)));
                 }
-                | MissingFix::Merge | MissingFix::Linked | MissingFix::Keep => self.ui.item(Mark::Warn, &format!("Kept tracker entry: {}", rel(path)))
+                | MissingFix::LeaveToUpdate | MissingFix::Linked | MissingFix::Keep => self.ui.item(Mark::Warn, &format!("Kept tracker entry: {}", rel(path)))
             }
         }
         for (path, missing) in owners
@@ -348,36 +339,6 @@ impl TemplateManager
             self.ui.item(Mark::Ok, &format!("Stripped template marker from: {}", rel(path)));
         }
         Ok(())
-    }
-
-    /// Runs smart analysis and prints results in a dedicated section
-    fn display_smart_analysis(&self)
-    {
-        self.ui.blank();
-        self.ui.heading("Smart Analysis:");
-        self.ui.blank();
-
-        match self.smart_doctor()
-        {
-            | Ok(smart_issues) =>
-            {
-                if smart_issues.is_empty() == true
-                {
-                    self.ui.ok("No issues detected by AI analysis");
-                }
-                else
-                {
-                    for issue in &smart_issues
-                    {
-                        self.ui.line(&issue.kind.report_line(&issue.description));
-                    }
-                }
-            }
-            | Err(e) =>
-            {
-                self.ui.warn(&format!("Smart analysis failed: {}", e));
-            }
-        }
     }
 
     /// Resolves what the current catalog provides for this workspace
@@ -496,8 +457,6 @@ impl TemplateManager
                     ("✓".green().to_string(), "OK:      ", None),
                 | FileStatus::Modified => ("!".yellow().to_string(), "Modified:", Some(IssueKind::ModifiedFile)),
                 | FileStatus::Unmodified if unmerged == true => ("✗".red().to_string(), "Unmerged:", Some(IssueKind::UnmergedTemplate)),
-                // Merged content is expected to differ from its template.
-                | FileStatus::Merged => ("✓".green().to_string(), "Merged:  ", None),
                 // `get_entries` lists tracked files only, so `NotTracked` cannot occur here.
                 | FileStatus::Unmodified | FileStatus::NotTracked => ("✓".green().to_string(), "OK:      ", None)
             };
@@ -553,7 +512,7 @@ fn plan_missing<'a>(tracker: &FileTracker, path: &Path, view: Option<&'a Catalog
     let main = tracker.get_metadata(path).is_some_and(|metadata| metadata.category == "main");
     match view
     {
-        | _ if main == true => MissingFix::Merge,
+        | _ if main == true => MissingFix::LeaveToUpdate,
         | _ if crate::utils::is_symlink(path) == true => MissingFix::Linked,
         | None => MissingFix::Keep,
         | Some(view) => view.provided.get(&normalize_path(path)).map_or(MissingFix::Prune, MissingFix::Restore)
@@ -604,146 +563,6 @@ fn missing_owners(metadata: &FileMetadata, provenance: &Provenance) -> Option<Pr
     let missing_of = |kind: Owner| -> Vec<String> { provenance.owners(kind).iter().filter(|owner| metadata.has_owner(kind, owner) == false).cloned().collect() };
     let missing = Provenance { lang: missing_of(Owner::Lang), agent: missing_of(Owner::Agent), ..Provenance::default() };
     (missing != Provenance::default()).then_some(missing)
-}
-
-/// Kind of issue detected by the smart doctor analysis
-#[derive(Debug)]
-pub enum SmartIssueKind
-{
-    /// Two or more instructions that directly conflict with each other
-    Contradiction,
-    /// A reference to a tool, version, or URL that may be outdated
-    StaleReference,
-    /// An instruction that is ambiguous or difficult to follow correctly
-    UnclearInstruction
-}
-
-impl SmartIssueKind
-{
-    /// The indented report line for an issue of this kind with `description`
-    pub fn report_line(&self, description: &str) -> String
-    {
-        match self
-        {
-            | Self::Contradiction => format!("  {} {} {}", "!".red(), "Contradiction:    ".red(), description.red()),
-            | Self::StaleReference => format!("  {} {} {}", Mark::Warn.render(), "Stale reference:  ".yellow(), description.yellow()),
-            | Self::UnclearInstruction => format!("  {} {} {}", Mark::Info.render(), "Unclear:          ".blue(), description.blue())
-        }
-    }
-}
-
-/// An issue detected by AI-assisted linting of instruction files
-#[derive(Debug)]
-pub struct SmartIssue
-{
-    pub kind:        SmartIssueKind,
-    pub description: String
-}
-
-/// The JSON array of issues in an LLM reply
-///
-/// A fenced ```json block wins; otherwise the first complete top-level array whose elements are all
-/// objects, so a bracket in leading prose (e.g. `[1]`) no longer breaks the reply (SPEC-45).
-fn extract_issue_array(response: &str) -> Option<&str>
-{
-    if let Some((_, fenced)) = response.split_once("```json") &&
-        let Some((body, _)) = fenced.split_once("```")
-    {
-        return Some(body.trim());
-    }
-    response.match_indices('[').find_map(|(start, _)| {
-        let mut stream = serde_json::Deserializer::from_str(&response[start..]).into_iter::<serde_json::Value>();
-        match stream.next()
-        {
-            | Some(Ok(serde_json::Value::Array(items))) if items.iter().all(serde_json::Value::is_object) == true =>
-                Some(&response[start..start + stream.byte_offset()]),
-            | _ => None
-        }
-    })
-}
-
-/// Parses the LLM JSON response into a list of SmartIssues
-///
-/// Takes the issue array out of the reply (see [`extract_issue_array`]), deserializes each entry,
-/// and maps kind strings to `SmartIssueKind` variants. Entries with unrecognized kinds or empty
-/// descriptions are skipped.
-fn parse_smart_issues(response: &str) -> Result<Vec<SmartIssue>>
-{
-    let json_slice = extract_issue_array(response).ok_or_else(|| anyhow::anyhow!("The AI reply contains no JSON array of issues"))?;
-    let raw: Vec<serde_json::Value> = serde_json::from_str(json_slice).map_err(|e| anyhow::anyhow!("Failed to parse smart issues JSON: {}", e))?;
-
-    let mut issues: Vec<SmartIssue> = Vec::new();
-    for item in raw
-    {
-        let kind_str = item["kind"].as_str().unwrap_or("").to_lowercase();
-        let description = item["description"].as_str().unwrap_or("").to_string();
-
-        let kind = match kind_str.as_str()
-        {
-            | "contradiction" => SmartIssueKind::Contradiction,
-            | "stale_reference" => SmartIssueKind::StaleReference,
-            | "unclear_instruction" => SmartIssueKind::UnclearInstruction,
-            | _ => continue
-        };
-
-        if description.is_empty() == false
-        {
-            issues.push(SmartIssue { kind, description });
-        }
-    }
-
-    Ok(issues)
-}
-
-impl TemplateManager
-{
-    /// Runs AI-assisted linting on the installed AGENTS.md
-    ///
-    /// Finds the installed AGENTS.md for the current workspace, reads its content,
-    /// and asks the LLM to identify contradictions, stale references, and unclear
-    /// instructions. Returns a list of detected issues.
-    ///
-    /// Provider and model are resolved from config (`merge.provider`/`merge.model`)
-    /// or auto-detected from environment API keys.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if provider resolution, file reading, or the LLM call fails
-    pub fn smart_doctor(&self) -> Result<Vec<SmartIssue>>
-    {
-        let workspace = &self.workspace;
-        let tracker = self.open_tracker(false)?;
-
-        // The installed AGENTS.md (category "main", first in the sorted tracker) or the workspace's.
-        // It is checked before the provider is set up, so a missing file is the error (SPEC-45).
-        let agents_md_path = tracker.absolute_entries_by_category("main").next().map(|(path, _)| path).unwrap_or_else(|| workspace.join(AGENTS_MD));
-        if agents_md_path.exists() == false
-        {
-            return Err(anyhow::anyhow!("No AGENTS.md found in workspace. Run 'slopctl init' first."));
-        }
-        let content = fs::read_to_string(&agents_md_path)?;
-        let client = self.llm_client()?;
-
-        self.ui.info("Analyzing AGENTS.md with AI...");
-
-        let messages = vec![
-            ChatMessage::system(
-                "You are a technical editor reviewing an AI coding assistant instruction file (AGENTS.md). Identify issues in exactly three categories: \
-                 \"contradiction\" (two or more instructions that directly conflict), \"stale_reference\" (a tool name, version number, or URL that appears \
-                 outdated), \"unclear_instruction\" (an instruction that is ambiguous or interpretable in multiple ways). Respond with a JSON array only — no other \
-                 text. Each element must have exactly two string fields: \"kind\" (one of: contradiction, stale_reference, unclear_instruction) and \"description\" \
-                 (a short explanation under 120 characters). If no issues are found, respond with an empty array: []"
-            ),
-            ChatMessage::user(format!("Review this AGENTS.md for issues:\n\n{}", content)),
-        ];
-
-        let response = client.chat(&messages)?;
-        if response.is_truncated() == true
-        {
-            return Err(anyhow::anyhow!("The AI analysis was cut off at the token limit; its result is incomplete"));
-        }
-        parse_smart_issues(&response.content)
-    }
 }
 
 #[cfg(test)] pub(super) mod tests;

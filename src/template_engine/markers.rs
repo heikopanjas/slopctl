@@ -68,13 +68,9 @@ pub(crate) fn split_at_changelog(content: &str) -> Option<(&str, &str)>
 }
 
 /// Joins a template half and the user's changelog half back into one document
-pub(crate) fn join_at_changelog(template_half: &str, changelog: Option<&str>) -> String
+pub(crate) fn join_at_changelog(template_half: &str, changelog: &str) -> String
 {
-    match changelog
-    {
-        | Some(changelog) => format!("{}{}{}", template_half, CHANGELOG_MARKER, changelog),
-        | None => template_half.to_string()
-    }
+    format!("{}{}{}", template_half, CHANGELOG_MARKER, changelog)
 }
 
 /// One fragment of AGENTS.md with its text, in assembly order

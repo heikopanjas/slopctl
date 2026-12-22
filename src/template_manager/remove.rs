@@ -100,8 +100,8 @@ fn keep_reason(status: FileStatus, force: bool) -> Option<KeepReason>
     match status
     {
         | FileStatus::NotTracked => Some(KeepReason::Untracked),
-        | FileStatus::Modified | FileStatus::Merged if force == false => Some(KeepReason::Modified),
-        | FileStatus::Unmodified | FileStatus::Modified | FileStatus::Merged | FileStatus::Deleted => None
+        | FileStatus::Modified if force == false => Some(KeepReason::Modified),
+        | FileStatus::Unmodified | FileStatus::Modified | FileStatus::Deleted => None
     }
 }
 
@@ -641,7 +641,8 @@ impl TemplateManager
     /// The counterpart to dropping a template layer from the configuration: deletes tracked files
     /// whose recorded origin is `source` and drops their tracker entries (also for files already
     /// gone from disk). Changelog-marker files are kept like in `remove --lang`; AGENTS.md has no
-    /// single origin and is never touched (re-run `slopctl merge` to drop a system's fragments).
+    /// single origin and is never touched; `slopctl update` removes the parts of a system that is no
+    /// longer configured (SPEC-52).
     ///
     /// # Arguments
     ///

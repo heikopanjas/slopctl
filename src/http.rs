@@ -6,7 +6,7 @@ use reqwest::blocking::Client;
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
 
-/// Returns the process-wide HTTP client for GitHub and LLM requests
+/// Returns the process-wide HTTP client for GitHub requests
 ///
 /// Built once with the `slopctl` user agent, a 30 s connect timeout, and a 300 s request timeout.
 ///

@@ -5,10 +5,9 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use crate::{
-    MergeOptions, TemplateManager, UpdateOptions,
+    TemplateManager, UpdateOptions,
     agent_defaults::AGENT_DEFAULTS_FILE,
     file_tracker::FileTracker,
-    model_defaults::MODEL_DEFAULTS_FILE,
     template_engine::{TEMPLATE_MARKER, markers::CHANGELOG_MARKER},
     test_support::RecordInstallation
 };
@@ -144,20 +143,6 @@ agents:
 "#
         )?;
 
-        // ── model-defaults.yml ───────────────────────────────────────────
-        fs::write(
-            d.join(MODEL_DEFAULTS_FILE),
-            r#"version: 1
-providers:
-  - name: ollama
-    endpoint: http://localhost:11434/api/chat
-    models_endpoint: http://localhost:11434/api/tags
-    default_model: test-ollama-model
-    api: ollama
-    max_tokens: 1024
-"#
-        )?;
-
         // ── Agent source files ───────────────────────────────────────────
         fs::create_dir_all(d.join("bogus"))?;
         fs::write(d.join("bogus/instructions.md"), "# Bogus instructions\n")?;
@@ -241,13 +226,7 @@ providers:
 
     fn doctor(&self, fix: bool, dry_run: bool) -> anyhow::Result<()>
     {
-        self.manager().doctor(fix, dry_run, false, false)
-    }
-
-    fn merge_dry_run(&self, agent: Option<&str>, lang: Option<&str>) -> anyhow::Result<()>
-    {
-        let options = MergeOptions { lang, agent, mission: None, ..Default::default() };
-        self.manager().merge(&options, true, false, false)
+        self.manager().doctor(fix, dry_run, false)
     }
 
     fn verify(&self) -> anyhow::Result<()>
@@ -533,7 +512,7 @@ fn test_init_second_lang_blocks_conflicting_shared_file() -> anyhow::Result<()>
     assert!(result.is_err() == true, "different shared file content must be rejected");
     let message = result.unwrap_err().to_string();
     assert!(message.contains(".gitignore") == true);
-    assert!(message.contains("slopctl merge") == true);
+    assert!(message.contains("from a different template") == true && message.contains("merge") == false, "{}", message);
     assert!(workspace.path().join(".cppscript-format").exists() == false, "failed preflight must not write second language files");
 
     Ok(())
@@ -728,7 +707,7 @@ fn test_doctor_records_owners_the_tracker_lacks_for_provided_files() -> anyhow::
 
     let mut manager = fixture.manager();
     let captured = crate::test_support::capture(&mut manager);
-    manager.doctor(false, false, false, false)?;
+    manager.doctor(false, false, false)?;
     let out = captured.out.take().replace('\\', "/");
     for expected in [
         "Owners: .rpp.toml (its tracker entry does not record language 'Rust++' as an owner, so 'slopctl remove' would skip it)",
@@ -740,18 +719,18 @@ fn test_doctor_records_owners_the_tracker_lacks_for_provided_files() -> anyhow::
     }
     assert!(out.contains("rpp-coding-conventions") == false, "update reconciles the owners of skill copies: {}", out);
 
-    manager.doctor(true, true, false, false)?;
+    manager.doctor(true, true, false)?;
     assert!(captured.out.take().replace('\\', "/").contains("Would record the missing owners of: .rpp.toml") == true);
     let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&language_file).is_some_and(|metadata| metadata.is_unreferenced() == true), "a dry run records nothing");
 
-    manager.doctor(true, false, false, false)?;
+    manager.doctor(true, false, false)?;
     assert!(captured.out.take().replace('\\', "/").contains("Recorded the missing owners of: .fake/commands/init-session.md") == true);
     let tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     assert!(tracker.get_metadata(&language_file).is_some_and(|metadata| metadata.has_lang("Rust++") == true && metadata.ref_count == 1) == true);
     assert!(tracker.get_metadata(&agent_file).is_some_and(|metadata| metadata.agent == ["fake"]) == true);
 
-    manager.doctor(false, false, false, false)?;
+    manager.doctor(false, false, false)?;
     assert!(captured.out.text().contains("Owners:") == false, "the fix leaves nothing to report");
     Ok(())
 }
@@ -827,14 +806,14 @@ fn test_doctor_reports_workspace_level_findings() -> anyhow::Result<()>
     let mut tracker = FileTracker::new(&cwd, crate::test_support::fixed_now)?;
     tracker.remove_entry(&cwd.join(".rpp.toml"));
     let ghost = crate::file_tracker::Provenance { lang: vec!["Gone".into()], agent: vec!["ghost".into()], category: "language".into(), origin: None };
-    tracker.record(&cwd.join("ghost.md"), FileTracker::calculate_sha256(&cwd.join("ghost.md"))?, None, 5, &ghost);
-    tracker.record(&outside, FileTracker::calculate_sha256(&outside)?, None, 5, &crate::file_tracker::Provenance { lang: vec!["Rust++".into()], ..ghost.clone() });
+    tracker.record(&cwd.join("ghost.md"), FileTracker::calculate_sha256(&cwd.join("ghost.md"))?, 5, &ghost);
+    tracker.record(&outside, FileTracker::calculate_sha256(&outside)?, 5, &crate::file_tracker::Provenance { lang: vec!["Rust++".into()], ..ghost.clone() });
     tracker.save()?;
     fs::write(FileTracker::backup_path(&cwd), "files: [broken\n")?;
 
     let mut manager = fixture.manager();
     let captured = crate::test_support::capture(&mut manager);
-    manager.doctor(false, false, true, false)?;
+    manager.doctor(false, false, true)?;
     let out = captured.out.text().replace('\\', "/");
     for expected in [
         "Untracked: .rpp.toml", "Orphaned: ghost.md", "Outside: ", "Backup: .slopctl/tracker.yml.bak",
@@ -850,7 +829,7 @@ fn test_doctor_reports_workspace_level_findings() -> anyhow::Result<()>
     let mut config = crate::Config::load_workspace(&cwd)?;
     config.templates.layers = vec![crate::config::LayerSpec { id: "team".into(), ..Default::default() }];
     config.save_workspace(&cwd)?;
-    manager.doctor(false, false, false, false)?;
+    manager.doctor(false, false, false)?;
     let out = captured.out.text();
     assert!(out.contains("Template layers cannot be checked") == true, "got: {}", out);
     Ok(())
@@ -865,14 +844,14 @@ fn test_doctor_reports_unfetched_and_stale_layers() -> anyhow::Result<()>
     fixture.init(Some("fake"), Some("Rust++"))?;
     let mut manager = fixture.manager();
     let captured = crate::test_support::capture(&mut manager);
-    manager.doctor(false, false, false, false)?;
+    manager.doctor(false, false, false)?;
     assert!(captured.out.take().contains("Template layer") == false, "a cached layer is no finding");
 
     let mut config = crate::Config::load_workspace(&cwd)?;
     config.templates.layers =
         vec![crate::config::LayerSpec { git_ref: Some("other".into()), ..fixture.spec() }, crate::config::LayerSpec { id: "unfetched".into(), ..fixture.spec() }];
     config.save_workspace(&cwd)?;
-    manager.doctor(false, false, false, false)?;
+    manager.doctor(false, false, false)?;
     let out = captured.out.text();
     assert!(out.contains("Template layer 'fake-layer' was fetched from another source; run 'slopctl templates --update'") == true, "got: {}", out);
     assert!(out.contains("Template layer 'unfetched' is not fetched") == true, "got: {}", out);
@@ -900,19 +879,17 @@ fn test_no_command_writes_through_a_symlinked_target() -> anyhow::Result<()>
     assert!(unchanged()? == true, "update --force");
     manager.update_partial(&[".rpp.toml".to_string()], &[], None, None, true, false)?;
     assert!(unchanged()? == true, "update --file --force");
-    manager.merge(&MergeOptions::default(), false, false, false)?;
-    assert!(unchanged()? == true, "merge");
     manager.init(&UpdateOptions { lang: Some("Rust++"), agent: Some("fake"), force: true, dry_run: true, ..Default::default() })?;
     manager.init(&UpdateOptions { lang: Some("Rust++"), agent: Some("fake"), force: true, ..Default::default() })?;
     assert!(crate::utils::is_symlink(&linked) == true, "init --force");
     let out = captured.out.text();
-    assert!(out.matches("a symbolic link; slopctl never writes through it").count() >= 5, "every command reports the link: {}", out);
+    assert!(out.matches("a symbolic link; slopctl never writes through it").count() >= 4, "every command reports the link: {}", out);
 
     // A dangling link is missing, but doctor --fix does not create its target.
     fs::remove_file(&linked)?;
     std::os::unix::fs::symlink("nowhere.toml", &linked)?;
-    manager.doctor(true, true, false, false)?;
-    manager.doctor(true, false, false, false)?;
+    manager.doctor(true, true, false)?;
+    manager.doctor(true, false, false)?;
     assert!(cwd.join("nowhere.toml").exists() == false && crate::utils::is_symlink(&linked) == true);
     assert!(captured.out.text().contains("Would leave the symbolic link alone") == true);
 
@@ -984,59 +961,6 @@ fn test_status_not_initialized_on_empty_workspace() -> anyhow::Result<()>
 
 // ── Merge dry-run after init ─────────────────────────────────────────────────
 
-#[test]
-fn test_merge_dry_run_all_unchanged() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-
-    fixture.init(Some("fake"), Some("Rust++"))?;
-
-    // Immediately after init, all files match the template — merge should find nothing to do
-    fixture.merge_dry_run(Some("fake"), Some("Rust++"))?;
-
-    Ok(())
-}
-
-#[test]
-fn test_merge_dry_run_detects_diverged_file() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-
-    fixture.init(Some("fake"), Some("Rust++"))?;
-
-    // Modify AGENTS.md to simulate user customization
-    let agents_md = workspace.path().join("AGENTS.md");
-    let original = fs::read_to_string(&agents_md)?;
-    fs::write(&agents_md, format!("{original}\n## My Custom Section\n"))?;
-
-    // Merge with dry_run=true: detects the divergence but writes nothing
-    fixture.merge_dry_run(Some("fake"), Some("Rust++"))?;
-
-    // Verify AGENTS.md is unchanged by the dry run
-    let after = fs::read_to_string(&agents_md)?;
-    assert!(after.contains("My Custom Section") == true, "dry-run must not modify diverged files");
-
-    Ok(())
-}
-
-#[test]
-fn test_merge_dry_run_after_remove_lang() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    fixture.remove_lang("Rust++")?;
-
-    // merge never installs a language (SPEC-36): an uninstalled --lang is an error, and nothing is written
-    let result = fixture.merge_dry_run(Some("fake"), Some("CppScript"));
-    assert!(result.is_err_and(|e| e.to_string().starts_with("Language 'CppScript' is not installed")) == true);
-    assert!(workspace.path().join(".cppscript-format").exists() == false, "dry-run merge must not write new files to disk");
-
-    Ok(())
-}
-
 // ── Verify with local source ─────────────────────────────────────────────────
 
 #[test]
@@ -1068,111 +992,6 @@ fn test_verify_detects_missing_source_file() -> anyhow::Result<()>
 }
 
 // ── Merge with LLM hook ──────────────────────────────────────────────────────
-
-#[test]
-fn test_merge_writes_diverged_file_via_llm_hook() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-
-    fixture.init(Some("fake"), Some("Rust++"))?;
-
-    // Customize AGENTS.md to create divergence
-    let agents_md = workspace.path().join("AGENTS.md");
-    fs::write(&agents_md, "# My Customized Project\n\n## Custom Rules\nDo things my way.\n")?;
-
-    // Write workspace config with merge.provider = ollama (no API key needed)
-    let slopctl_dir = workspace.path().join(".slopctl");
-    fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
-
-    let merged_content = "# My Customized Project\n\n## Updated Rules\nDo things the merged way.\n";
-    let mut server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
-    let _reply = crate::test_support::mock_ollama_reply(&mut server, merged_content, "stop");
-
-    let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None, ..Default::default() };
-    fixture.manager().merge(&options, false, false, false)?;
-
-    let final_content = fs::read_to_string(&agents_md)?;
-    assert!(final_content.contains("merged way") == true, "AGENTS.md must contain the LLM-merged content");
-
-    let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    let meta = tracker.get_metadata(&agents_md);
-    assert!(meta.is_some() == true, "merged file must be tracked");
-
-    Ok(())
-}
-
-#[test]
-fn test_merge_preview_writes_sidecar() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-
-    fixture.init(Some("fake"), Some("Rust++"))?;
-
-    let agents_md = workspace.path().join("AGENTS.md");
-    let _original = fs::read_to_string(&agents_md)?;
-    fs::write(&agents_md, "# Diverged content\n")?;
-
-    let slopctl_dir = workspace.path().join(".slopctl");
-    fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
-
-    let mut server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
-    let _reply = crate::test_support::mock_ollama_reply(&mut server, "# Preview merged\n", "stop");
-
-    let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None, ..Default::default() };
-    fixture.manager().merge(&options, false, true, false)?;
-
-    // Preview mode: original file unchanged, sidecar created
-    let after = fs::read_to_string(&agents_md)?;
-    assert!(after.contains("Diverged content") == true, "original file must not be overwritten in preview mode");
-
-    let sidecar = workspace.path().join("AGENTS.md.merged");
-    assert!(sidecar.exists() == true, "sidecar .merged file must be created in preview mode");
-
-    // Clean up sidecar for test isolation
-    let _ = fs::remove_file(&sidecar);
-    Ok(())
-}
-
-#[test]
-fn test_merge_truncated_response_keeps_partial() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-
-    fixture.init(Some("fake"), Some("Rust++"))?;
-
-    let agents_md = workspace.path().join("AGENTS.md");
-    let _original = fs::read_to_string(&agents_md)?;
-    fs::write(&agents_md, "# Diverged for truncation test\n")?;
-
-    let slopctl_dir = workspace.path().join(".slopctl");
-    fs::write(slopctl_dir.join("config.yml"), "merge:\n  provider: ollama\n")?;
-
-    let mut server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
-    let _reply = crate::test_support::mock_ollama_reply(&mut server, "# Partial content that got cut off", "length");
-
-    let options = crate::MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None, ..Default::default() };
-    // SPEC-37: a truncated merge fails the command.
-    let result = fixture.manager().merge(&options, false, false, false);
-    assert!(result.is_err_and(|e| e.to_string().contains("could not be merged")) == true);
-
-    // Truncated: original file must not be overwritten
-    let after = fs::read_to_string(&agents_md)?;
-    assert!(after.contains("truncation test") == true, "truncated merge must not overwrite target");
-
-    // .partial file must be preserved for user inspection
-    let partial = workspace.path().join("AGENTS.md.partial");
-    assert!(partial.exists() == true, ".partial file must be kept on truncation");
-
-    // Clean up
-    let _ = fs::remove_file(&partial);
-    Ok(())
-}
 
 // ── Changelog-marker file lifecycle (UPDATES.md) ─────────────────────────────
 
@@ -1406,13 +1225,12 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
     manager.update_full(None, None, false, true)?;
     // A partial refresh for an agent that is not installed fails; the failing run must not write either.
     assert!(manager.update_partial(&[], &["git-workflow".to_string()], None, Some("bogus"), false, true).is_err() == true);
-    manager.merge(&MergeOptions { lang: None, agent: None, mission: None, ..Default::default() }, true, false, false)?;
     manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.remove_purge(false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.status(false)?;
     manager.diff(&[], false)?;
-    manager.doctor(false, false, false, false)?;
-    manager.doctor(true, true, false, false)?;
+    manager.doctor(false, false, false)?;
+    manager.doctor(true, true, false)?;
 
     assert_eq!(snapshot_tree(workspace.path())?, before, "dry runs and read-only commands must not change the workspace");
     assert_eq!(fs::read(&legacy)?, legacy_before, "dry runs and read-only commands must not touch the legacy global tracker");
@@ -1442,7 +1260,7 @@ fn test_reinit_keeps_merged_file() -> anyhow::Result<()>
     fixture.init(Some("fake"), Some("Rust++"))?;
     assert_eq!(fs::read_to_string(&target)?, merged, "init must keep a merge of the current template");
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    assert_eq!(tracker.check_modification(&target)?, crate::file_tracker::FileStatus::Merged, "the tracker refresh must keep the merged state");
+    assert_eq!(tracker.check_modification(&target)?, crate::file_tracker::FileStatus::Modified, "a file merge wrote reads as edited since v27.0.0");
 
     fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 120\n")?;
     fixture.init(Some("foobar"), Some("Rust++"))?;
@@ -1730,26 +1548,6 @@ fn test_reinit_force_overwrites_modified_language_file() -> anyhow::Result<()>
     Ok(())
 }
 
-#[test]
-fn test_merge_dry_run_after_updates_append_succeeds() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-
-    fixture.init(Some("bogus"), None)?;
-
-    let updates = workspace.path().join("UPDATES.md");
-    let appended = format!("{}\n### 2026-02-02 (v1.2.3, user change)\n\n- user-authored entry\n", fs::read_to_string(&updates)?);
-    fs::write(&updates, &appended)?;
-
-    // Tail-only diff classifies as Unchanged, so the dry run needs no LLM provider.
-    fixture.merge_dry_run(Some("bogus"), None)?;
-
-    assert_eq!(fs::read_to_string(&updates)?, appended, "merge dry run must not touch the log");
-
-    Ok(())
-}
-
 // ── Native-only agent ownership and path-matching regressions ────────────────
 
 #[test]
@@ -1832,35 +1630,6 @@ fn test_update_full_skips_never_installed_agent_files() -> anyhow::Result<()>
 
     assert!(workspace.path().join(".fake/commands/init-session.md").exists() == false, "update must not create agent files for a marker-only agent");
     assert!(workspace.path().join(".agents/skills/git-workflow/SKILL.md").exists() == true, "skill distribution stays marker-based");
-
-    Ok(())
-}
-
-#[test]
-fn test_merge_recreates_prompt_files_for_all_detected_agents() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-
-    fixture.init(Some("bogus"), None)?;
-    fixture.init(Some("fake"), None)?;
-
-    let bogus_file = workspace.path().join(".bogus/instructions.md");
-    let fake_file = workspace.path().join(".fake/commands/init-session.md");
-    fs::remove_file(&bogus_file)?;
-    fs::remove_file(&fake_file)?;
-
-    // Deleted files classify as New (no LLM needed); the hook guards against any
-    // unexpected divergence reaching a real provider.
-    let mut server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
-    let _reply = crate::test_support::mock_ollama_reply(&mut server, "", "stop");
-
-    let options = crate::MergeOptions { lang: None, agent: None, mission: None, ..Default::default() };
-    fixture.manager().merge(&options, false, false, false)?;
-
-    assert!(bogus_file.exists() == true, "merge without --agent must recreate the first agent's file");
-    assert!(fake_file.exists() == true, "merge without --agent must recreate the second agent's file");
 
     Ok(())
 }
@@ -2028,7 +1797,7 @@ fn simulate_merge_resync(workspace: &Path, target: &Path) -> anyhow::Result<()>
 {
     let sha = FileTracker::calculate_sha256(target)?;
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
-    tracker.record(target, sha, None, 5, &crate::file_tracker::Provenance {
+    tracker.record(target, sha, 5, &crate::file_tracker::Provenance {
         lang:     Vec::new(),
         agent:    Vec::new(),
         category: "integration".to_string(),
@@ -2038,8 +1807,8 @@ fn simulate_merge_resync(workspace: &Path, target: &Path) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Writes `merged` to `target` and records it the way `merge` does: the merged
-/// content as installed, `template` as the template it was based on.
+/// Writes `merged` to `target` and records it the way `merge` did before v27.0.0: the merged
+/// content as installed and `template` as the template it was based on (`template_sha`).
 fn simulate_merge(workspace: &Path, target: &Path, merged: &str, template: &Path) -> anyhow::Result<()>
 {
     fs::write(target, merged)?;
@@ -2047,8 +1816,16 @@ fn simulate_merge(workspace: &Path, target: &Path, merged: &str, template: &Path
     let installed_sha = FileTracker::calculate_sha256(target)?;
     let template_sha = FileTracker::calculate_sha256(template)?;
     let category = tracker.get_metadata(target).map(|metadata| metadata.category.clone()).unwrap_or_default();
-    tracker.record(target, installed_sha, Some(template_sha), 5, &crate::file_tracker::Provenance { lang: Vec::new(), agent: Vec::new(), category, origin: None });
+    tracker.record(target, installed_sha.clone(), 5, &crate::file_tracker::Provenance { lang: Vec::new(), agent: Vec::new(), category, origin: None });
     tracker.save()?;
+    // `merge` recorded the template SHA beside the merged one until v27.0.0.
+    let path = workspace.join(".slopctl/tracker.yml");
+    let legacy = fs::read_to_string(&path)?.replacen(
+        &format!("original_sha: {}\n", installed_sha),
+        &format!("original_sha: {}\n    template_sha: {}\n", installed_sha, template_sha),
+        1
+    );
+    fs::write(&path, legacy)?;
     Ok(())
 }
 
@@ -2163,21 +1940,6 @@ fn test_update_partial_overlay_agent_file_refreshes() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_merge_overlay_agent_included_in_content_map() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace();
-    write_overlay_agent(workspace.path(), "overlay v1\n")?;
-    fixture.init(Some("overlayfake"), None)?;
-
-    // Changing the overlay source makes the installed file diverge from the fresh content.
-    fs::write(workspace.path().join(".slopctl/agents/overlayfake/instructions.md"), "overlay v2\n")?;
-    fixture.merge_dry_run(Some("overlayfake"), None)?;
-    fixture.merge_dry_run(None, None)?;
-    Ok(())
-}
-
-#[test]
 fn test_remove_overlay_agent_deletes_files_and_markers() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
@@ -2211,7 +1973,6 @@ fn test_a_marker_directory_never_installs_an_agent() -> anyhow::Result<()>
     assert!(FileTracker::new(workspace, crate::test_support::fixed_now)?.get_installed_agents().is_empty() == true);
 
     let not_installed = "Agent 'bogus' is not installed in this workspace.";
-    assert!(fixture.merge_dry_run(Some("bogus"), None).is_err_and(|e| e.to_string().starts_with(not_installed)) == true);
     let partial = manager.update_partial(&[], &["git-workflow".to_string()], None, Some("bogus"), false, false);
     assert!(partial.is_err_and(|e| e.to_string().starts_with(not_installed)) == true, "partial update cannot install it either");
 
@@ -2590,132 +2351,6 @@ fn test_fetch_layer_with_wrong_id_keeps_cache_untouched() -> anyhow::Result<()>
     assert!(err.contains("declares id 'fake-layer'") == true, "got: {err}");
     assert!(crate::template_layer::layer_cache_dir(&fixture.root.path().join("templates"), "bogus-layer").exists() == false);
 
-    Ok(())
-}
-
-// ── Merge edge cases ─────────────────────────────────────────────────────────
-
-/// Initializes `fake` with `Rust++`, makes AGENTS.md and the `fake` prompt diverge, and points merge at an Ollama mock
-fn diverged_merge_fixture() -> anyhow::Result<(IntegrationFixture, mockito::ServerGuard)>
-{
-    let fixture = IntegrationFixture::new()?;
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    let workspace = fixture.workspace().path();
-    fs::write(workspace.join("AGENTS.md"), "# My project\n")?;
-    fs::write(workspace.join(".fake/commands/init-session.md"), "# My session start\n")?;
-    fs::write(workspace.join(".slopctl/config.yml"), "merge:\n  provider: ollama\n")?;
-    let server = mockito::Server::new();
-    crate::test_support::write_ollama_model_defaults(fixture.config_dir.path(), &server)?;
-    Ok((fixture, server))
-}
-
-fn merge_options() -> MergeOptions<'static>
-{
-    MergeOptions { lang: Some("Rust++"), agent: Some("fake"), mission: None, ..Default::default() }
-}
-
-#[test]
-fn test_merge_verbose_shows_messages_streams_and_token_usage() -> anyhow::Result<()>
-{
-    let (fixture, mut server) = diverged_merge_fixture()?;
-    let workspace = fixture.workspace().path().to_path_buf();
-    fixture.manager().merge(&merge_options(), true, false, true)?;
-    let cut_off = crate::test_support::mock_ollama_reply(&mut server, "# Cut off", "length");
-    let truncated = fixture.manager().merge(&merge_options(), false, false, true);
-    assert!(truncated.is_err_and(|e| e.to_string() == "2 files could not be merged; see the messages above") == true);
-    assert!(workspace.join("AGENTS.md.partial").is_file() == true);
-    assert!(workspace.join(".fake/commands/init-session.md.partial").is_file() == true);
-
-    cut_off.remove();
-    fs::remove_file(workspace.join("AGENTS.md.partial"))?;
-    fs::remove_file(workspace.join(".fake/commands/init-session.md.partial"))?;
-    let _merged = crate::test_support::mock_ollama_reply(&mut server, "# Merged\n", "stop");
-    fixture.manager().merge(&merge_options(), false, false, true)?;
-    assert_eq!(fs::read_to_string(workspace.join(".fake/commands/init-session.md"))?, "# Merged\n");
-
-    fixture.manager().merge(&merge_options(), false, false, true)?;
-    Ok(())
-}
-
-#[test]
-fn test_merge_skips_leftovers_of_earlier_runs_and_reports_llm_failures() -> anyhow::Result<()>
-{
-    let (fixture, mut server) = diverged_merge_fixture()?;
-    let workspace = fixture.workspace().path().to_path_buf();
-    let _failure = server.mock("POST", "/api/chat").with_status(500).create();
-    fs::write(workspace.join("AGENTS.md.merged"), "# Earlier preview\n")?;
-    fs::write(workspace.join(".fake/commands/init-session.md.partial"), "# Earlier partial\n")?;
-
-    fixture.manager().merge(&merge_options(), false, true, false)?;
-    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md.merged"))?, "# Earlier preview\n");
-    assert_eq!(fs::read_to_string(workspace.join(".fake/commands/init-session.md.partial"))?, "# Earlier partial\n");
-
-    // SPEC-37: the failed merge fails the command; the file with a leftover partial is only skipped.
-    let failed = fixture.manager().merge(&merge_options(), false, false, false);
-    assert!(failed.is_err_and(|e| e.to_string() == "1 file could not be merged; see the messages above") == true);
-    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, "# My project\n", "a failed merge leaves the file alone");
-    Ok(())
-}
-
-#[test]
-fn test_merge_reports_unusable_catalogs_trackers_and_files() -> anyhow::Result<()>
-{
-    let (fixture, _server) = diverged_merge_fixture()?;
-    let workspace = fixture.workspace().path().to_path_buf();
-    let merge = |options: &MergeOptions| fixture.manager().merge(options, false, false, false).err().map(|e| e.to_string()).unwrap_or_default();
-
-    assert!(merge(&MergeOptions { agent: Some("ghost"), ..merge_options() }).is_empty() == false, "an unknown agent");
-    assert!(merge(&MergeOptions { lang: Some("Cobol"), ..merge_options() }).is_empty() == false, "an unknown language");
-
-    fs::write(workspace.join("AGENTS.md"), [0xff, 0xfe])?;
-    let unreadable = merge(&merge_options());
-    assert!(unreadable.contains("AGENTS.md for merging") == true, "{}", unreadable);
-    fs::write(workspace.join("AGENTS.md"), "# My project\n")?;
-
-    fs::remove_file(fixture.config_dir.path().join(crate::model_defaults::MODEL_DEFAULTS_FILE))?;
-    assert!(merge(&merge_options()).contains("models --update") == true, "no model catalog for the LLM (SPEC-47)");
-
-    let tracker = workspace.join(".slopctl/tracker.yml");
-    fs::remove_file(&tracker)?;
-    fs::create_dir_all(&tracker)?;
-    // Without --agent: an unreadable tracker installs nothing, which would fail before the tracker error.
-    assert!(merge(&MergeOptions { agent: None, lang: None, ..merge_options() }).is_empty() == false, "an unreadable tracker");
-    fs::remove_dir(&tracker)?;
-
-    fs::write(fixture.config_dir.path().join("templates.yml"), "version: [broken")?;
-    assert!(merge(&merge_options()).is_empty() == false, "a broken catalog");
-    Ok(())
-}
-
-#[test]
-fn test_merge_reports_new_files_it_cannot_create() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    let workspace = fixture.workspace().path();
-    fs::remove_dir_all(workspace.join(".fake/commands"))?;
-    fs::write(workspace.join(".fake/commands"), "a file where the prompt directory belongs")?;
-
-    assert!(fixture.manager().merge(&merge_options(), false, false, false).is_err() == true);
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn test_merge_reports_a_tracker_it_cannot_save() -> anyhow::Result<()>
-{
-    use std::os::unix::fs::PermissionsExt;
-
-    let fixture = IntegrationFixture::new()?;
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    let workspace = fixture.workspace().path();
-    fs::remove_file(workspace.join(".fake/commands/init-session.md"))?;
-    let tracker = workspace.join(".slopctl/tracker.yml");
-    fs::set_permissions(&tracker, fs::Permissions::from_mode(0o444))?;
-
-    let result = fixture.manager().merge(&merge_options(), false, false, false);
-    fs::set_permissions(&tracker, fs::Permissions::from_mode(0o644))?;
-    assert!(result.is_err() == true, "a read-only tracker cannot record the recreated prompt");
     Ok(())
 }
 
@@ -3368,7 +3003,7 @@ fn test_init_reports_missing_or_unusable_main_templates() -> anyhow::Result<()>
     let fixture = IntegrationFixture::new()?;
     fixture.edit_catalog(|catalog| catalog.replace("main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", ""))?;
     assert!(fixture.init(Some("fake"), None).is_err_and(|e| e.to_string().contains("Missing 'main'")) == true);
-    assert!(fixture.merge_dry_run(None, None).is_err_and(|e| e.to_string().contains("Missing 'main'")) == true);
+    assert!(fixture.manager().update_full(None, None, false, true).is_err_and(|e| e.to_string().contains("Missing 'main'")) == true);
 
     let fixture = IntegrationFixture::new()?;
     fixture.edit_catalog(|catalog| catalog.replace("  source: AGENTS.md\n", "  source: 'https://github.com/user/repo/blob/main/AGENTS.md'\n"))?;
@@ -3381,8 +3016,7 @@ fn test_init_reports_missing_or_unusable_main_templates() -> anyhow::Result<()>
     let fixture = IntegrationFixture::new()?;
     fs::write(fixture.config_dir.path().join("AGENTS.md"), [0xff, 0xfe])?;
     assert!(fixture.init(Some("fake"), None).is_err() == true, "a main template that is not text");
-    // Without --agent: fake was never installed, which would fail before the template is read.
-    assert!(fixture.merge_dry_run(None, None).is_err_and(|e| e.to_string().contains("not installed") == false) == true);
+    assert!(fixture.manager().update_full(None, None, false, true).is_err() == true, "update reads the main template too");
     Ok(())
 }
 
@@ -3424,16 +3058,6 @@ fn test_init_reports_broken_includes_and_agent_skills_missing_from_the_cache() -
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.edit_catalog(|catalog| catalog.replace("  fake:\n    prompts:\n", "  fake:\n    skills:\n      - source: skills/fake-only-engine\n    prompts:\n"))?;
     assert!(fixture.manager().update_full(None, None, false, false).is_err() == true, "an agent skill missing from the cache");
-    Ok(())
-}
-
-#[test]
-fn test_merge_leaves_out_files_that_are_not_text() -> anyhow::Result<()>
-{
-    let fixture = IntegrationFixture::new()?;
-    fs::write(fixture.config_dir.path().join("skills/git-workflow/logo.png"), [0x89, 0x50, 0xff, 0xfe])?;
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    fixture.merge_dry_run(Some("fake"), Some("Rust++"))?;
     Ok(())
 }
 
@@ -3491,24 +3115,22 @@ fn test_init_shares_or_refuses_files_owned_by_another_language() -> anyhow::Resu
     let fixture = IntegrationFixture::new()?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     shared_gitignore(&fixture)?;
-    fs::write(fixture.workspace().path().join(".gitignore"), "mine/\n")?;
-    let modified = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(modified.contains("has local modifications") == true, "{}", modified);
+    let gitignore = fixture.workspace().path().join(".gitignore");
+    fs::write(&gitignore, "mine/\n")?;
+    // A modified file is kept and records the new owner (decision with user, v27.0.0).
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.init(&init_options(Some("fake"), Some("CppScript")))?;
+    assert!(captured.out.text().contains(".gitignore (skipped - local modifications preserved; 'slopctl diff' shows the template changes)") == true);
+    assert_eq!(fs::read_to_string(&gitignore)?, "mine/\n");
+    let tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
+    assert_eq!(tracker.get_metadata(&gitignore).map(|metadata| metadata.lang.clone()), Some(vec!["CppScript".to_string(), "Rust++".to_string()]));
 
-    // A merged file whose template moved on is kept, or replaced with --force
+    // A file an older merge wrote is kept, or replaced with --force
     let fixture = IntegrationFixture::new()?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     let rpp = fixture.workspace().path().join(".rpp.toml");
-    fs::write(&rpp, "merged = true\n")?;
-    let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
-    let metadata = tracker.get_metadata(&rpp).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
-    tracker.record(&rpp, FileTracker::calculate_sha256(&rpp)?, Some("old-template".into()), 5, &crate::file_tracker::Provenance {
-        lang:     metadata.lang.clone(),
-        agent:    metadata.agent.clone(),
-        category: metadata.category.clone(),
-        origin:   metadata.origin.clone()
-    });
-    tracker.save()?;
+    simulate_merge(fixture.workspace().path(), &rpp, "merged = true\n", &fixture.config_dir.path().join("rpp-format.toml"))?;
     fixture.init(Some("bogus"), Some("Rust++"))?;
     assert_eq!(fs::read_to_string(&rpp)?, "merged = true\n");
     fixture.init_force(Some("fake"), Some("Rust++"))?;
@@ -3651,23 +3273,8 @@ fn test_init_handles_deleted_shared_and_modified_files_on_another_install() -> a
         )
     })?;
     let shared = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(shared.contains("already owned by another language or agent") == true, "{}", shared);
+    assert!(shared.contains("is already installed for language 'Rust++' from a different template; both cannot own this file") == true, "{}", shared);
 
-    // Neither can a merged one whose template moved on
-    let fixture = IntegrationFixture::new()?;
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    let gitignore = fixture.workspace().path().join(".gitignore");
-    let mut tracker = FileTracker::new(fixture.workspace().path(), crate::test_support::fixed_now)?;
-    let metadata = tracker.get_metadata(&gitignore).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
-    tracker.record(&gitignore, metadata.original_sha.clone(), Some("old-template".into()), 5, &crate::file_tracker::Provenance {
-        lang:     metadata.lang.clone(),
-        agent:    metadata.agent.clone(),
-        category: metadata.category.clone(),
-        origin:   metadata.origin.clone()
-    });
-    tracker.save()?;
-    let merged = fixture.init(Some("fake"), Some("CppScript")).err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(merged.contains("cannot be shared with a new language or agent") == true, "{}", merged);
     Ok(())
 }
 
@@ -4115,23 +3722,6 @@ fn test_assembly_drops_a_crlf_template_marker() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_merge_without_lang_covers_every_installed_language() -> anyhow::Result<()>
-{
-    // Regression (SPEC-36): without --lang, merge left out every language file.
-    let fixture = IntegrationFixture::new()?;
-    let workspace = fixture.workspace().path().to_path_buf();
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    fs::remove_file(workspace.join(".rpp.toml"))?;
-
-    let mut manager = fixture.manager();
-    let captured = crate::test_support::capture(&mut manager);
-    manager.merge(&MergeOptions { lang: None, agent: None, mission: None, ..Default::default() }, true, false, false)?;
-
-    assert!(captured.out.text().contains(".rpp.toml") == true, "{}", captured.out.text());
-    Ok(())
-}
-
-#[test]
 fn test_update_rejects_two_languages_writing_one_target_differently() -> anyhow::Result<()>
 {
     // Regression (SPEC-34): the language resolved last silently won.
@@ -4324,74 +3914,6 @@ fn test_remove_lists_a_file_once_in_a_workspace_reached_through_a_symlink() -> a
 // ── merge: plain copies, stale SHAs and leftover partials (SPEC-37) ──────────
 
 #[test]
-fn test_merge_refreshes_unedited_files_without_an_llm() -> anyhow::Result<()>
-{
-    // Regression (SPEC-37): an unedited copy of an older template went to the LLM.
-    let fixture = IntegrationFixture::new()?;
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    let workspace = fixture.workspace().path().to_path_buf();
-    fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 120\n")?;
-    let mut manager = fixture.manager();
-    let captured = crate::test_support::capture(&mut manager);
-
-    // No provider is configured: a plain refresh does not need one.
-    manager.merge(&MergeOptions::default(), false, false, false)?;
-
-    assert_eq!(fs::read_to_string(workspace.join(".rpp.toml"))?, "max_width = 120\n");
-    let out = captured.out.text();
-    assert!(out.contains("0 new, 1 to refresh, 0 to merge") == true && out.contains("Refreshed ") == true, "{}", out);
-    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
-    assert_eq!(tracker.check_modification(&workspace.join(".rpp.toml"))?, crate::file_tracker::FileStatus::Unmodified, "recorded as a plain copy");
-    Ok(())
-}
-
-#[test]
-fn test_merge_records_the_sha_of_a_file_that_matches_its_template_again() -> anyhow::Result<()>
-{
-    // Regression (SPEC-37): an unchanged file never had a stale tracker SHA repaired.
-    let fixture = IntegrationFixture::new()?;
-    fixture.init(Some("fake"), Some("Rust++"))?;
-    let workspace = fixture.workspace().path().to_path_buf();
-    fs::write(workspace.join(".rpp.toml"), "max_width = 100\n")?;
-    fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 100\n")?;
-    let status = || -> anyhow::Result<crate::file_tracker::FileStatus> {
-        FileTracker::new(&workspace, crate::test_support::fixed_now)?.check_modification(&workspace.join(".rpp.toml"))
-    };
-    assert_eq!(status()?, crate::file_tracker::FileStatus::Modified);
-
-    fixture.manager().merge(&MergeOptions::default(), true, false, true)?;
-    assert_eq!(status()?, crate::file_tracker::FileStatus::Modified, "a dry run records nothing");
-    fixture.manager().merge(&MergeOptions::default(), false, false, false)?;
-    assert_eq!(status()?, crate::file_tracker::FileStatus::Unmodified);
-    Ok(())
-}
-
-#[test]
-fn test_merge_resumes_or_discards_a_leftover_partial() -> anyhow::Result<()>
-{
-    let (fixture, mut server) = diverged_merge_fixture()?;
-    let workspace = fixture.workspace().path().to_path_buf();
-    let session = workspace.join(".fake/commands/init-session.md");
-    fs::write(workspace.join("AGENTS.md.partial"), "# Merged before the interruption\n")?;
-    fs::write(workspace.join(".fake/commands/init-session.md.partial"), "# Session merged before\n")?;
-    let _reply = crate::test_support::mock_ollama_reply(&mut server, "# Merged again\n", "stop");
-
-    // --resume takes each partial as the merge result, without an LLM call.
-    fixture.manager().merge(&MergeOptions { partials: crate::PartialHandling::Resume, ..merge_options() }, false, false, false)?;
-    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, "# Merged before the interruption\n");
-    assert_eq!(fs::read_to_string(&session)?, "# Session merged before\n");
-    assert!(workspace.join("AGENTS.md.partial").exists() == false);
-
-    // --discard-partial merges the file again.
-    fs::write(&session, "# Edited again\n")?;
-    fs::write(workspace.join(".fake/commands/init-session.md.partial"), "# Stale partial\n")?;
-    fixture.manager().merge(&MergeOptions { partials: crate::PartialHandling::Discard, ..merge_options() }, false, false, false)?;
-    assert_eq!(fs::read_to_string(&session)?, "# Merged again\n");
-    assert!(workspace.join(".fake/commands/init-session.md.partial").exists() == false);
-    Ok(())
-}
-
-#[test]
 fn test_remove_force_still_asks_and_init_force_replaces_untracked_files() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
@@ -4507,7 +4029,7 @@ fn test_doctor_reports_a_broken_fragment_fence_in_agents_md() -> anyhow::Result<
 
     let mut manager = fixture.manager();
     let captured = crate::test_support::capture(&mut manager);
-    manager.doctor(false, false, false, false)?;
+    manager.doctor(false, false, false)?;
 
     let out = captured.out.text();
     assert!(out.contains("Fence: AGENTS.md (a fragment starts inside fragment '") == true, "{out}");
@@ -5062,5 +4584,49 @@ fn test_diff_leaves_out_symbolic_links() -> anyhow::Result<()>
     fs::remove_file(workspace.join(".rpp.toml"))?;
     std::os::unix::fs::symlink("mine.toml", workspace.join(".rpp.toml"))?;
     assert_eq!(diff_output(&fixture, &[], true)?, "✓ No differences: the workspace matches the templates\n", "nothing writes through a link (SPEC-49)");
+    Ok(())
+}
+
+// ── Retirement of merge (MERGE-RETIREMENT-PLAN phase 5) ───────────────────────
+
+#[test]
+fn test_no_command_points_to_the_retired_merge() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    // Every state a hint was written for: edited files, sections and headers, untracked files, unassembled and missing files.
+    fs::write(workspace.join(".rpp.toml"), "max_width = 100\n")?;
+    let agents_md = workspace.join("AGENTS.md");
+    fs::write(&agents_md, fs::read_to_string(&agents_md)?.replace("## Rust++ Conventions\n", "## Rust++ Conventions\n\nMy rule.\n"))?;
+    fs::write(workspace.join("UPDATES.md"), fs::read_to_string(workspace.join("UPDATES.md"))?.replace("# Recent Updates & Decisions", "# Ours"))?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
+    fs::write(fixture.config_dir.path().join("rpp-format.toml"), "max_width = 120\n")?;
+    let template = fixture.config_dir.path().join("UPDATES.md");
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Log"))?;
+    fs::write(workspace.join(".gitignore"), "mine/\n")?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.remove_entry(&workspace.join(".gitignore"));
+    tracker.save()?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    let errors: Vec<String> = [
+        manager.update_full(None, None, false, true),
+        manager.update_full(None, None, false, false),
+        manager.init(&init_options(None, Some("Rust++"))),
+        manager.init(&UpdateOptions { dry_run: true, ..init_options(None, Some("CppScript")) }),
+        manager.doctor(false, false, true),
+        fs::remove_file(&agents_md).map_err(anyhow::Error::from).and_then(|()| manager.doctor(true, true, false)),
+        manager.status(true),
+        manager.diff(&[], false),
+        manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())
+    ]
+    .into_iter()
+    .filter_map(|result| result.err().map(|error| error.to_string()))
+    .collect();
+    assert_eq!(errors.len(), 2, "the re-init and the untracked .gitignore fail: {errors:?}");
+    let output = format!("{}{}{}", captured.out.text(), captured.err.text(), errors.join("\n"));
+    assert!(output.contains("'slopctl merge'") == false && output.contains("use merge") == false, "{output}");
     Ok(())
 }

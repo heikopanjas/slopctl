@@ -159,7 +159,6 @@ fn test_new_reads_the_process_environment_and_clock() -> anyhow::Result<()>
     assert_eq!(manager.config_dir, crate::utils::global_cache_dir(&home, std::env::var("XDG_CACHE_HOME").ok()));
     assert_eq!(manager.global_dir, Some(crate::config::Config::get_global_dir(&home, std::env::var("XDG_CONFIG_HOME").ok())));
     assert_eq!(manager.workspace, std::env::current_dir()?);
-    assert_eq!((manager.env)("PATH"), std::env::var("PATH").ok(), "the lookup reads the process environment");
     assert!(chrono::DateTime::parse_from_rfc3339(&(manager.now)()).is_ok() == true, "the clock reports RFC 3339 timestamps");
     Ok(())
 }
@@ -277,14 +276,14 @@ fn test_fetch_catalog_keeps_the_baselines_defaults_and_takes_a_layers_own() -> a
     let dest = cache.path().join("templates");
     fs::create_dir_all(&dest)?;
     fs::write(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE), "old")?;
-    fs::write(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE), "kept")?;
+    fs::write(dest.join("model-defaults.yml"), "retired")?;
 
     // Regression (SPEC-07): the baseline's own agent-defaults.yml replaced the one from agents.uri;
     // refreshing the defaults catalogs is refresh_defaults' job.
     let uri = source.path().to_string_lossy().into_owned();
     fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&uri), &dest)?;
     assert_eq!(fs::read_to_string(dest.join(crate::agent_defaults::AGENT_DEFAULTS_FILE))?, "old");
-    assert_eq!(fs::read_to_string(dest.join(crate::model_defaults::MODEL_DEFAULTS_FILE))?, "kept");
+    assert!(dest.join("model-defaults.yml").exists() == false, "the model catalog retired in v27.0.0 is not carried over");
     let manifest = crate::template_layer::SourceManifest::read(&dest)?.ok_or_else(|| anyhow::anyhow!("no manifest"))?;
     assert_eq!(manifest.ships, [crate::agent_defaults::AGENT_DEFAULTS_FILE], "the baseline records what it ships");
     assert!(manifest.content_hash.is_some() == true, "a local source is hashed");

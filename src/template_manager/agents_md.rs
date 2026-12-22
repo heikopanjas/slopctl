@@ -186,7 +186,7 @@ impl TemplateManager
     /// Decides what `update` does with AGENTS.md, assembled for the installed set and `mission`
     ///
     /// The file goes through the same refresh rule as every other target (`classify_refresh`,
-    /// never forced: `--force` works per part). An edited or merged file is synced part by part.
+    /// never forced: `--force` works per part). An edited file is synced part by part.
     ///
     /// # Errors
     ///
@@ -196,12 +196,12 @@ impl TemplateManager
         // Reading the template, inspecting the target and reading an edited file share one error path.
         TemplateEngine::generate_fresh_main(ctx, &UpdateOptions { mission, ..Default::default() }).and_then(|fresh| {
             decision::inspect_target(tracker, &ctx.target, &FileTracker::calculate_sha256_bytes(fresh.as_bytes()), &main_provenance())
-                .and_then(|state| decision::classify_refresh(&state, false).map_err(|conflict| anyhow::anyhow!(conflict.describe(&ctx.target))))
+                .and_then(|state| decision::classify_refresh(&state, false).map_err(|conflict| anyhow::anyhow!(conflict.describe(&ctx.target, &[]))))
                 .and_then(|bucket| match bucket
                 {
                     | RefreshBucket::Refresh => Ok(MainPlan::Write(fresh)),
                     | RefreshBucket::UpToDate => Ok(MainPlan::UpToDate),
-                    | RefreshBucket::SkipModified | RefreshBucket::SkipMerged => fs::read_to_string(&ctx.target)
+                    | RefreshBucket::SkipModified => fs::read_to_string(&ctx.target)
                         .map(|content| MainPlan::Sync(plan_sync(&content, &recorded_parts(tracker, &ctx.target), &main_fragments(ctx, mission), force, false)))
                         .map_err(anyhow::Error::from),
                     | skip @ (RefreshBucket::SkipChangelog | RefreshBucket::SkipUntracked | RefreshBucket::SkipSymlink) => Ok(MainPlan::Skip(skip))
@@ -253,7 +253,7 @@ pub(super) fn apply_main(tracker: &mut FileTracker, target: &Path, plan: &MainPl
     {
         | MainPlan::Write(fresh) => write_file_with_mkdir(target, fresh)
             .map(|()| {
-                tracker.record(target, FileTracker::calculate_sha256_bytes(fresh.as_bytes()), None, version, &main_provenance());
+                tracker.record(target, FileTracker::calculate_sha256_bytes(fresh.as_bytes()), version, &main_provenance());
                 tracker.set_parts(target, parts::parse(fresh).shas());
             })
             .map_err(anyhow::Error::from),

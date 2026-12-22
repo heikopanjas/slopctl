@@ -741,32 +741,40 @@ fn test_update_full_dry_run_previews_overwrites_and_stale_removals() -> anyhow::
 }
 
 #[test]
-fn test_update_full_refreshes_merged_files_only_when_forced() -> anyhow::Result<()>
+fn test_update_full_keeps_a_file_merge_wrote_until_forced() -> anyhow::Result<()>
 {
     let (config_dir, _workspace, manager) = fixture()?;
     manager.update_full(Some("Rust++"), None, false, false)?;
     let target = manager.workspace.join(".rpp.toml");
 
-    // Record the file as merged: its content differs from the template it was based on.
+    // Record the file the way `merge` did before v27.0.0: the merged SHA plus the template SHA.
     let merged = "max_width = 120\n# merged\n";
     fs::write(&target, merged)?;
     let mut tracker = FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?;
     let metadata = tracker.get_metadata(&target).cloned().ok_or_else(|| anyhow::anyhow!("not tracked"))?;
     let template_sha = FileTracker::calculate_sha256(&config_dir.path().join("rpp-format.toml"))?;
-    tracker.record(&target, FileTracker::calculate_sha256_bytes(merged.as_bytes()), Some(template_sha), 5, &crate::file_tracker::Provenance {
+    let merged_sha = FileTracker::calculate_sha256_bytes(merged.as_bytes());
+    tracker.record(&target, merged_sha.clone(), 5, &crate::file_tracker::Provenance {
         lang:     metadata.lang.clone(),
         agent:    metadata.agent.clone(),
         category: metadata.category.clone(),
         origin:   metadata.origin.clone()
     });
     tracker.save()?;
+    let path = manager.workspace.join(".slopctl/tracker.yml");
+    let legacy = fs::read_to_string(&path)?.replacen(
+        &format!("original_sha: {}\n", merged_sha),
+        &format!("original_sha: {}\n    template_sha: {}\n", merged_sha, template_sha),
+        1
+    );
+    fs::write(&path, legacy)?;
 
     manager.update_full(Some("Rust++"), None, false, false)?;
-    assert_eq!(fs::read_to_string(&target)?, merged, "a merged file of an unchanged template is current");
+    assert_eq!(fs::read_to_string(&target)?, merged, "the merged content reads as edited and is kept");
 
     fs::write(config_dir.path().join("rpp-format.toml"), "max_width = 140\n")?;
     manager.update_full(Some("Rust++"), None, false, false)?;
-    assert_eq!(fs::read_to_string(&target)?, merged, "'merge' is the update path once the template moves on");
+    assert_eq!(fs::read_to_string(&target)?, merged, "kept when the template moves on, too");
 
     manager.update_full(Some("Rust++"), None, true, false)?;
     assert_eq!(fs::read_to_string(&target)?, "max_width = 140\n");

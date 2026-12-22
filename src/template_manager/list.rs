@@ -132,7 +132,7 @@ impl TemplateManager
             let note = match file_tracker.check_modification(&agents_md_path).unwrap_or(FileStatus::Modified)
             {
                 | FileStatus::Unmodified | FileStatus::Deleted => "from template",
-                | FileStatus::Modified | FileStatus::Merged => "customized",
+                | FileStatus::Modified => "customized",
                 | FileStatus::NotTracked => "not installed by slopctl"
             };
             self.ui.item(Mark::Ok, &format!("AGENTS.md: {} ({})", "exists".green(), note));

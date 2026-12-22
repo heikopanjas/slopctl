@@ -40,22 +40,24 @@ impl fmt::Display for ConfigScope
 /// Configuration structure for slopctl
 ///
 /// Uses dotted keys following the convention `<command>.<parameter>`,
-/// e.g. `templates.uri`, `merge.provider`.
+/// e.g. `templates.uri`, `agents.ref`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config
 {
     #[serde(default)]
-    pub templates: TemplatesConfig,
+    pub templates:             TemplatesConfig,
     #[serde(default)]
-    pub agents:    CatalogSourceConfig,
-    #[serde(default)]
-    pub models:    CatalogSourceConfig,
-    #[serde(default)]
-    pub merge:     MergeConfig,
+    pub agents:                CatalogSourceConfig,
+    /// The `models` section, retired in v27.0.0: read so it only warns, never written back
+    #[serde(default, rename = "models", skip_serializing)]
+    pub(crate) retired_models: Option<serde_yaml::Value>,
+    /// The `merge` section, retired in v27.0.0: read so it only warns, never written back
+    #[serde(default, rename = "merge", skip_serializing)]
+    pub(crate) retired_merge:  Option<serde_yaml::Value>,
     /// Custom mission statement for AGENTS.md (SPEC-16); only the workspace configuration's counts
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mission:   Option<String>
+    pub mission:               Option<String>
 }
 
 /// Configuration for the `templates` command
@@ -105,13 +107,14 @@ const LAYER_KEY_PREFIX: &str = "templates.layers.";
 const LAYER_FIELDS: [&str; 3] = ["uri", "ref", "path"];
 
 /// Every single-value config key, in display order
-const SCALAR_KEYS: [&str; 15] = [
-    "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "models.uri",
-    "models.fallbackUri", "models.ref", "models.path", "merge.provider", "merge.model", "mission"
-];
+const SCALAR_KEYS: [&str; 9] =
+    ["templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "mission"];
 
 /// Config sections whose `uri` can carry a `ref` and a `path` from the same scope
-const SOURCE_SECTIONS: [&str; 3] = ["templates", "agents", "models"];
+const SOURCE_SECTIONS: [&str; 2] = ["templates", "agents"];
+
+/// Config sections retired in v27.0.0 together with `merge`, `doctor --smart` and the model catalog
+pub(crate) const RETIRED_SECTIONS: [&str; 2] = ["merge", "models"];
 
 /// How the layer keys appear in the list of valid keys, right after the `templates.*` scalars
 const LAYER_KEY_HELP: [&str; 3] = ["templates.layers.<id>.uri", "templates.layers.<id>.ref", "templates.layers.<id>.path"];
@@ -133,7 +136,7 @@ fn parse_layer_key(key: &str) -> Option<(&str, Option<&str>)>
     }
 }
 
-/// Source of a defaults catalog: the `agents` and `models` sections
+/// Source of the agent defaults catalog: the `agents` section
 ///
 /// `uri` and `fallback_uri` take what `templates.uri` takes: a local path, a GitHub tree URL or a
 /// git URL. `ref` and `path` select a branch/tag (git only) and the directory holding the file
@@ -154,21 +157,23 @@ pub struct CatalogSourceConfig
     pub path:         Option<String>
 }
 
-/// Merge-related configuration for AI-assisted merging
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MergeConfig
-{
-    /// LLM provider name: a provider of `model-defaults.yml`
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    /// Model identifier; the provider's `default_model` when unset
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model:    Option<String>
-}
-
 impl Config
 {
+    /// The retired sections (`merge`, `models`) this file still sets something in; they are ignored and dropped on the next save
+    ///
+    /// Older versions wrote every section, so an empty one (`merge: {}`) only means nothing was set
+    /// and is not reported.
+    pub fn retired_sections(&self) -> Vec<&'static str>
+    {
+        // A blank section (`merge:`) deserializes as `None`, so only an empty mapping needs skipping.
+        let set = |value: &serde_yaml::Value| value.as_mapping().is_some_and(serde_yaml::Mapping::is_empty) == false;
+        [(RETIRED_SECTIONS[0], &self.retired_merge), (RETIRED_SECTIONS[1], &self.retired_models)]
+            .into_iter()
+            .filter(|(_, value)| value.as_ref().is_some_and(set) == true)
+            .map(|(section, _)| section)
+            .collect()
+    }
+
     // ── path helpers ──────────────────────────────────────────────
 
     /// Returns the **global** slopctl config directory
@@ -386,12 +391,6 @@ impl Config
             | "agents.fallbackUri" => Some(&self.agents.fallback_uri),
             | "agents.ref" => Some(&self.agents.git_ref),
             | "agents.path" => Some(&self.agents.path),
-            | "models.uri" => Some(&self.models.uri),
-            | "models.fallbackUri" => Some(&self.models.fallback_uri),
-            | "models.ref" => Some(&self.models.git_ref),
-            | "models.path" => Some(&self.models.path),
-            | "merge.provider" => Some(&self.merge.provider),
-            | "merge.model" => Some(&self.merge.model),
             | "mission" => Some(&self.mission),
             | _ => None
         }
@@ -401,7 +400,7 @@ impl Config
     ///
     /// # Errors
     ///
-    /// Returns an error for an unknown key
+    /// Returns an error for an unknown key, naming the retirement for a key of a retired section
     fn scalar_mut(&mut self, key: &str) -> Result<&mut Option<String>>
     {
         match key
@@ -414,16 +413,21 @@ impl Config
             | "agents.fallbackUri" => Ok(&mut self.agents.fallback_uri),
             | "agents.ref" => Ok(&mut self.agents.git_ref),
             | "agents.path" => Ok(&mut self.agents.path),
-            | "models.uri" => Ok(&mut self.models.uri),
-            | "models.fallbackUri" => Ok(&mut self.models.fallback_uri),
-            | "models.ref" => Ok(&mut self.models.git_ref),
-            | "models.path" => Ok(&mut self.models.path),
-            | "merge.provider" => Ok(&mut self.merge.provider),
-            | "merge.model" => Ok(&mut self.merge.model),
             | "mission" => Ok(&mut self.mission),
-            | _ => Err(anyhow::anyhow!("Unknown config key: {}", key))
+            | _ => Err(retired_key(key).unwrap_or_else(|| anyhow::anyhow!("Unknown config key: {}", key)))
         }
     }
+}
+
+/// The error for a key of a section retired in v27.0.0; `None` for any other key
+fn retired_key(key: &str) -> Option<anyhow::Error>
+{
+    let section = key.split('.').next().filter(|section| RETIRED_SECTIONS.contains(section) == true)?;
+    Some(anyhow::anyhow!(
+        "'{}' belongs to the '{}' section, which was retired in v27.0.0 with 'slopctl merge' and the model catalog; slopctl no longer calls an LLM",
+        key,
+        section
+    ))
 }
 
 /// A catalog source resolved from config (see [`EffectiveConfig::configured_source`])
@@ -438,8 +442,8 @@ pub struct ConfiguredSource
 /// Merged view of workspace + global config with per-key precedence
 ///
 /// For every key the workspace value wins; if not set there, the global
-/// value is returned.  Consumer commands (`templates --update`, `merge`,
-/// `init`, `list-models`) use this to read configuration.
+/// value is returned.  Consumer commands (`templates --update`, `agents --update`, `init`)
+/// use this to read configuration.
 pub struct EffectiveConfig
 {
     pub workspace: Config,
@@ -482,7 +486,7 @@ impl EffectiveConfig
         }
     }
 
-    /// The configured source of `section` (`templates`, `agents` or `models`): its `uri` with `ref` and `path`
+    /// The configured source of `section` (`templates` or `agents`): its `uri` with `ref` and `path`
     ///
     /// `ref` and `path` are read from the same scope as `uri`, so a workspace uri is never combined
     /// with a global path meant for a different source. `None` when the section's `uri` is not set.

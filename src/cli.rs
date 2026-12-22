@@ -184,8 +184,8 @@ pub enum Commands
         #[arg(short, long, default_value = "false")]
         verbose: bool,
 
-        /// Use an LLM to lint AGENTS.md for contradictions, stale references, and unclear instructions
-        #[arg(long, default_value = "false")]
+        /// Retired in v27.0.0; kept hidden for one version to say so
+        #[arg(long, default_value = "false", hide = true)]
         smart: bool
     },
     /// Show what 'update --force' would change, as plain unified diffs to hand to a person or a coding agent
@@ -205,40 +205,12 @@ pub enum Commands
         #[arg(short, long, default_value = "false")]
         verbose: bool
     },
-    /// AI-assisted merge of customized files with updated templates
+    /// Retired in v27.0.0 (`update` and `diff` replace it); kept hidden for one version to say so
+    #[command(hide = true, disable_help_flag = true)]
     Merge
     {
-        /// Programming language or framework from templates.yml
-        #[arg(short, long)]
-        lang: Option<String>,
-
-        /// AI coding agent from templates.yml
-        #[arg(short, long)]
-        agent: Option<String>,
-
-        /// Custom mission statement (use @filename to read from file)
-        #[arg(short, long)]
-        mission: Option<String>,
-
-        /// Write merged output to .merged sidecar files instead of replacing originals
-        #[arg(long, default_value = "false")]
-        preview: bool,
-
-        /// Show merge candidates without calling the LLM
-        #[arg(short = 'n', long, default_value = "false")]
-        dry_run: bool,
-
-        /// Use the .partial file an interrupted merge left as the merge result
-        #[arg(long, default_value = "false", conflicts_with = "discard_partial")]
-        resume: bool,
-
-        /// Delete the .partial file an interrupted merge left and merge the file again
-        #[arg(long, default_value = "false")]
-        discard_partial: bool,
-
-        /// Show token usage, list unchanged files, and print the outgoing/incoming chat messages for each merge
-        #[arg(short, long, default_value = "false")]
-        verbose: bool
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>
     },
     /// Refresh installed templates from the global catalog (whole workspace, or --file/--skill selections)
     Update
@@ -267,32 +239,12 @@ pub enum Commands
         #[arg(short = 'n', long, default_value = "false")]
         dry_run: bool
     },
-    /// Manage global model defaults catalog
+    /// Retired in v27.0.0 together with the model catalog; kept hidden for one version to say so
+    #[command(hide = true, disable_help_flag = true)]
     Models
     {
-        /// Download or update global model defaults from source
-        #[arg(short, long, default_value = "false")]
-        update: bool,
-
-        /// Show known providers and their default configurations
-        #[arg(short, long, default_value = "false")]
-        list: bool,
-
-        /// Verify local model defaults: YAML validity and source freshness
-        #[arg(short = 'V', long, default_value = "false")]
-        verify: bool,
-
-        /// With --verify, fail when the source cannot be reached instead of warning
-        #[arg(long, default_value = "false", requires = "verify")]
-        strict: bool,
-
-        /// Path or URL to use as source (applies to --update and --verify)
-        #[arg(short, long)]
-        from: Option<String>,
-
-        /// Preview changes without applying them
-        #[arg(short = 'n', long, default_value = "false", requires = "update")]
-        dry_run: bool
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>
     },
     /// Manage configuration
     Config

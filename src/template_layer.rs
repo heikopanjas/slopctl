@@ -58,7 +58,7 @@ pub struct SourceManifest
     /// SHA-256 over the files of a local source (`utils::hash_tree`), compared by `--verify`
     #[serde(rename = "hash", default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
-    /// Defaults catalogs (`agent-defaults.yml`, `model-defaults.yml`) the source itself ships
+    /// Defaults catalogs (`agent-defaults.yml`) the source itself ships; a `model-defaults.yml` is ignored since v27.0.0
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ships:        Vec<String>,
     /// RFC 3339 timestamp of the fetch

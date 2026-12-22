@@ -49,7 +49,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 |---|---|
 | **Workspace** | The current working directory when slopctl runs. slopctl does not search upward for a workspace root. |
 | **Global config dir** | `$XDG_CONFIG_HOME/slopctl`, else `~/.config/slopctl`. Holds `config.yml` and global agent overlays. |
-| **Cache** | `$XDG_CACHE_HOME/slopctl/templates`, else `~/.cache/slopctl/templates`. Holds the fetched baseline, `agent-defaults.yml`, `model-defaults.yml` and the legacy tracker. Layers are cached in `layers/<id>/` beside it. |
+| **Cache** | `$XDG_CACHE_HOME/slopctl/templates`, else `~/.cache/slopctl/templates`. Holds the fetched baseline, `agent-defaults.yml` and the legacy tracker (a `model-defaults.yml` an older slopctl left is dropped on the next fetch since v27.0.0). Layers are cached in `layers/<id>/` beside it. |
 | **Template system** | A complete catalog: `templates.yml`, the files and skills it references, and optionally `agent-defaults.yml`. |
 | **Baseline** | The template system configured by `templates.uri`. Default: the built-in starter catalog (`starter/` in the slopctl repository, served from slopctl.me since v25.3.0). |
 | **Layer** | An extra template system configured under `templates.layers`, merged over the baseline in order. |
@@ -98,22 +98,21 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | `templates.layers.<id>.uri` / `.ref` / `.path` | One layer. A bare `templates.layers.<id>` gets or deletes the whole layer. Setting ref or path requires an existing uri. |
 | `agents.uri`, `agents.fallbackUri` | Source of `agent-defaults.yml`: local file or folder, GitHub tree URL, git URL (since v25.0.0, [SPEC-07](#spec-07)), or archive URL (since v25.2.0). |
 | `agents.ref`, `agents.path` | Git ref, and the folder holding the file (or the file itself). Read only from the scope that set `agents.uri` (since v25.0.0). |
-| `models.uri`, `models.fallbackUri`, `models.ref`, `models.path` | Source of `model-defaults.yml`, same forms and rules. |
-| `merge.provider`, `merge.model` | LLM provider and model for `merge` and `doctor --smart`. |
-| `mission` | Mission statement for AGENTS.md. Read from the workspace configuration only; `init` and `merge` store a given `--mission` there (since v25.0.0, [SPEC-16](#spec-16)). |
+| `mission` | Mission statement for AGENTS.md. Read from the workspace configuration only; `init` stores a given `--mission` there (since v25.0.0, [SPEC-16](#spec-16)); change it with `config --set mission` and run `update`. |
 
-`Config::set` rejects unknown keys (`config.rs:363`). Since v25.0.0 the loader rejects unknown fields too, and a configuration file that exists but does not parse is an error in every command, naming the file ([SPEC-01](#spec-01), [SPEC-02](#spec-02)). `config --set` checks values first (`Config::check_value`, `check_provider`): a layer id must not exist in the other scope, and `merge.provider` must be a provider of `model-defaults.yml` when that file exists. Every source key takes git URLs since v25.0.0. `config --list` marks a `ref` or `path` of `templates`, `agents` or `models` as inactive when it comes from a scope that does not set that section's `uri` (`EffectiveConfig::inactive_keys`).
+Retired in v27.0.0 with `merge`, `doctor --smart` and the model catalog: the `models` section (`models.uri`, `.fallbackUri`, `.ref`, `.path`) and the `merge` section (`merge.provider`, `merge.model`). Through 27.x a file that still sets something in them loads; every command warns once per file on stderr (`app::warn_retired_config`), the values are ignored and dropped the next time `config --set` or `--delete` saves the file, and `config --set`/`--delete` on such a key fails naming the retirement. Empty sections (`merge: {}`), which older versions wrote for every file, are dropped quietly. From v28.0.0 they are unknown keys, a hard error ([SPEC-02](#spec-02)).
+
+`Config::set` rejects unknown keys (`config.rs:363`). Since v25.0.0 the loader rejects unknown fields too, and a configuration file that exists but does not parse is an error in every command, naming the file ([SPEC-01](#spec-01), [SPEC-02](#spec-02)). `config --set` checks values first (`Config::check_value`, `check_provider`): a layer id must not exist in the other scope, Every source key takes git URLs since v25.0.0. `config --list` marks a `ref` or `path` of `templates`, `agents` or `models` as inactive when it comes from a scope that does not set that section's `uri` (`EffectiveConfig::inactive_keys`).
 
 ### 3.3 Precedence
 
 - Every key: workspace beats global (`EffectiveConfig::get`).
-- A `ref` and `path` of `templates`, `agents` or `models` come from the scope that set that section's uri (`EffectiveConfig::configured_source`).
+- A `ref` and `path` of `templates` or `agents` come from the scope that set that section's uri (`EffectiveConfig::configured_source`).
 - Layers concatenate: global layers first, then workspace layers. The same id in both scopes is an error.
 - Template source for a fetch: `--from` (uri only), then the effective config, then the built-in default. The fallback is tried only after the primary fails.
-- Agent or model catalog source: `--from`, then `<section>.uri`, then the file the baseline catalog ships (fetched from the baseline's source), then the built-in default (since v25.0.0, [SPEC-07](#spec-07)).
+- Agent catalog source: `--from`, then `<section>.uri`, then the file the baseline catalog ships (fetched from the baseline's source), then the built-in default (since v25.0.0, [SPEC-07](#spec-07)).
 - Built-in default (`src/starter.rs`, since v25.3.0): the archive `https://slopctl.me/starter/slopctl-starter.tar.gz` with `path: templates` for the template catalog and `path: defaults` for both defaults catalogs. Its fallback is the same folder on GitHub (`https://github.com/heikopanjas/slopctl/tree/main/starter/templates`, `.../starter/defaults`) unless `<section>.fallbackUri` is set; a configured `uri` gets no built-in fallback. The site host is `GitHub::site_base`, so tests point it at a mock server like every other host.
 - Publishing: the `starter` job of `release.yml` checks `starter/` with `templates --verify --strict` (and the defaults catalogs) and packs it reproducibly; the release on `main` attaches `slopctl-starter.tar.gz` and sends a `slopctl-release` dispatch to `slopctl-site`, whose Pages build copies the latest release's archive to `/starter/`. A missing archive only warns there, and clients fall back to GitHub.
-- LLM provider: `merge.provider`, else the first provider of `model-defaults.yml`, in catalog order, whose `api_key_env` is set. Model: `merge.model`, else the provider's default from `model-defaults.yml`.
 
 > <a id="spec-01"></a>**SPEC-01** · P1 · config
 >
@@ -209,17 +208,7 @@ An agent missing from the agent catalog counts as a cross-client reader (`reads_
 
 ### 4.3 `model-defaults.yml`
 
-`{version, providers: [{name, api, api_key_env?, endpoint, models_endpoint, default_model, max_tokens, headers?}]}`.
-
-The catalog is the only source of provider and model knowledge (since v26.0.0); code names no provider or model. `api` selects one of three wire formats (`model_defaults::ApiFormat`), which decide the request body, how the key is sent and how the stream is read:
-
-| `api` | Request | Key | Stream |
-| --- | --- | --- | --- |
-| `openai` | Chat Completions; `max_completion_tokens`, `stream_options.include_usage` | `Authorization: Bearer` | server-sent events, `choices[0].delta` |
-| `anthropic` | Messages; system message as `system`, `max_tokens` | `x-api-key` | typed server-sent events |
-| `ollama` | `/api/chat`; `options.num_predict` | `Authorization: Bearer` | one JSON object per line |
-
-No request sets a temperature: current models of the shipped providers do not accept one. `headers` are added to every request; the shipped `anthropic` entry sets `anthropic-version` there. A provider without `api_key_env` sends no key and is never auto-detected. Validation requires a non-empty name, endpoints and default model, and `max_tokens` greater than 0; an entry without `api` or `max_tokens` does not load. The version stays 1: older slopctl releases ignore the new fields, so the published starter catalog works for them too. The shipped catalog (`starter/defaults/model-defaults.yml`) lists `anthropic`, then `openai`.
+Retired in v27.0.0 together with `merge` and `doctor --smart`, its only users: slopctl calls no LLM. The `models` command is gone, `templates --update` no longer fetches the file, and a fetch drops the cached copy and its `.model-defaults-source.yml`. A template source that ships the file is not recorded as shipping it. The starter archive keeps `starter/defaults/model-defaults.yml` until v28.0.0, because slopctl v26 and older fetch it with `templates --update`.
 
 ### 4.4 Layers
 
@@ -250,7 +239,7 @@ No request sets a temperature: current models of the shipped providers do not ac
 - `CatalogSource::checked_kind` rejects a `ref` on anything but a git source and a `path` on a GitHub tree URL (which names its folder itself); `path` selects a folder below a git checkout, an extracted archive or a local folder. The template catalog, both defaults catalogs and `--verify` use this one check.
 - URL skills are downloaded at fetch time and cached under `skills/<discovered name>`.
 - Each fetch writes `.slopctl-source.yml` (uri, ref, path, commit for git and GitHub sources, content hash for local and archive sources, fetch time, URL skills).
-- `agent-defaults.yml`, `model-defaults.yml` and the legacy tracker survive a fetch.
+- `agent-defaults.yml` and the legacy tracker survive a fetch; a leftover `model-defaults.yml` does not (since v27.0.0).
 
 > <a id="spec-05"></a>**SPEC-05** · P1 · URL skills
 >
@@ -290,8 +279,8 @@ No request sets a temperature: current models of the shipped providers do not ac
 
 | Field | Meaning |
 |---|---|
-| `original_sha` | SHA-256 of what slopctl wrote. For copied files: the source's SHA. For AGENTS.md: the assembled content's SHA. After `merge`: the merged content's SHA. |
-| `template_sha` | SHA-256 of the template content a merged file was based on. Stored only when it differs from `original_sha`; absent means the file is a plain template copy. Written by `merge`, cleared by any plain copy. |
+| `original_sha` | SHA-256 of what slopctl wrote. For copied files: the source's SHA. For AGENTS.md: the assembled content's SHA. A sync of AGENTS.md parts or a changelog header leaves it alone, so an edited file stays edited. |
+| `template_sha` | Written by `merge` until v27.0.0 for a merged file: the template SHA it was based on. Read, never written: loading moves it into `original_sha`, so the merged content reads as `Modified` against its template and is kept like any edit. |
 | `template_version` | Catalog `version` at install. Entries with `0` and no owners and no origin came from the removed registration and are dropped on load. |
 | `installed_date` | RFC 3339 timestamp. |
 | `lang`, `agent` | Owner arrays, sorted and unique. |
@@ -315,7 +304,6 @@ Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `
 | `NotTracked` | No entry. |
 | `Deleted` | Entry exists, file does not. |
 | `Unmodified` | File SHA equals `original_sha`. |
-| `Merged` | File SHA equals `original_sha` and the entry has a `template_sha`: an unedited merge result. |
 | `Modified` | File SHA differs. |
 
 > <a id="spec-10"></a>**SPEC-10** · P0 · tracker · *verified*
@@ -334,6 +322,8 @@ Categories written today: `main`, `agent`, `language`, `skill`, `integration`, `
 > - Partial `update`: a selected merged file needs `--force`.
 > - `merge`: records `template_sha` and skips unedited merges of the current template instead of calling the LLM again (`settle_current_merges`).
 > - `doctor`: reports merged files as OK.
+>
+> **Superseded in v27.0.0**: `merge` and `template_sha` are retired; a file `merge` wrote loads as edited ([section 5.1](#51-tracker-file)).
 
 ### 5.3 Ownership
 
@@ -426,11 +416,11 @@ Since v25.0.0 AGENTS.md uses the tracker status like every other file ([SPEC-15]
 
 | Where | Definition |
 |---|---|
-| `init` | Regenerates AGENTS.md while it is `Unmodified`; syncs the parts of a modified or merged one (since v26.3.0, [section 6.4](#64-part-sync)); keeps an untracked or unreadable one. `--force` overwrites every case. |
-| `status` | `from template` (unmodified), `customized` (modified or merged), `not installed by slopctl` (untracked). |
+| `init` | Regenerates AGENTS.md while it is `Unmodified`; syncs the parts of a modified one (since v26.3.0, [section 6.4](#64-part-sync)); keeps an untracked or unreadable one. `--force` overwrites every case. |
+| `status` | `from template` (unmodified), `customized` (modified), `not installed by slopctl` (untracked). |
 | `remove --purge` | Keeps every AGENTS.md that is not `Unmodified` unless `--force`. |
 | `doctor` | `Unmerged` when the file is `Unmodified` and still has the marker on a line of its own (`has_template_marker`). |
-| `update` | Since v26.3.0 ([SPEC-52](#spec-52)): regenerates a missing, deleted or `Unmodified` AGENTS.md whose assembly changed, syncs the parts of a modified or merged one, and skips an untracked one, a symbolic link and a changelog-protected one like any other file (`classify_refresh`, never forced for the whole file). Before v26.3.0 it never touched AGENTS.md. |
+| `update` | Since v26.3.0 ([SPEC-52](#spec-52)): regenerates a missing, deleted or `Unmodified` AGENTS.md whose assembly changed, syncs the parts of a modified one, and skips an untracked one, a symbolic link and a changelog-protected one like any other file (`classify_refresh`, never forced for the whole file). Before v26.3.0 it never touched AGENTS.md. |
 | `remove --lang`/`--agent`/`--all` | Since v26.3.0: removes the parts of the released owners ([section 6.4](#64-part-sync)); an unedited file stays `Unmodified`. AGENTS.md itself goes only with `--purge`. |
 
 A file that cannot be read counts as customized.
@@ -465,7 +455,6 @@ A file that cannot be read counts as customized.
 - `init` never writes a protected file.
 - Since v26.4.0 `update` (full and `--file`, also a file selected through `--skill`) keeps the header, the part above the marker, in sync with the template's header (`template_manager/changelog.rs`); a template without a marker is all header. The header is the part `head` and goes through the AGENTS.md part table ([section 6.4](#64-part-sync), the fenced and provided rows): refreshed while unedited, recorded when it equals the template, kept and reported when edited. `--force` replaces an edited header; partial `update` on an edited header without `--force` fails like any customized target. Before v26.4.0, `update --file` on a protected file was an error and only `merge` refreshed the header.
 - Without a recorded header, a file whose whole content is still what slopctl wrote has an unedited header; any other file counts as edited until its header equals the template and is recorded. A symbolic link is never written, as everywhere ([SPEC-49](#spec-49)).
-- `merge` refreshes the header too and keeps everything below.
 - `remove` and `remove --purge` keep the whole file; `--purge --force` deletes it.
 
 > <a id="spec-17"></a>**SPEC-17** · P1 · changelog protection
@@ -558,14 +547,14 @@ Owners are informational: they record who needs the copy and are replaced on eve
 |---|---|---|
 | missing | created | nothing |
 | tracked, unedited | refreshed when the template changed | deleted |
-| tracked, modified or merged | kept, reported | kept, reported; deleted with `--force` |
+| tracked, modified | kept, reported | kept, reported; deleted with `--force` |
 | untracked | kept, reported; replaced with `--force` | never touched |
 
 | Event | Behavior |
 |---|---|
 | `init --lang L` / `init --agent A` | Reconciles against the installed set plus L or A. Adding a native-only agent moves every shared skill into its directory, adding a cross-client reader places the shared copies; there is no separate hydration step. |
 | bare `update` | Reconciles against the installed set, whatever the `--lang`/`--agent` narrowing. |
-| `update --skill S` | Refreshes S's copies in the placement and deletes its copies outside it. Blocks on modified, merged or untracked targets without `--force`. |
+| `update --skill S` | Refreshes S's copies in the placement and deletes its copies outside it. Blocks on modified or untracked targets without `--force`. |
 | `remove --agent A` / `--lang L` / `--all` | Reconciles against the installed set without A, L, or any agent. Copies are created when the remaining set needs them, for example in `.agents/skills/` after the last agent is removed. The preview and the confirmation list these changes. |
 | skill removed upstream | An orphan: not reconciled. `doctor` reports it as `Orphaned`; `remove` cleans it up by owners and location as before. |
 | user-added skill | Every command treats it as the user's: never registered, never deleted ([SPEC-11](#spec-11)). |
@@ -682,7 +671,7 @@ slopctl templates [-u|--update] [-l|--list] [-V|--verify] [--strict] [-f|--from 
 
 | Flag | Meaning |
 |---|---|
-| `-u`, `--update` | Fetch the baseline into the cache, refresh the agent and model catalogs from their sources, refetch every layer. |
+| `-u`, `--update` | Fetch the baseline into the cache, refresh the agent catalog from its source, refetch every layer. |
 | `-l`, `--list` | Show template systems, agents (with installed flag), languages with includes, skills, contributing layers, overrides. |
 | `-V`, `--verify` | Validate the cache and compare it with its source. |
 | `--strict` | With `--verify` only. An unreachable source is an issue instead of a warning (since v25.0.0, [SPEC-08](#spec-08)). |
@@ -718,17 +707,16 @@ Any issue makes the exit code non-zero.
 >
 > **Resolved in v25.0.0.** `templates --list` lists each skill under the list that defines it, marks installed ones, and shows only skills no list defines any more under "Installed Skills Not in the Catalog". `test_templates_list_shows_each_skill_once_and_marks_installed_ones`.
 
-### 8.2 `agents` and `models`
+### 8.2 `agents`
 
 ```text
 slopctl agents [-u] [-l] [-V] [--strict] [-f <FROM>] [-n]
-slopctl models [-u] [-l] [-V] [--strict] [-f <FROM>] [-n]
 ```
 
-Same flags and rules as `templates`.
+Same flags and rules as `templates`. `models`, which managed `model-defaults.yml` the same way, was retired in v27.0.0 ([section 4.3](#43-model-defaultsyml)); through 27.x a hidden `models` command exits with the retirement note.
 
-- `--update` copies one YAML file from a local file, a local folder, a GitHub tree URL, a git URL (with `ref` and `path`), or an archive URL (with `path`, since v25.2.0), chosen by the precedence in section 3.3, falling back to `*.fallbackUri`. The source is recorded next to the file.
-- `--list` prints the merged agent catalog including overlays (lenient loader), or the provider list.
+- `--update` copies `agent-defaults.yml` from a local file, a local folder, a GitHub tree URL, a git URL (with `ref` and `path`), or an archive URL (with `path`, since v25.2.0), chosen by the precedence in section 3.3, falling back to `agents.fallbackUri`. The source is recorded next to the file.
+- `--list` prints the merged agent catalog including overlays (lenient loader).
 - `--verify` parses the local file and compares it byte for byte with `--from` or else the recorded source. An unreachable source is a warning, an issue with `--strict`.
 
 > <a id="spec-47"></a>**SPEC-47** · P2 · models
@@ -740,6 +728,8 @@ Same flags and rules as `templates`.
 > **`list_models` removed in v23.3.15.** `LlmClient::list_models` and its provider variants had no caller and were deleted together with the client's models endpoint. The `models_endpoint` catalog field stays, because `model-defaults.yml` is shared with slopctl-starter and `models --list` shows it. The `--list` fallback and the error hints are still open.
 >
 > **Resolved in v25.0.0.** No embedded catalog exists by design, so `models --list` without a catalog stays an error; it and every model-catalog error now point to `slopctl models --update`.
+>
+> **Superseded in v27.0.0** by the retirement of the model catalog ([section 4.3](#43-model-defaultsyml)).
 
 ### 8.3 `init`
 
@@ -756,7 +746,7 @@ slopctl init [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [-
 | `-n`, `--dry-run` | Show the plan, write nothing (see [SPEC-48](#spec-48)). |
 
 Pipeline:
-1. If the cache has no baseline, fetch it (with fallback) and fetch the agent and model catalogs. With `--dry-run`, fail with a hint to run `templates --update` first: a dry run never fetches, so it has nothing to preview against (since v25.0.0, [SPEC-29](#spec-29)).
+1. If the cache has no baseline, fetch it (with fallback) and fetch the agent catalog. With `--dry-run`, fail with a hint to run `templates --update` first: a dry run never fetches, so it has nothing to preview against (since v25.0.0, [SPEC-29](#spec-29)).
 2. Fetch layers that are configured but not cached. With `--dry-run`, such a layer is an error with the same hint.
 3. Migrate the legacy global tracker if no tracker exists (with `--dry-run`, only report pending entries).
 4. **No-op guard.** Unless `--force`, fail when every requested language and agent is already installed.
@@ -772,16 +762,14 @@ Pipeline:
 | Target missing | `Copy` |
 | Target changelog-protected | `SkipChangelog` |
 | Unmodified, tracked SHA equals source SHA | `RefreshTracker` (record owners only) |
-| Unmodified, SHA differs, adds owners | error, "use merge" |
+| Unmodified, SHA differs, adds owners | error naming the current owners: the catalog gives the target two templates (since v27.0.0 without a `merge` hint) |
 | Unmodified, SHA differs, no new owners | `Copy` |
 | Deleted (tracked, missing) | `Copy` |
 | Not tracked, identical to the source | `RefreshTracker` (records the file as installed) |
 | Not tracked, differs, `--force` | `Copy` (since v25.0.0) |
 | Not tracked, differs | error |
-| Modified or merged with changed template, adds owners | error |
-| Merged, template unchanged | `RefreshTracker` (owners only, merged content and hashes kept) |
-| Modified or merged with changed template, `--force` | `Copy` |
-| Modified or merged with changed template | `SkipModified` |
+| Modified, `--force` | `Copy` |
+| Modified | `SkipModified`: kept with a `slopctl diff` hint, new owners recorded (`FileTracker::add_owners`; decision with user, v27.0.0; before, gaining an owner was an error pointing to `merge`) |
 
 8. With `--dry-run`, print the plan and stop.
 9. Write AGENTS.md, assembled from the full installed state (an edited one gets only its parts synced, an untracked one is kept, unless `--force`; [section 6.2](#62-customized)), create directories, copy files, save the tracker.
@@ -828,9 +816,8 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
    - Missing: create it. Only installed agents are resolved, so every candidate belongs to something `init` installed (until v25.0.0 an agent-category file needed an installed owner, a gate that marker-detected scope made necessary).
    - Changelog-protected: skip.
    - Unmodified or Deleted: refresh when the source SHA differs.
-   - Merged: up to date while the template is unchanged; otherwise skipped with a `merge` hint, or refreshed with `--force`.
    - Modified or not tracked: refresh only with `--force`.
-6. Create the missing agent directories of the scope (since v25.0.0; a dry run lists them), write, prune stale copies (modified and merged ones only with `--force`), save the tracker. A local source missing from the cache fails the run; a URL file only warns, since `update` never downloads.
+6. Create the missing agent directories of the scope (since v25.0.0; a dry run lists them), write, prune stale copies (modified ones only with `--force`), save the tracker. A local source missing from the cache fails the run; a URL file only warns, since `update` never downloads.
 
 Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_install` over the same target facts. A directory at a target fails both with "target '...' exists as a directory" (until v23.5.1 `update` failed on hashing it instead).
 
@@ -838,7 +825,7 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 1. Same setup. `resolve_workspace_sets` with the selectors: every installed language (or `--lang`) crossed with every installed agent (or `--agent`), as in bare update. Until v23.5.0 only the alphabetically first installed language was used ([SPEC-32](#spec-32)).
 2. `--file` matches language files, integration files, agent instructions and prompts. `--skill` matches agent, language and top-level skills. A missing cached source is a hard error.
 3. Errors: AGENTS.md selected; a file inside a skill directory (use `--skill`); no match (lists what exists). A selected target that holds the changelog marker, file or skill file, gets only its header refreshed (since v26.4.0, [section 6.3](#63-changelog-protected-files); from v25.0.0 it was an error, and the target decides since then, [SPEC-17](#spec-17)).
-4. Any modified, merged or untracked target without `--force` fails the whole run.
+4. Any modified or untracked target without `--force` fails the whole run; an edited changelog header too.
 5. Write, prune, save.
 
 > <a id="spec-31"></a>**SPEC-31** · P1 · update
@@ -883,35 +870,13 @@ Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_
 
 ### 8.5 `merge`
 
-```text
-slopctl merge [-l|--lang <LANG>] [-a|--agent <AGENT>] [-m|--mission <MISSION>] [--preview] [-n|--dry-run] [--resume|--discard-partial] [-v|--verbose]
-```
+Retired in v27.0.0 (MERGE-RETIREMENT-PLAN phase 5, [SPEC-52](#spec-52)). It reconciled customized files with their templates through an LLM. Its jobs moved:
 
-| Flag | Meaning |
-|---|---|
-| `-l`, `--lang` | Limit to one installed language. Without it, every installed language (since v25.0.0, [SPEC-36](#spec-36)). |
-| `-a`, `--agent` | Limit to one installed agent. Without it, every installed agent; the first one wins on a shared target (installed rather than detected since v25.0.0, [SPEC-19](#spec-19)). |
-| `-m`, `--mission` | Mission text or `@file`; stored as the workspace `mission`. Without it, the stored mission. |
-| `--preview` | Write `<file>.merged` next to each original; skip files that already have one; do not update the tracker. |
-| `-n`, `--dry-run` | List new, refreshed and diverged files without calling the LLM. |
-| `--resume` | Take a leftover `<file>.partial` as the merge result. Conflicts with `--discard-partial` (since v25.0.0). |
-| `--discard-partial` | Delete a leftover `<file>.partial` and merge the file again (since v25.0.0). |
-| `-v`, `--verbose` | Token counts, unchanged files, and the chat in both directions. |
+- AGENTS.md: `update`, `init` and `remove` sync the parts slopctl wrote ([section 6.4](#64-part-sync)).
+- The header of a changelog file: `update` ([section 6.3](#63-changelog-protected-files)).
+- Any other customized file: `slopctl diff` shows what the template would change, for the user or their coding agent to apply; `update --force` takes the template.
 
-Pipeline:
-1. Migrate the legacy tracker, load the strict catalogs. `merge` may use the network ([SPEC-05](#spec-05)).
-2. Build the expected content per target: AGENTS.md from `generate_fresh_main`, every other file from its source.
-3. Classify:
-   - **New**: target missing.
-   - **Identical**: the file equals its template.
-   - **Unchanged**: both changelog-protected and identical above the marker.
-   - **Diverged**: everything else. For changelog-protected files only the part above the marker is sent.
-   - The tracker then settles each file (`settle_tracked`, since v25.0.0): a diverged unedited merge (`Merged`) of the current template is **Unchanged**; a diverged file unedited since slopctl wrote it (`Unmodified`) is **Refresh**, a plain copy that keeps its changelog tail; an identical file whose entry records another SHA is **Resync**, which records the SHA. Only diverged files the user changed go to the LLM.
-4. If a diverged file is to be merged, resolve the LLM provider (section 3.3). A run that only creates, refreshes or resyncs files needs no provider.
-5. New and refreshed files are written and recorded. Diverged files stream into `<file>.partial`; on success the result replaces the file (or goes to `.merged`), the partial is removed, and the merged SHA is recorded together with the template's SHA. A truncated response (`max_tokens` or `length`) keeps the partial. An existing `.partial` skips the file with a hint, unless `--resume` takes it as the result or `--discard-partial` deletes it.
-6. Save the tracker, except in a dry run (since v23.3.9, [SPEC-48](#spec-48)). When a merge failed or was truncated, exit non-zero after saving.
-
-For AGENTS.md the prompt includes an `<available_skills>` block so the model can drop prose that a skill already covers.
+Through 27.x a hidden `merge` command accepts any arguments and exits non-zero with this note; from v28.0.0 it is an unknown command. Files `merge` wrote are recorded with a `template_sha`, which loading turns into an edited file ([section 5.1](#51-tracker-file)). The issues below describe the command as it was.
 
 > <a id="spec-36"></a>**SPEC-36** · P1 · merge
 >
@@ -923,6 +888,8 @@ For AGENTS.md the prompt includes an `<available_skills>` block so the model can
 > **Proposal.** Without `--lang`, merge covers every installed language. Without `--agent`, every installed (not detected) agent.
 >
 > **Resolved in v25.0.0.** `merge` loops over `effective_language_scope` (shared with `update`): every installed language, or an installed `--lang`. `test_merge_without_lang_covers_every_installed_language`.
+>
+> **Superseded in v27.0.0** by the retirement of `merge` ([section 8.5](#85-merge)).
 
 > <a id="spec-37"></a>**SPEC-37** · P2 · merge
 >
@@ -937,6 +904,8 @@ For AGENTS.md the prompt includes an `<available_skills>` block so the model can
 > **Proposal.** Merge only files that are modified ([SPEC-10](#spec-10)); refresh plain copies directly. Use the installed agent set. Record the SHA for `Unchanged`. Exit non-zero when any merge failed or was truncated. Offer `--resume` (use the partial) and `--discard-partial`.
 >
 > **Resolved in v25.0.0.** `settle_tracked` refreshes unedited copies without the LLM (`FileClass::Refresh`) and records the SHA of files that match their template again (`FileClass::Resync`). The agent set is the installed one ([SPEC-19](#spec-19)). Failed and truncated merges (`ChatResponse::is_truncated`) make `merge` exit non-zero after the tracker is saved. `--resume` and `--discard-partial` handle a leftover partial (`PartialHandling`). `test_merge_refreshes_unedited_files_without_an_llm`, `test_merge_records_the_sha_of_a_file_that_matches_its_template_again`, `test_merge_resumes_or_discards_a_leftover_partial`.
+>
+> **Superseded in v27.0.0** by the retirement of `merge` ([section 8.5](#85-merge)).
 
 ### 8.6 `remove`
 
@@ -1024,7 +993,7 @@ Copies of catalog skills are never candidates in these three modes: `remove` rec
 ### 8.7 `doctor`
 
 ```text
-slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
+slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose]
 ```
 
 | Flag | Meaning |
@@ -1032,23 +1001,22 @@ slopctl doctor [-f|--fix] [-n|--dry-run] [-v|--verbose] [--smart]
 | `-f`, `--fix` | Restore `Missing` files from the template cache, strip the marker from `Unmerged` AGENTS.md, record the missing owners of `Owners` entries. |
 | `-n`, `--dry-run` | Preview `--fix`. Requires `--fix` (since v25.0.0). |
 | `-v`, `--verbose` | Print every checked file. |
-| `--smart` | After the checks, lint AGENTS.md with the LLM. Runs regardless of `--fix` and `--dry-run`. Errors are warnings. |
+| `--smart` | Retired in v27.0.0; through 27.x a hidden flag that exits with the retirement note. Until then it linted AGENTS.md with the LLM. |
 
 | Issue | Condition | `--fix` |
 |---|---|---|
-| Missing | tracked, not on disk | restore from the cache; prune the entry when the catalog no longer provides the file; AGENTS.md is left to `merge`; without a resolvable catalog the entry is kept |
-| Unmerged | `main` file, unmodified, still has the template marker | strip the marker, keep line endings, record the new SHA; `merge` then assembles the file |
+| Missing | tracked, not on disk | restore from the cache; prune the entry when the catalog no longer provides the file; AGENTS.md is left to `update`, which recreates it; without a resolvable catalog the entry is kept |
+| Unmerged | `main` file, unmodified, still has the template marker | strip the marker, keep line endings, record the new SHA; `update` then assembles the file |
 | Owners | tracked, on disk, not `main` or `skill`, provided by the catalog for a language or agent its entry does not record (needs the cache; since v25.1.0) | add the missing owners (`FileTracker::add_owners`); the file is not touched |
 | Modified | not `main`, not changelog-protected, SHA differs | none (`update --force` overwrites) |
 | Orphaned | tracked, not `main`, not provided by the catalog for the installed set (needs the cache) | none |
 | Unowned | an orphan no language or agent owns, so no `remove` reaches it | none |
 | Outside | tracker key is an absolute path outside the workspace ([SPEC-25](#spec-25)) | none |
-| Untracked | a file slopctl did not install sits at a provided target | none (`update --force` replaces, `merge` combines) |
+| Untracked | a file slopctl did not install sits at a provided target | none (`slopctl diff` shows how it differs, `update --force` replaces it) |
 | Fence | a fragment fence in a `main` file that does not form a complete part ([section 6.1](#61-assembly); since v26.2.0) | none; repair the fence lines by hand |
 
 Workspace-level findings (since v25.0.0, informational): a `tracker.yml.bak`; a configured layer that is not fetched or was fetched from another source; with the cache, an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed. The `--fix` hint is printed only when a fixable issue exists.
 
-`--smart` checks that AGENTS.md exists before it resolves the provider, lints the first `main` tracker entry in key order or `./AGENTS.md`, and sends one request. A truncated reply is an error. The issue array is a fenced `json` block, or else the first complete top-level array of objects in the reply.
 
 > <a id="spec-44"></a>**SPEC-44** · P2 · doctor
 >
@@ -1071,6 +1039,8 @@ Workspace-level findings (since v25.0.0, informational): a `tracker.yml.bak`; a 
 > **Proposal.** Check the file first, request JSON with a schema or tool call, detect truncation, lint every `main` entry deterministically, fix the module doc.
 >
 > **Resolved in v25.0.0.** AGENTS.md is checked before the provider. A reply cut off at the token limit is an error. Instead of a schema or tool call, the parser is stricter: a fenced `json` block, or else the first complete top-level array of objects (`extract_issue_array`), so a `[1]` in leading prose no longer breaks it. The tracker is ordered since format 2 ([SPEC-13](#spec-13)), so the `main` entry is picked deterministically; `smart.rs` no longer exists and `doctor.rs`'s module doc names only `doctor`. `test_parse_smart_issues_finds_the_array_after_prose_and_in_fences`, `test_smart_doctor_lints_an_untracked_agents_md_and_reports_llm_errors`.
+>
+> **Superseded in v27.0.0** by the retirement of `doctor --smart`.
 
 ### 8.8 `status`
 
@@ -1166,15 +1136,15 @@ Symbolic links are left out. Stale skill copies `update` would delete are not sh
 
 ### 9.3 Network
 
-- `templates`, `agents` and `models` with `--update`, and `--verify` freshness checks, use the network.
+- `templates` and `agents` with `--update`, and `--verify` freshness checks, use the network.
 - `init` uses the network when the cache is missing and for baseline URL skills ([SPEC-05](#spec-05)).
 - `update` MUST NOT use the network.
-- `merge` and `doctor --smart` call the LLM provider. `merge` also downloads baseline URL skills.
+- Nothing calls an LLM since v27.0.0, when `merge` and `doctor --smart` were retired.
 - GitHub access is unauthenticated (about 60 REST requests per hour per IP). Git sources use the user's `git`, which handles authentication.
 
 ### 9.4 LLM requests
 
-The client uses a fixed 300 s timeout and a 32768-token output limit (`llm.rs:234`, `:389`, `:492`). A long merge can be truncated; see [SPEC-37](#spec-37) for the exit code.
+None since v27.0.0. Until then `merge` and `doctor --smart` sent chat requests through `llm.rs`, configured by the model catalog.
 
 ### 9.5 Paths
 
@@ -1265,7 +1235,7 @@ Every command that changes the installed set (`init`, `remove`) and bare `update
 | missing | create | nothing |
 | tracked, pristine, template unchanged | nothing | delete |
 | tracked, pristine, template changed | refresh | delete |
-| tracked, modified | keep, report "modified, run merge" | keep, report "no longer needed, modified" |
+| tracked, modified | keep, report "modified, `slopctl diff` shows the template" | keep, report "no longer needed, modified" |
 | untracked | report, replace only with `--force` | never touch |
 
 Ownership arrays on skill entries become informational: they record which requirers needed the copy when it was written, for `status` and `remove` reports. Deletion decisions come from the placement, never from `ref_count` or physical location.
@@ -1278,13 +1248,12 @@ The same reconciliation can later replace the per-file logic for language and ag
 
 ### 10.3 Two hashes per tracked file
 
-Implemented in v23.3.4 as `original_sha` (installed) plus an optional `template_sha` ([SPEC-10](#spec-10)). Statuses:
+Implemented in v23.3.4 as `original_sha` (installed) plus an optional `template_sha` for merged files ([SPEC-10](#spec-10)); retired with `merge` in v27.0.0, so a tracked file has one hash again, plus `parts` for the sections of AGENTS.md and the header of a changelog file ([section 6.4](#64-part-sync)). Statuses:
 
 | Status | Condition | Automatic refresh |
 |---|---|---|
-| pristine | disk = installed = template | yes, when the template changes |
-| merged | disk = installed ≠ template | no; `update` points to `merge` when the template changes |
-| modified | disk ≠ installed | no; `--force` or `merge` |
+| pristine | disk = installed | yes, when the template changes |
+| modified | disk ≠ installed | no; `slopctl diff` shows the template changes, `--force` takes them; AGENTS.md parts and changelog headers are synced on their own |
 
 ### 10.4 Files outside the workspace
 
@@ -1307,7 +1276,7 @@ All issues are open unless marked resolved.
 
 | ID | Sev | Area | Summary | Fix direction |
 |---|---|---|---|---|
-| [SPEC-10](#spec-10) | P0 | tracker | `update`/`init` overwrite merged files | **resolved in v23.3.4** |
+| [SPEC-10](#spec-10) | P0 | tracker | `update`/`init` overwrite merged files | **resolved in v23.3.4**, superseded in v27.0.0 |
 | [SPEC-11](#spec-11) | P0 | registration | user files registered as pristine, then overwritten or deleted; runs from read-only commands | **resolved in v23.3.6** |
 | [SPEC-22](#spec-22) | P0 | update | `update --agent X` deletes other agents' same-named skills | **resolved in v23.3.7** |
 | [SPEC-25](#spec-25) | P0 | `$userprofile` | workspace `remove` deletes global skills | **resolved**: deletion in v23.3.8, routing closed in v24.0.0 by removing `$userprofile` |
@@ -1329,7 +1298,7 @@ All issues are open unless marked resolved.
 | [SPEC-31](#spec-31) | P1 | update | `update --lang` installs a language | **resolved in v24.0.1** |
 | [SPEC-32](#spec-32) | P1 | update | partial update sees one language | **resolved in v23.5.0** |
 | [SPEC-34](#spec-34) | P1 | update | target conflicts resolved by last write | **resolved in v25.0.0** |
-| [SPEC-36](#spec-36) | P1 | merge | no language fallback | **resolved in v25.0.0** |
+| [SPEC-36](#spec-36) | P1 | merge | no language fallback | **resolved in v25.0.0**, superseded in v27.0.0 |
 | [SPEC-38](#spec-38) | P1 | remove | owners leak after `--all`, early return, `--purge` | **resolved in v24.0.2** |
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | **resolved in v25.0.0** |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
@@ -1348,13 +1317,13 @@ All issues are open unless marked resolved.
 | [SPEC-29](#spec-29) | P2 | init | dry run without cache; version check; directories | **resolved in v25.0.0** |
 | [SPEC-33](#spec-33) | P2 | update | `--file` misses section entries | **resolved** (test in v25.0.0) |
 | [SPEC-35](#spec-35) | P2 | update | untracked reported as modified | **resolved in v25.0.0** |
-| [SPEC-37](#spec-37) | P2 | merge | merges plain copies; exit 0 on failure; stuck partials | **resolved in v25.0.0** |
+| [SPEC-37](#spec-37) | P2 | merge | merges plain copies; exit 0 on failure; stuck partials | **resolved in v25.0.0**, superseded in v27.0.0 |
 | [SPEC-41](#spec-41) | P2 | flags | `--force` overloaded | **resolved in v25.0.0** |
 | [SPEC-42](#spec-42) | P2 | remove | missing entries kept; removed files can return | **resolved in v25.0.0** |
 | [SPEC-43](#spec-43) | P2 | remove | mixed canonicalization | **resolved in v25.0.0** |
 | [SPEC-44](#spec-44) | P2 | doctor | wrong hints; missing checks | **resolved in v25.0.0** |
-| [SPEC-45](#spec-45) | P2 | doctor --smart | fragile parsing | **resolved in v25.0.0** |
-| [SPEC-47](#spec-47) | P2 | models | `--list` fails without file; wrong hints | **resolved in v25.0.0** |
+| [SPEC-45](#spec-45) | P2 | doctor --smart | fragile parsing | **resolved in v25.0.0**, superseded in v27.0.0 |
+| [SPEC-47](#spec-47) | P2 | models | `--list` fails without file; wrong hints | **resolved in v25.0.0**, superseded in v27.0.0 |
 | [SPEC-49](#spec-49) | P2 | paths | symlinks canonicalized | **resolved in v25.0.0** |
 | [SPEC-50](#spec-50) | P2 | workspace | no root discovery | **resolved in v25.0.0** |
 | [SPEC-51](#spec-51) | P2 | docs | stale comments and README | **resolved in v25.0.0** |
