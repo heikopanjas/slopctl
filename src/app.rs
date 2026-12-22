@@ -756,7 +756,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
 {
     warn_retired_config(manager);
     // Commands that work on an existing workspace never create one where they run (SPEC-50).
-    if matches!(cli.command, Commands::Update { .. } | Commands::Remove { .. } | Commands::Doctor { smart: false, .. } | Commands::Diff { .. }) == true
+    if matches!(cli.command, Commands::Update { .. } | Commands::Remove { .. } | Commands::Doctor { smart: false, .. } | Commands::Diff { .. } | Commands::Resolve { .. }) == true
     {
         manager.require_workspace()?;
     }
@@ -809,7 +809,8 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
         }
         | Commands::Doctor { smart: true, .. } => Err(retired("slopctl doctor --smart", "slopctl no longer calls an LLM; 'slopctl doctor' runs the other checks")),
         | Commands::Doctor { fix, dry_run, verbose, smart: false } => manager.doctor(fix, dry_run, verbose),
-        | Commands::Diff { paths, name_only } => manager.diff(&paths, name_only),
+        | Commands::Diff { paths, name_only, all } => manager.diff(&paths, name_only, all),
+        | Commands::Resolve { paths, dry_run } => manager.resolve(&paths, dry_run),
         | Commands::Status { verbose } => manager.status(verbose),
         | Commands::Config { key, set, list, all, delete, global } => handle_config(manager, ConfigAction::from_flags(key, set, list, all, delete), global)
     }

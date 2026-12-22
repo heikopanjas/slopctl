@@ -116,13 +116,15 @@ fn test_plan_install_handles_missing_directory_and_changelog_targets()
 #[test]
 fn test_classify_refresh_covers_every_status_and_flag()
 {
-    use RefreshBucket::{Refresh, SkipModified, SkipUntracked, UpToDate};
+    use RefreshBucket::{Customized, Refresh, SkipModified, SkipUntracked, UpToDate};
     let rows: &[Row<RefreshBucket>] = &[
         // (status, current, identical, adds_new_owners, force) -> bucket; ownership and identity do not matter to update
         (Unmodified, YES, ANY, ANY, ANY, UpToDate),
         (Unmodified, NO, ANY, ANY, ANY, Refresh),
         (Modified, ANY, ANY, ANY, YES, Refresh),
-        (Modified, ANY, ANY, ANY, NO, SkipModified),
+        // An edit is reported only while the template changed since the recorded SHA.
+        (Modified, YES, ANY, ANY, NO, Customized),
+        (Modified, NO, ANY, ANY, NO, SkipModified),
         (NotTracked, ANY, ANY, ANY, YES, Refresh),
         (NotTracked, ANY, ANY, ANY, NO, SkipUntracked),
         (Deleted, ANY, ANY, ANY, ANY, Refresh)
@@ -143,6 +145,15 @@ fn test_classify_refresh_handles_missing_directory_and_changelog_targets()
         assert_eq!(classify_refresh(&TargetState::Symlink, force), Ok(RefreshBucket::SkipSymlink), "--force never writes through a link");
         assert_eq!(classify_refresh(&TargetState::ChangelogProtected, force), Ok(RefreshBucket::SkipChangelog));
     }
+}
+
+#[test]
+fn test_keeps_edit_names_the_actions_that_keep_the_users_text()
+{
+    use PartAction::{Forget, Insert, KeepCustomized, KeepEdited, KeepUnfenced, LeaveDeleted, Refresh, Register, Remove, Resync, StayDeleted, Unchanged};
+    assert!([KeepEdited, KeepCustomized].iter().all(|action| action.keeps_edit() == true));
+    let others = [Unchanged, Insert, Register, Refresh, Resync, Remove, Forget, LeaveDeleted, StayDeleted, KeepUnfenced];
+    assert!(others.iter().all(|action| action.keeps_edit() == false));
 }
 
 #[test]
@@ -194,37 +205,40 @@ fn test_inspect_target_reports_a_symlink_before_what_it_points_to() -> anyhow::R
     Ok(())
 }
 
-/// One `plan_part` row: provided, fenced, recorded, edited, current, heading, force (`None` means both), then the action
-type PartRow = (Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, PartAction);
+/// One `plan_part` row: provided, fenced, recorded, edited, current, heading, reviewed, force (`None` means both), then the action
+type PartRow = (Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, PartAction);
 
 #[test]
 fn test_plan_part_covers_every_fact_and_flag()
 {
-    use PartAction::{Forget, Insert, KeepEdited, KeepUnfenced, LeaveDeleted, Refresh, Register, Remove, Resync, Unchanged};
+    use PartAction::{Forget, Insert, KeepCustomized, KeepEdited, KeepUnfenced, LeaveDeleted, Refresh, Register, Remove, Resync, StayDeleted, Unchanged};
     let rows: &[PartRow] = &[
-        // (provided, fenced, recorded, edited, current, heading, force) -> action
-        // A fenced part the catalog provides: refreshed while unedited, kept once edited.
-        (YES, YES, ANY, NO, YES, ANY, ANY, Unchanged),
-        (YES, YES, ANY, YES, YES, ANY, ANY, Resync),
-        (YES, YES, ANY, NO, NO, ANY, ANY, Refresh),
-        (YES, YES, ANY, YES, NO, ANY, YES, Refresh),
-        (YES, YES, ANY, YES, NO, ANY, NO, KeepEdited),
+        // (provided, fenced, recorded, edited, current, heading, reviewed, force) -> action
+        // A fenced part the catalog provides: refreshed while unedited, kept once edited, and
+        // reported only while the template changed since the recorded SHA.
+        (YES, YES, ANY, NO, YES, ANY, ANY, ANY, Unchanged),
+        (YES, YES, ANY, YES, YES, ANY, ANY, ANY, Resync),
+        (YES, YES, ANY, NO, NO, ANY, ANY, ANY, Refresh),
+        (YES, YES, ANY, YES, NO, ANY, ANY, YES, Refresh),
+        (YES, YES, ANY, YES, NO, ANY, YES, NO, KeepCustomized),
+        (YES, YES, ANY, YES, NO, ANY, NO, NO, KeepEdited),
         // Provided but not fenced: deleted by the user, an unfenced copy, or new.
-        (YES, NO, YES, ANY, ANY, ANY, NO, LeaveDeleted),
-        (YES, NO, YES, ANY, ANY, ANY, YES, Insert),
-        (YES, NO, NO, ANY, YES, ANY, ANY, Register),
-        (YES, NO, NO, ANY, NO, YES, ANY, KeepUnfenced),
-        (YES, NO, NO, ANY, NO, NO, ANY, Insert),
-        // A fenced part the catalog dropped: removed unless the user edited it.
-        (NO, YES, ANY, YES, ANY, ANY, NO, KeepEdited),
-        (NO, YES, ANY, YES, ANY, ANY, YES, Remove),
-        (NO, YES, ANY, NO, ANY, ANY, ANY, Remove),
+        (YES, NO, YES, ANY, ANY, ANY, YES, NO, StayDeleted),
+        (YES, NO, YES, ANY, ANY, ANY, NO, NO, LeaveDeleted),
+        (YES, NO, YES, ANY, ANY, ANY, ANY, YES, Insert),
+        (YES, NO, NO, ANY, YES, ANY, ANY, ANY, Register),
+        (YES, NO, NO, ANY, NO, YES, ANY, ANY, KeepUnfenced),
+        (YES, NO, NO, ANY, NO, NO, ANY, ANY, Insert),
+        // A fenced part the catalog dropped: removed unless the user edited it; a drop is always a template change.
+        (NO, YES, ANY, YES, ANY, ANY, ANY, NO, KeepEdited),
+        (NO, YES, ANY, YES, ANY, ANY, ANY, YES, Remove),
+        (NO, YES, ANY, NO, ANY, ANY, ANY, ANY, Remove),
         // Gone from the file and the catalog: only the record goes.
-        (NO, NO, ANY, ANY, ANY, ANY, ANY, Forget)
+        (NO, NO, ANY, ANY, ANY, ANY, ANY, ANY, Forget)
     ];
 
     let mut table = HashMap::new();
-    for &(provided, fenced, recorded, edited, current, heading, force, expected) in rows
+    for &(provided, fenced, recorded, edited, current, heading, reviewed, force, expected) in rows
     {
         for provided in values(provided)
         {
@@ -238,10 +252,13 @@ fn test_plan_part_covers_every_fact_and_flag()
                         {
                             for heading in values(heading)
                             {
-                                for force in values(force)
+                                for reviewed in values(reviewed)
                                 {
-                                    let facts = PartFacts { provided, fenced, recorded, edited, current, heading };
-                                    assert!(table.insert((facts, force), expected).is_none() == true, "rows overlap at {:?}", (facts, force));
+                                    for force in values(force)
+                                    {
+                                        let facts = PartFacts { provided, fenced, recorded, edited, current, heading, reviewed };
+                                        assert!(table.insert((facts, force), expected).is_none() == true, "rows overlap at {:?}", (facts, force));
+                                    }
                                 }
                             }
                         }
@@ -250,7 +267,7 @@ fn test_plan_part_covers_every_fact_and_flag()
             }
         }
     }
-    assert_eq!(table.len(), 128, "the rows must cover every fact and flag combination");
+    assert_eq!(table.len(), 256, "the rows must cover every fact and flag combination");
     for ((facts, force), expected) in table
     {
         assert_eq!(plan_part(&facts, force), expected, "{:?}", (facts, force));

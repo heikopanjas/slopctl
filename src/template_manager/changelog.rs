@@ -28,13 +28,15 @@ pub(crate) const HEAD_KEY: &str = "head";
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct HeadSync
 {
-    pub(super) target: PathBuf,
-    /// `Refresh` writes the template header, `KeepEdited` leaves the file alone; the others only record
-    pub(super) action: PartAction,
+    pub(super) target:       PathBuf,
+    /// `Refresh` writes the template header, a kept edit leaves the file alone; the others only record
+    pub(super) action:       PartAction,
+    /// SHA of the template's header, which `resolve` records for a reviewed edit
+    pub(super) template_sha: String,
     /// The new file content when the header is replaced
-    content:           Option<String>,
-    /// The header SHA to record; unused for `KeepEdited`, which is never applied
-    record:            String
+    content:                 Option<String>,
+    /// The header SHA to record; unused for a kept edit, which is never applied
+    record:                  String
 }
 
 impl HeadSync
@@ -43,7 +45,7 @@ impl HeadSync
     pub(super) fn changes(&self, tracker: &FileTracker) -> bool
     {
         let recorded = tracker.get_metadata(&self.target).and_then(|metadata| metadata.parts.get(HEAD_KEY));
-        self.action != PartAction::KeepEdited && (self.content.is_some() == true || recorded != Some(&self.record))
+        self.action.keeps_edit() == false && (self.content.is_some() == true || recorded != Some(&self.record))
     }
 }
 
@@ -83,7 +85,8 @@ pub(super) fn plan_head(tracker: &FileTracker, target: &Path, source: &Path, for
         recorded: recorded.is_some() == true || unedited_file == true,
         edited:   recorded.map_or(unedited_file == false, |recorded| *recorded != sha),
         current:  sha == template_sha,
-        heading:  false
+        heading:  false,
+        reviewed: recorded == Some(&template_sha)
     };
     let action = decision::plan_part(&facts, force);
     let (content, record) = match action
@@ -102,12 +105,12 @@ pub(super) fn plan_head(tracker: &FileTracker, target: &Path, source: &Path, for
                         joined
                     }
                 ),
-                template_sha
+                template_sha.clone()
             )
         }
         | _ => (None, sha)
     };
-    Ok(HeadSync { target: target.to_path_buf(), action, content, record })
+    Ok(HeadSync { target: target.to_path_buf(), action, template_sha, content, record })
 }
 
 /// Writes a replaced header and records the header SHA; callers never apply a kept header

@@ -60,7 +60,7 @@ fn test_plan_sync_keeps_edited_and_deleted_parts_unless_forced()
     let (content, recorded) = installed(&old, "");
     let edited = content.replace("## Rust++\nold", "## Rust++\nmine").replace("## Gone", "## Gone, mine");
     let deleted = edited.replace(&format!("\n{}\n", parts::fence("git.md", "## Git")), "");
-    let catalog = [fragment("languages", "rpp.md", "## Rust++\nnew"), fragment("integration", "git.md", "## Git")];
+    let catalog = [fragment("languages", "rpp.md", "## Rust++\nnew"), fragment("integration", "git.md", "## Git\nnew")];
 
     let kept = plan_sync(&deleted, &recorded, &catalog, false, false);
     assert_eq!(actions(&kept), vec![("rpp.md", PartAction::KeepEdited), ("git.md", PartAction::LeaveDeleted), ("gone.md", PartAction::KeepEdited)]);
@@ -76,6 +76,26 @@ fn test_plan_sync_keeps_edited_and_deleted_parts_unless_forced()
     assert_eq!(actions(&forced), vec![("rpp.md", PartAction::Refresh), ("git.md", PartAction::Insert), ("gone.md", PartAction::Remove)]);
     let written = forced.content.expect("forced changes write the file");
     assert!(written.contains("## Rust++\nnew") == true && written.contains("## Git") == true && written.contains("Gone") == false, "{written}");
+}
+
+#[test]
+fn test_plan_sync_keeps_edits_and_deletions_quietly_while_their_template_is_unchanged()
+{
+    let old = [fragment("languages", "rpp.md", "## Rust++\n[Describe it]"), fragment("integration", "git.md", "## Git")];
+    let (content, recorded) = installed(&old, "");
+    // Placeholders filled in, one section deleted; the catalog still ships what slopctl wrote.
+    let edited = content.replace("[Describe it]", "A language.").replace(&format!("\n{}\n", parts::fence("git.md", "## Git")), "");
+
+    let quiet = plan_sync(&edited, &recorded, &old, false, false);
+    assert_eq!(actions(&quiet), Vec::new(), "no report and nothing to diff");
+    assert_eq!((quiet.content, quiet.parts), (None, recorded.clone()));
+
+    let forced = plan_sync(&edited, &recorded, &old, true, false);
+    assert_eq!(actions(&forced), vec![("rpp.md", PartAction::Refresh), ("git.md", PartAction::Insert)], "--force still takes the template");
+
+    // A template change brings both back.
+    let changed = [fragment("languages", "rpp.md", "## Rust++\n[Describe it]\n[License]"), fragment("integration", "git.md", "## Git\nnew")];
+    assert_eq!(actions(&plan_sync(&edited, &recorded, &changed, false, false)), vec![("rpp.md", PartAction::KeepEdited), ("git.md", PartAction::LeaveDeleted)]);
 }
 
 #[test]

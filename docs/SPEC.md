@@ -73,6 +73,7 @@ These terms are normative. Code, docs and messages SHOULD use them with exactly 
 | **Changelog-protected file** | A file containing the line `<!-- {changelog} -->` on its own (for example `UPDATES.md`). Everything below the marker belongs to the user; the part above it, the header, is the part `head` of the file (since v26.4.0). |
 | **Owner** | A language or agent recorded in a tracker entry's `lang` or `agent` array. |
 | **Origin** | The id of the template system that provided a tracked file. |
+| **Base** | The SHA recorded for a tracked file, AGENTS.md part or changelog header: the template slopctl last wrote, or the one the user last resolved (`slopctl resolve`, since v27.1.0). An edit whose template still has the base SHA has nothing new to review ([SPEC-53](#spec-53)). |
 | **Pristine / modified** | A tracked file is pristine when its content equals what slopctl last wrote and modified otherwise. See [SPEC-10](#spec-10) for why "what slopctl last wrote" is not enough. |
 
 ---
@@ -453,7 +454,7 @@ A file that cannot be read counts as customized.
 - A file is protected when a trimmed line equals `<!-- {changelog} -->` (`template_engine::is_changelog_protected`).
 - No command writes below the marker, under any flag; `remove --purge --force` deletes the whole file.
 - `init` never writes a protected file.
-- Since v26.4.0 `update` (full and `--file`, also a file selected through `--skill`) keeps the header, the part above the marker, in sync with the template's header (`template_manager/changelog.rs`); a template without a marker is all header. The header is the part `head` and goes through the AGENTS.md part table ([section 6.4](#64-part-sync), the fenced and provided rows): refreshed while unedited, recorded when it equals the template, kept and reported when edited. `--force` replaces an edited header; partial `update` on an edited header without `--force` fails like any customized target. Before v26.4.0, `update --file` on a protected file was an error and only `merge` refreshed the header.
+- Since v26.4.0 `update` (full and `--file`, also a file selected through `--skill`) keeps the header, the part above the marker, in sync with the template's header (`template_manager/changelog.rs`); a template without a marker is all header. The header is the part `head` and goes through the AGENTS.md part table ([section 6.4](#64-part-sync), the fenced and provided rows): refreshed while unedited, recorded when it equals the template, kept when edited, and reported only while the template's header differs from the recorded one (since v27.1.0, [SPEC-53](#spec-53)). `--force` replaces an edited header; partial `update` on an edited header without `--force` fails like any customized target. Before v26.4.0, `update --file` on a protected file was an error and only `merge` refreshed the header.
 - Without a recorded header, a file whose whole content is still what slopctl wrote has an unedited header; any other file counts as edited until its header equals the template and is recorded. A symbolic link is never written, as everywhere ([SPEC-49](#spec-49)).
 - `remove` and `remove --purge` keep the whole file; `--purge --force` deletes it.
 
@@ -492,8 +493,10 @@ The fragments come from `template_engine::main_fragments`: a mission (given, or 
 | yes | yes | unedited, equals the catalog text | nothing |
 | yes | yes | edited, equals the catalog text | record its SHA |
 | yes | yes | unedited, catalog text changed; or edited and `--force` | replace the part |
-| yes | yes | edited, catalog text changed | keep, report |
-| yes | no | recorded (the user deleted it) | keep deleted, report; `--force` inserts it |
+| yes | yes | edited, catalog text differs from the recorded SHA | keep, report |
+| yes | yes | edited, catalog text equals the recorded SHA | keep, no report |
+| yes | no | recorded (the user deleted it), catalog text differs from the recorded SHA | keep deleted, report; `--force` inserts it |
+| yes | no | recorded, catalog text equals the recorded SHA | keep deleted, no report; `--force` inserts it |
 | yes | no | not recorded, its text is in the file verbatim | fence the text and record it (registration) |
 | yes | no | not recorded, a heading outside every part starts with the words of its first heading | keep the unfenced copy, report, under any flag |
 | yes | no | not recorded, not in the file | insert |
@@ -504,6 +507,16 @@ The fragments come from `template_engine::main_fragments`: a mission (given, or 
 "Edited" means the part's SHA differs from the recorded one, or nothing is recorded. Headings are compared by words (`parts::heading_words`): lowercase, without `#` marks, emphasis and punctuation, and a heading in the file counts when its words begin with the fragment heading's words, so `## **Commit Protocol (CRITICAL)**` is a copy of `## Commit Protocol` but `## GitHub` is none of `## Git` (since v27.0.1; v27.0.0 compared the trimmed line exactly and inserted an extended section a second time). A new part goes after the last part of its section that stays, else right after the section marker; without the marker it is reported and left out. `parts::Document` changes only the lines of the parts it replaces, removes or inserts, and keeps CRLF line endings.
 
 `remove` runs the same table in removal mode: parts the remaining installed set still provides are left alone, so only the parts of released owners go. It reads the stored mission, so the `mission` part is never taken for a dropped one.
+
+The recorded SHA of a kept part stays the catalog text slopctl last wrote (or the user last resolved), never the user's text: it is the part's base. Since v27.1.0 a kept edit or deletion is reported, and shown by `diff`, only while the catalog text differs from the base ([SPEC-53](#spec-53)); a part the catalog dropped is always a template change. `slopctl resolve` records the catalog text as the new base ([section 8.12](#812-resolve)).
+
+> <a id="spec-53"></a>**SPEC-53** · P2 · review
+>
+> **Problem.** A fragment with placeholders (`[Describe your project here]`) is meant to be filled in on project init. Once it is, `diff` shows the section on every run, reverting the user's text to the placeholders, and `update` reports it as kept on every run, though the template has nothing new for it. The same holds for every edited file whose template never changed: `diff` compared the workspace with the template, so it played the user's own edits back.
+>
+> **Proposal.** Use the base the tracker already keeps. An edit is reported and shown only while the template differs from the base; `diff --all` keeps the full comparison. A new `slopctl resolve` records the template as the base after the user reviewed a change, without writing the user's text. Rejected: a catalog flag for fill-once fragments, because `templates.yml` rejects unknown keys and an older slopctl fetching the newest starter would fail to load it; and detecting placeholders by pattern, which is fragile.
+>
+> **Resolved in v27.1.0** (decision with user, 2026-12-22). `decision::plan_part` has `KeepCustomized` and `StayDeleted` for edits and deletions whose catalog text equals the base, `decision::classify_refresh` has `RefreshBucket::Customized` for modified files whose template SHA equals `original_sha`; none is reported, and `update` counts the files as up to date. `diff` shows what `update` writes and reports, `diff --all` what `update --force` writes; `resolve` records what `diff` shows for edits. `test_filled_in_placeholders_stay_out_of_diff_and_update_until_their_template_changes`, `test_resolve_records_reviewed_changes_and_keeps_the_users_text`, `test_resolve_hands_a_dropped_edited_section_to_the_user`.
 
 ---
 
@@ -816,7 +829,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
    - Missing: create it. Only installed agents are resolved, so every candidate belongs to something `init` installed (until v25.0.0 an agent-category file needed an installed owner, a gate that marker-detected scope made necessary).
    - Changelog-protected: skip.
    - Unmodified or Deleted: refresh when the source SHA differs.
-   - Modified or not tracked: refresh only with `--force`.
+   - Modified or not tracked: refresh only with `--force`. Since v27.1.0 a modified file whose template SHA equals its recorded `original_sha` (`RefreshBucket::Customized`) is not reported and counts as up to date: its template has nothing new ([SPEC-53](#spec-53)).
 6. Create the missing agent directories of the scope (since v25.0.0; a dry run lists them), write, prune stale copies (modified ones only with `--force`), save the tracker. A local source missing from the cache fails the run; a URL file only warns, since `update` never downloads.
 
 Step 5 is `decision::classify_refresh`; `init`'s preflight uses `decision::plan_install` over the same target facts. A directory at a target fails both with "target '...' exists as a directory" (until v23.5.1 `update` failed on hashing it instead).
@@ -1079,21 +1092,48 @@ Writes a clap_complete script to stdout.
 ### 8.11 `diff`
 
 ```text
-slopctl diff [<PATH>]... [--name-only]
+slopctl diff [<PATH>]... [--name-only] [-a|--all]
 ```
 
 | Flag | Meaning |
 |---|---|
 | `<PATH>` | Workspace paths to show; all of them when none is given. A path no template provides is an error naming it. |
 | `--name-only` | Print one label per change instead of the diff. |
+| `-a`, `--all` | Show everything `update --force` would write, edits whose template did not change included (the behavior before v27.1.0). |
 
-Since v26.5.0 (MERGE-RETIREMENT-PLAN phase 4). Shows what `update --force` would write, as unified diffs from the workspace (`a/`) to the template (`b/`), so a person or their coding agent can apply the changes they want instead of `--force` replacing their edits:
+Since v26.5.0 (MERGE-RETIREMENT-PLAN phase 4). Shows the template changes waiting for review, as unified diffs from the workspace (`a/`) to the template (`b/`), so a person or their coding agent can apply the changes they want instead of `--force` replacing their edits. Since v27.1.0 ([SPEC-53](#spec-53)) a target is classified as bare `update` classifies it, and with `--all` as `update --force` does; a change is shown when the run would write it or report it:
 
-- every resolved target of the installed set (the candidates of bare `update`) whose content differs from its source, missing and untracked files included;
-- for a changelog-protected target, only the part above the marker, labelled `(above the changelog marker)`;
-- for AGENTS.md, what `plan_main` with `--force` plans: a whole-file diff when `update` would write the whole file, else one diff per part it would refresh, insert or remove, labelled `AGENTS.md (section '<key>')`. A part kept because of an unfenced copy, or an insert without a section marker, is shown as all added, with a note in the label.
+- every resolved target of the installed set (the candidates of bare `update`) whose content differs from its source: missing, deleted and unedited files whose template changed, untracked files, and modified files whose template differs from their recorded SHA (with `--all`, every modified file);
+- for a changelog-protected target, only the part above the marker, labelled `(above the changelog marker)`, when `update` would refresh it or keeps an edit whose template header changed;
+- for AGENTS.md, what `plan_main` plans (with `--all`, with `--force`): a whole-file diff when `update` would write the whole file, else one diff per part it would refresh, insert or remove, and per kept edit or deletion whose catalog text differs from the recorded SHA, labelled `AGENTS.md (section '<key>')`. A part kept because of an unfenced copy, or an insert without a section marker, is shown as all added, with a note in the label.
+
+Without changes it says so, and without `--all` that `--all` also shows the user's own edits.
 
 Symbolic links are left out. Stale skill copies `update` would delete are not shown. Line endings are compared as LF and invalid UTF-8 is replaced. The output is plain text without colors. `diff` needs a workspace and the template cache, fetches nothing and writes nothing (it is in `test_dry_runs_and_read_only_commands_write_nothing`). The hints of `update`, `init` and `doctor` for modified, merged and untracked files, kept AGENTS.md parts and kept changelog headers name `slopctl diff`.
+
+---
+
+### 8.12 `resolve`
+
+```text
+slopctl resolve [<PATH>]... [-n|--dry-run]
+```
+
+| Flag | Meaning |
+|---|---|
+| `<PATH>` | Workspace paths to resolve; all of them when none is given. A path no template provides is an error naming it. |
+| `-n`, `--dry-run` | List what would be resolved, record nothing. |
+
+Since v27.1.0 ([SPEC-53](#spec-53), `template_manager/resolve.rs`). Marks the changes `diff` (without `--all`) shows for edits as reviewed, keeping the user's text. It collects the same changes `diff` does (`TemplateManager::changes`), each with a `diff::Resolution`:
+
+| Change | Resolution |
+|---|---|
+| modified file whose template changed | record the template's SHA as `original_sha` (the file stays modified) |
+| edited or deleted AGENTS.md part, edited changelog header | record the catalog text's SHA in `parts` |
+| edited AGENTS.md part the catalog dropped | drop its fence lines and its record; its text is the user's from then on |
+| anything `update` takes itself, an untracked file, an unfenced copy, a part without its section marker | skipped, with the reason |
+
+The tracker is saved even when a write fails ([SPEC-14](#spec-14)). A resolved change returns to `diff` and `update`'s report when its template changes again. Like `diff`, it needs a workspace and the template cache and fetches nothing; its dry run is in `test_dry_runs_and_read_only_commands_write_nothing`.
 
 ---
 
@@ -1235,7 +1275,7 @@ Every command that changes the installed set (`init`, `remove`) and bare `update
 | missing | create | nothing |
 | tracked, pristine, template unchanged | nothing | delete |
 | tracked, pristine, template changed | refresh | delete |
-| tracked, modified | keep, report "modified, `slopctl diff` shows the template" | keep, report "no longer needed, modified" |
+| tracked, modified | keep; report "modified, `slopctl diff` shows the template" while the template differs from the recorded SHA (since v27.1.0) | keep, report "no longer needed, modified" |
 | untracked | report, replace only with `--force` | never touch |
 
 Ownership arrays on skill entries become informational: they record which requirers needed the copy when it was written, for `status` and `remove` reports. Deletion decisions come from the placement, never from `ref_count` or physical location.
@@ -1253,7 +1293,7 @@ Implemented in v23.3.4 as `original_sha` (installed) plus an optional `template_
 | Status | Condition | Automatic refresh |
 |---|---|---|
 | pristine | disk = installed | yes, when the template changes |
-| modified | disk ≠ installed | no; `slopctl diff` shows the template changes, `--force` takes them; AGENTS.md parts and changelog headers are synced on their own |
+| modified | disk ≠ installed | no; while the template differs from the recorded SHA, `update` reports it and `slopctl diff` shows the template changes; `slopctl resolve` records the template as reviewed, `--force` takes it; AGENTS.md parts and changelog headers are synced on their own |
 
 ### 10.4 Files outside the workspace
 
@@ -1304,6 +1344,7 @@ All issues are open unless marked resolved.
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
 | [SPEC-52](#spec-52) | P1 | AGENTS.md | template changes reach a customized AGENTS.md or changelog header only through the LLM | **resolved in v26.4.0** (AGENTS.md in v26.3.0) |
+| [SPEC-53](#spec-53) | P2 | review | edits whose template never changed show in every `diff` and `update` report | **resolved in v27.1.0** |
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | **resolved in v25.0.0** |
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | **resolved in v25.0.0** |
 | [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | **resolved in v25.0.0** |

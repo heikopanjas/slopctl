@@ -4,6 +4,26 @@ This file is the append-only log of project decisions and notable changes, maint
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v27.1.0, review state for edited files and sections)
+
+- decided with user: an edited file, AGENTS.md section or changelog
+  header is reported by `update` and shown by `diff` only while its
+  template differs from the SHA slopctl recorded for it; sections whose
+  placeholders the user filled in no longer show up in every `diff`
+  (SPEC-53)
+- new `RefreshBucket::Customized` and `PartAction::KeepCustomized` and
+  `StayDeleted` for edits whose template has nothing new; `update`
+  counts such files as up to date
+- `diff` classifies targets as `update` does; `diff --all` keeps the
+  old view of everything `update --force` would write
+- new `slopctl resolve [PATH]... [--dry-run]` records the template of a
+  reviewed change as the new base without writing the user's text; an
+  edited section the catalog dropped loses its fence lines instead
+- rejected: a fill-once flag in `templates.yml` (older slopctl versions
+  reject unknown catalog keys) and pattern-based placeholder detection
+- version bump: 27.0.2 to 27.1.0 (MINOR - new command and flag, `diff`
+  narrowed to template changes)
+
 ### 2026-12-22 (v27.0.2, 187-column line width)
 
 - decided with user: the agreed line width is 187 columns, as in the

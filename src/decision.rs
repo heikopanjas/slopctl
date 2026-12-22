@@ -166,8 +166,11 @@ pub(crate) enum RefreshBucket
     Refresh,
     /// Installed from the current template already
     UpToDate,
-    /// Locally modified or untracked; `--force` overwrites
+    /// Locally modified, and the template changed since slopctl wrote the file or the user resolved it; `--force` overwrites
     SkipModified,
+    /// Locally modified, and the template has not changed since slopctl wrote the file or the user resolved it:
+    /// there is nothing new to take, so it is left alone without a report; `--force` overwrites
+    Customized,
     /// Changelog-marker file; `merge` only, `--force` does not override
     SkipChangelog,
     /// A file slopctl did not install at a catalog target; `--force` replaces it, `merge` combines it
@@ -199,6 +202,7 @@ pub(crate) fn classify_refresh(state: &TargetState, force: bool) -> std::result:
         | FileStatus::Unmodified if facts.current == true => RefreshBucket::UpToDate,
         | FileStatus::Unmodified | FileStatus::Deleted => RefreshBucket::Refresh,
         | FileStatus::Modified | FileStatus::NotTracked if force == true => RefreshBucket::Refresh,
+        | FileStatus::Modified if facts.current == true => RefreshBucket::Customized,
         | FileStatus::Modified => RefreshBucket::SkipModified,
         | FileStatus::NotTracked => RefreshBucket::SkipUntracked
     })
@@ -219,7 +223,9 @@ pub(crate) struct PartFacts
     /// The fenced part, or else a run of unfenced lines, equals the catalog's text
     pub current:  bool,
     /// Without a fence: the first heading of the catalog's text is on a line outside every part
-    pub heading:  bool
+    pub heading:  bool,
+    /// The recorded SHA is the catalog text's: the template has not changed since slopctl wrote the part or the user resolved it
+    pub reviewed: bool
 }
 
 /// What a sync does with one AGENTS.md part
@@ -240,13 +246,26 @@ pub(crate) enum PartAction
     Remove,
     /// Drop the record of a part that is gone from the file and the catalog
     Forget,
-    /// The user deleted the part; it stays deleted unless forced
+    /// The user deleted the part and the template changed since; it stays deleted unless forced, with a report
     LeaveDeleted,
-    /// The user edited the part; it is kept unless forced
+    /// The user deleted the part and the template has not changed since; it stays deleted unless forced, without a report
+    StayDeleted,
+    /// The user edited the part and the template changed since (or dropped it); it is kept unless forced, with a report
     KeepEdited,
+    /// The user edited the part and the template has not changed since; it is kept unless forced, without a report
+    KeepCustomized,
     /// An unfenced copy of the fragment that differs from the catalog text; kept under any flag,
     /// because its extent is unknown
     KeepUnfenced
+}
+
+impl PartAction
+{
+    /// True when the part keeps the user's edit; its record stays the template's, never the user's text
+    pub(crate) fn keeps_edit(self) -> bool
+    {
+        matches!(self, Self::KeepEdited | Self::KeepCustomized)
+    }
 }
 
 /// Decides what a sync does with one AGENTS.md part
@@ -254,7 +273,8 @@ pub(crate) enum PartAction
 /// The user's text is never written: an edited part, an unfenced copy and a part the user deleted
 /// are kept. `force` replaces an edited part, removes an edited part the catalog dropped and
 /// restores a deleted one; an unfenced copy is kept even then, because slopctl cannot tell where
-/// it ends.
+/// it ends. A kept edit or deletion is reported only while the template has changed since the
+/// recorded SHA (`reviewed` is false); otherwise the template has nothing new for it.
 pub(crate) fn plan_part(facts: &PartFacts, force: bool) -> PartAction
 {
     match (facts.provided, facts.fenced)
@@ -262,7 +282,9 @@ pub(crate) fn plan_part(facts: &PartFacts, force: bool) -> PartAction
         | (true, true) if facts.edited == false && facts.current == true => PartAction::Unchanged,
         | (true, true) if facts.current == true => PartAction::Resync,
         | (true, true) if facts.edited == false || force == true => PartAction::Refresh,
+        | (true, true) if facts.reviewed == true => PartAction::KeepCustomized,
         | (true, true) => PartAction::KeepEdited,
+        | (true, false) if facts.recorded == true && force == false && facts.reviewed == true => PartAction::StayDeleted,
         | (true, false) if facts.recorded == true && force == false => PartAction::LeaveDeleted,
         | (true, false) if facts.recorded == false && facts.current == true => PartAction::Register,
         | (true, false) if facts.recorded == false && facts.heading == true => PartAction::KeepUnfenced,

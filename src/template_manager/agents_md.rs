@@ -31,7 +31,8 @@ pub(super) struct PartSync
     pub(super) content:    Option<String>,
     /// The part SHAs to record after the sync
     pub(super) parts:      BTreeMap<String, String>,
-    /// Every part with something to do or report, in catalog order, then the parts the catalog dropped
+    /// Every part with something to do or report, in catalog order, then the parts the catalog dropped;
+    /// parts whose template has nothing new for them are not listed
     pub(super) actions:    Vec<(String, PartAction)>,
     /// Parts to insert whose section marker the file lacks, with that section
     pub(super) no_section: Vec<(String, String)>,
@@ -83,7 +84,8 @@ pub(super) fn plan_sync(content: &str, recorded: &BTreeMap<String, String>, frag
                     | (None, Some(fragment)) => document.find_unfenced(&fragment.text).is_some(),
                     | (None, None) => false
                 },
-                heading:  part.is_none() == true && fragment.is_some_and(|fragment| document.has_unfenced_heading(&fragment.text)) == true
+                heading:  part.is_none() == true && fragment.is_some_and(|fragment| document.has_unfenced_heading(&fragment.text)) == true,
+                reviewed: template_sha.is_some() == true && recorded.get(key) == template_sha.as_ref()
             };
             (key, fragment, decision::plan_part(&facts, force))
         })
@@ -132,7 +134,8 @@ pub(super) fn plan_sync(content: &str, recorded: &BTreeMap<String, String>, frag
             | _ =>
             {}
         }
-        if matches!(action, PartAction::Unchanged | PartAction::Resync | PartAction::Forget) == false
+        // Parts whose template has nothing new are left out: no report, no diff (KeepCustomized, StayDeleted).
+        if matches!(action, PartAction::Unchanged | PartAction::Resync | PartAction::Forget | PartAction::KeepCustomized | PartAction::StayDeleted) == false
         {
             sync.actions.push((key.to_string(), action));
         }
@@ -228,7 +231,8 @@ impl TemplateManager
                 {
                     | RefreshBucket::Refresh => Ok(MainPlan::Write(fresh)),
                     | RefreshBucket::UpToDate => Ok(MainPlan::UpToDate),
-                    | RefreshBucket::SkipModified => fs::read_to_string(&ctx.target)
+                    // The assembly can equal the recorded file SHA while parts differ, so an edited file always syncs.
+                    | RefreshBucket::SkipModified | RefreshBucket::Customized => fs::read_to_string(&ctx.target)
                         .map(|content| MainPlan::Sync(plan_sync(&content, &recorded_parts(tracker, &ctx.target), &main_fragments(ctx, mission), force, false)))
                         .map_err(anyhow::Error::from),
                     | RefreshBucket::SkipUntracked => Ok(MainPlan::Skip(MainSkip::Untracked)),
