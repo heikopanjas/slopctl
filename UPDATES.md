@@ -1,6 +1,6 @@
 # Recent Updates & Decisions
 
-This file is the append-only log of slopctl project decisions and notable changes, maintained by coding agents following the `recent-updates` skill. Everything below the marker line is user-owned history: slopctl never overwrites it during init or merge.
+This file is the append-only log of project decisions and notable changes, maintained by coding agents following the `recent-updates` skill. Everything below the marker line is user-owned history that slopctl never writes; `slopctl update` keeps the part above the marker current while it is unedited.
 
 <!-- {changelog} -->
 
