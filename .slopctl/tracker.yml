@@ -18,10 +18,20 @@ files:
     - claude
     ref_count: 1
     category: skill
-  .claude/skills/recent-updates/SKILL.md:
-    original_sha: 3b8afd14b5e906b18e6f61662eb3959960867dc8c3de391e253b3fa82a2bbcd4
+  .claude/skills/github-workflow/SKILL.md:
+    original_sha: 04ece27cd149b57cd63a98b8767c96109ea58a1ad7df69baea195fcca00e6024
     template_version: 5
-    installed_date: 2026-12-01T12:13:14.531141+00:00
+    installed_date: 2026-12-22T16:13:07.148056+00:00
+    lang: []
+    agent:
+    - claude
+    ref_count: 1
+    category: skill
+    origin: slopctl-starter
+  .claude/skills/recent-updates/SKILL.md:
+    original_sha: edb5ec141bba18f03b6f55bfbc236034b64e10651a6e61adc0dc1f70f84dd3f5
+    template_version: 5
+    installed_date: 2026-12-22T16:13:07.148670+00:00
     lang: []
     agent:
     - claude
@@ -40,9 +50,9 @@ files:
     category: skill
     origin: slopctl-starter
   .claude/skills/rust-coding-conventions/SKILL.md:
-    original_sha: 8771100f70d97593c48132d6e0377ddfae42114ef7950936c9594a1cf2152f4f
+    original_sha: 296141f54091f09fe601009f1b7e07bacbe731c8d8de04fc53d7af9f9a3ee56c
     template_version: 5
-    installed_date: 2026-12-01T12:13:14.532888+00:00
+    installed_date: 2026-12-22T16:13:07.149350+00:00
     lang:
     - rust
     agent:
@@ -69,14 +79,15 @@ files:
     ref_count: 1
     category: language
   .rustfmt.toml:
-    original_sha: 56d331abd13694029c81488026f0f525b2cd8acc4392e64d8d9b5da57a177b6c
+    original_sha: f986d46eab1fd73b4df83e197f3a42555198b68e86c83bfc07848876fc9762ee
     template_version: 5
-    installed_date: 2026-08-29T12:57:22.861928+00:00
+    installed_date: 2026-12-22T16:13:07.149915+00:00
     lang:
     - rust
     agent: []
     ref_count: 1
     category: language
+    origin: slopctl-starter
   CLAUDE.md:
     original_sha: eb7e86a5cd044d553afc7d464e33eea906f229a5637979cde2e864e0cf573cfa
     template_version: 5
