@@ -67,9 +67,9 @@ fn test_plan_sync_keeps_edited_and_deleted_parts_unless_forced()
     assert_eq!(kept.content, None);
     assert!(kept.changes(&recorded) == false);
     assert_eq!(skips(&kept), vec![
-        "AGENTS.md: section 'rpp.md' (skipped - you edited it; --force replaces or removes it)".to_string(),
+        "AGENTS.md: section 'rpp.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)".to_string(),
         "AGENTS.md: section 'git.md' (skipped - you removed it; --force restores it)".to_string(),
-        "AGENTS.md: section 'gone.md' (skipped - you edited it; --force replaces or removes it)".to_string()
+        "AGENTS.md: section 'gone.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)".to_string()
     ]);
 
     let forced = plan_sync(&deleted, &recorded, &catalog, true, false);
@@ -90,7 +90,9 @@ fn test_plan_sync_registers_unfenced_copies_and_keeps_unfenced_variants()
     assert!(written.contains(&parts::fence("rpp.md", "## Rust++\nUse it.")) == true && written.contains("My own git rules.") == true, "{written}");
     assert_eq!(sync.parts.keys().collect::<Vec<_>>(), ["rpp.md"]);
     assert_eq!(skips(&sync), vec![
-        "AGENTS.md: section 'git.md' (skipped - a copy without fence lines is in the file; delete it or put the fence lines around it)".to_string()
+        "AGENTS.md: section 'git.md' (skipped - a copy without fence lines is in the file; 'slopctl diff' shows the template, delete the copy or put the fence lines \
+         around it)"
+            .to_string()
     ]);
 }
 

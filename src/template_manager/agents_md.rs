@@ -336,8 +336,9 @@ pub(super) fn sync_skips(sync: &PartSync, target: &Path, workspace: &Path) -> Ve
         .filter_map(|(key, action)| {
             let reason = match action
             {
-                | PartAction::KeepEdited => "you edited it; --force replaces or removes it",
-                | PartAction::KeepUnfenced => "a copy without fence lines is in the file; delete it or put the fence lines around it",
+                | PartAction::KeepEdited => "you edited it; 'slopctl diff' shows the template, --force replaces or removes it",
+                | PartAction::KeepUnfenced =>
+                    "a copy without fence lines is in the file; 'slopctl diff' shows the template, delete the copy or put the fence lines around it",
                 | PartAction::LeaveDeleted => "you removed it; --force restores it",
                 | _ => return None
             };

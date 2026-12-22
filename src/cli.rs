@@ -188,6 +188,16 @@ pub enum Commands
         #[arg(long, default_value = "false")]
         smart: bool
     },
+    /// Show what 'update --force' would change, as plain unified diffs to hand to a person or a coding agent
+    Diff
+    {
+        /// Workspace files to show; all of them when none is given
+        paths: Vec<String>,
+
+        /// Print only the files and AGENTS.md sections that differ
+        #[arg(long, default_value = "false")]
+        name_only: bool
+    },
     /// Show workspace status
     Status
     {

@@ -3,6 +3,7 @@
 mod agents_md;
 mod changelog;
 mod defaults;
+mod diff;
 mod doctor;
 mod init;
 mod list;

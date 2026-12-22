@@ -37,7 +37,9 @@ pub(crate) fn body_sha(body: &str) -> String
 pub(crate) struct Part
 {
     pub key:     String,
-    /// SHA-256 of the body with CRLF line endings read as LF
+    /// The lines between the fences, with CRLF line endings read as LF
+    pub body:    String,
+    /// SHA-256 of the body
     pub sha:     String,
     /// Name of the last section marker (`<!-- {languages} -->`) above the part, if any
     pub section: Option<String>,
@@ -141,7 +143,8 @@ pub(crate) fn parse(content: &str) -> Parts
                 | Some((key, begin, body)) =>
                 {
                     let section = found.sections.last().map(|(name, _)| name.clone());
-                    found.parts.push(Part { key: key.to_string(), sha: FileTracker::calculate_sha256_bytes(body.as_bytes()), section, begin, end: index });
+                    let sha = FileTracker::calculate_sha256_bytes(body.as_bytes());
+                    found.parts.push(Part { key: key.to_string(), body, sha, section, begin, end: index });
                 }
                 | None => found.problems.push(PartProblem::StrayEnd(index + 1))
             }

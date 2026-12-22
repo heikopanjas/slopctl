@@ -881,6 +881,37 @@ slopctl update --skill git-workflow --dry-run       # Preview without writing
 
 A `--file` path that lives inside a skill directory is rejected with a hint to use `--skill <name>` instead (skills refresh as whole units so upstream-removed files get pruned). Without `--file`/`--skill` the whole workspace is refreshed. `AGENTS.md` cannot be selected with `--file`: a bare `update` syncs its sections. Changelog-marker files (e.g. `UPDATES.md`) get only the part above the marker refreshed, in both modes; an edited one needs `--force`, and the log below the marker is never written. Agent instruction and prompt files are created only for agents that slopctl installed; an agent detected merely through its marker directory receives skills but no agent files.
 
+### `diff` - Show What `update --force` Would Change
+
+Shows, as plain unified diffs from your workspace to the templates, what `slopctl update --force` would write. Nothing is written and nothing is downloaded.
+
+**Usage:**
+
+```bash
+slopctl diff [PATH]... [--name-only]
+```
+
+**Options:**
+
+- `PATH` - Workspace files to show (for example `AGENTS.md` or `.rustfmt.toml`); all of them when none is given
+- `--name-only` - Print only the files and AGENTS.md sections that differ
+
+What it shows:
+
+- Every file the templates provide whose content differs from its template, including files you changed and files slopctl did not install
+- For an AGENTS.md you edited, one diff per section slopctl would add, refresh or remove; a section with no fence lines in the file, or without its section marker, is shown as all added, next to the copy you keep
+- For `UPDATES.md` and other changelog-marker files, only the part above the marker; the log is never shown
+- Symbolic links are left out, because slopctl never writes through them
+
+The output has no colors, so it can go straight into a file or a prompt.
+
+**Handing template changes to your coding agent:** `update` keeps your edits and lists them as skipped. Instead of overwriting them with `--force`, show your agent what changed upstream and let it merge what fits:
+
+```bash
+slopctl diff > template-changes.diff
+# Then ask your agent: "Apply the template changes in template-changes.diff that fit this project, and keep our own rules."
+```
+
 ### `models` - Manage Global Model Defaults Catalog
 
 Download, update, verify, or browse the global model defaults catalog (`model-defaults.yml`). It holds everything `merge` and `doctor --smart` know about LLM providers; slopctl names no provider or model in code.

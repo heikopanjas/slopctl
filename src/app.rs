@@ -760,7 +760,7 @@ fn run_templates(manager: &TemplateManager, actions: CatalogActions, from: Optio
 pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Result<()>
 {
     // Commands that work on an existing workspace never create one where they run (SPEC-50).
-    if matches!(cli.command, Commands::Update { .. } | Commands::Merge { .. } | Commands::Remove { .. } | Commands::Doctor { .. }) == true
+    if matches!(cli.command, Commands::Update { .. } | Commands::Merge { .. } | Commands::Remove { .. } | Commands::Doctor { .. } | Commands::Diff { .. }) == true
     {
         manager.require_workspace()?;
     }
@@ -833,6 +833,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
             Ok(())
         }
         | Commands::Doctor { fix, dry_run, verbose, smart } => manager.doctor(fix, dry_run, verbose, smart),
+        | Commands::Diff { paths, name_only } => manager.diff(&paths, name_only),
         | Commands::Status { verbose } => manager.status(verbose),
         | Commands::Config { key, set, list, all, delete, global } => handle_config(manager, ConfigAction::from_flags(key, set, list, all, delete), global)
     }

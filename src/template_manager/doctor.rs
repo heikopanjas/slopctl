@@ -85,7 +85,7 @@ impl IssueKind
             | Self::OrphanedFile(None) => "(no longer provided by the templates)".to_string(),
             | Self::UnownedFile => "(no longer provided, and no language or agent owns it; delete it manually)".to_string(),
             | Self::OutsideWorkspace => "(tracked outside the workspace by an older slopctl; it is refreshed but never deleted)".to_string(),
-            | Self::UntrackedFile => "(not installed by slopctl; 'slopctl update --force' replaces it, 'slopctl merge' combines it)".to_string(),
+            | Self::UntrackedFile => "(not installed by slopctl; 'slopctl diff' shows how it differs, 'slopctl update --force' replaces it)".to_string(),
             | Self::MissingOwners(missing) =>
             {
                 let names: Vec<String> =
@@ -277,7 +277,7 @@ impl TemplateManager
                 {
                     | MissingFix::Restore(_) => "Would restore from the template cache",
                     | MissingFix::Prune => "Would prune tracker entry (no longer provided)",
-                    | MissingFix::Merge => "Would leave for 'slopctl merge'",
+                    | MissingFix::Merge => "Would leave for 'slopctl update'",
                     | MissingFix::Linked => "Would leave the symbolic link alone",
                     | MissingFix::Keep => "Would keep tracker entry (catalog unavailable)"
                 };
@@ -309,7 +309,7 @@ impl TemplateManager
         if unmerged.is_empty() == false || missing.iter().any(|(_, fix)| matches!(fix, MissingFix::Merge)) == true
         {
             self.ui.blank();
-            self.ui.info("Run 'slopctl merge' to assemble AGENTS.md from the installed templates");
+            self.ui.info("Run 'slopctl update' to assemble AGENTS.md from the installed templates");
         }
         Ok(())
     }

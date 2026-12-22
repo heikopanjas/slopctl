@@ -76,8 +76,8 @@ impl TemplateManager
                 let requested: Vec<String> =
                     options.agent.map(|agent| format!("agent '{}'", agent)).into_iter().chain(options.lang.map(|lang| format!("language '{}'", lang))).collect();
                 return Err(anyhow::anyhow!(
-                    "Workspace is already initialized with {}.\nUse 'slopctl update' to refresh templates, 'slopctl merge' to combine customized files, or --force \
-                     to reinstall.",
+                    "Workspace is already initialized with {}.\nUse 'slopctl update' to refresh templates, 'slopctl diff' to see template changes in customized \
+                     files, or --force to reinstall.",
                     requested.join(" and ")
                 ));
             }
@@ -460,10 +460,10 @@ impl TemplateManager
 
             if planned.kind == PlannedFileActionKind::SkipModified
             {
-                // Keep the user's version and the original tracker SHA; 'slopctl merge' is the update path.
+                // Keep the user's version and the original tracker SHA; 'slopctl diff' shows what changed.
                 self.ui.item(
                     Mark::Skip,
-                    &format!("{} (skipped - local modifications preserved; use 'slopctl merge' to apply template updates)", target.display().to_string().yellow())
+                    &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes)", target.display().to_string().yellow())
                 );
             }
             else if planned.kind == PlannedFileActionKind::SkipUntracked
@@ -478,11 +478,11 @@ impl TemplateManager
             }
             else if planned.kind == PlannedFileActionKind::SkipChangelog
             {
-                // Never write a changelog-marker file here; 'slopctl merge' splices the
-                // template half back in without touching the user-owned log below the marker.
+                // Never write a changelog-marker file here; 'slopctl update' refreshes the
+                // part above the marker without touching the user-owned log below it.
                 self.ui.item(
                     Mark::Skip,
-                    &format!("{} (skipped - changelog log preserved; use 'slopctl merge' to apply template updates)", target.display().to_string().yellow())
+                    &format!("{} (skipped - changelog log preserved; 'slopctl update' refreshes the part above the marker)", target.display().to_string().yellow())
                 );
             }
             else

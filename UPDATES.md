@@ -4,6 +4,29 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v26.5.0, slopctl diff)
+
+- phase 4 of `docs/MERGE-RETIREMENT-PLAN.md`: new read-only command
+  `slopctl diff [PATH]... [--name-only]` shows what `update --force`
+  would write, as plain unified diffs from the workspace to the
+  templates, for the user or the coding agent they already run
+- it covers every provided file that differs from its template, missing
+  and untracked files included; for an edited AGENTS.md one diff per
+  section `update --force` would add, refresh or remove; for changelog
+  files only the part above the marker; symbolic links are left out
+- the output has no colors, so it can be piped into a file or a prompt;
+  the README shows the handoff to a coding agent
+- the hints of `update`, `init` and `doctor` for modified, merged and
+  untracked files, kept AGENTS.md sections and kept changelog headers
+  now name `slopctl diff`; `doctor` sends a missing or unassembled
+  AGENTS.md to `update`, which handles both since v26.3.0
+- left for phase 5: the two `init` conflicts that name `merge`, because
+  `--force` does not override them
+- `Part` carries its body text; new dependency `similar` 2.7
+  (Apache-2.0, no dependencies of its own), already in the lock file
+  through mockito
+- version bump: 26.4.0 to 26.5.0 (MINOR - new command)
+
 ### 2026-12-22 (v26.4.0, changelog header sync)
 
 - phase 3 of `docs/MERGE-RETIREMENT-PLAN.md`, SPEC-52 resolved: the part

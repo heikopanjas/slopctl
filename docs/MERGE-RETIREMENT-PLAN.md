@@ -22,7 +22,7 @@ Hard constraints (AGENTS.md): 100% coverage on all four metrics with no suppress
 | [x] | 1 | Fenced fragments and part records | MINOR (26.2.0) | +180 |
 | [x] | 2 | `update` syncs AGENTS.md parts; `remove` drops them | MINOR (26.3.0) | +700 |
 | [x] | 3 | Changelog header as a part | MINOR (26.4.0) | +450 |
-| [ ] | 4 | `slopctl diff` | MINOR | +350 |
+| [x] | 4 | `slopctl diff` | MINOR (26.5.0) | +450 |
 | [ ] | 5 | Retire `merge`, `doctor --smart`, the model catalog | MAJOR (27.0.0) | −2,400 |
 | [ ] | 6 | Retirement warnings become errors | MAJOR (28.0.0) | −100 |
 
@@ -136,12 +136,12 @@ slopctl diff [<PATH>...] [--name-only]
 
 Todos:
 
-- [ ] `Commands::Diff` in `src/cli.rs`, dispatch in `app.rs` (needs a workspace: add to `require_workspace`), `template_manager/diff.rs`
-- [ ] expected content per target shared with `update` (no second resolver)
-- [ ] tests: modified file, kept AGENTS.md part, changelog head, `--name-only`, unknown path, no cache, nothing to show
-- [ ] repoint the hints that name `merge` for modified files to `diff` (merge still exists until phase 5)
-- [ ] man page and completions come from clap; README: command section plus "Handing template changes to your coding agent"
-- [ ] SPEC: new section 8.x `diff`; AGENTS.md; UPDATES.md entry; version bump
+- [x] `Commands::Diff` in `src/cli.rs`, dispatch in `app.rs` (needs a workspace: add to `require_workspace`), `template_manager/diff.rs`
+- [x] expected content per target shared with `update` (no second resolver): `resolve_workspace_sets`, `candidates_of` and `plan_main` with `--force`
+- [x] tests: modified file, kept AGENTS.md part, changelog head, `--name-only`, unknown path, unreadable state, catalog conflict, nothing to show, symbolic links; added to the read-only commands test
+- [x] repoint the hints that name `merge` for modified, merged and untracked files to `diff`, and the `doctor` hints for a missing or unassembled AGENTS.md to `update` (merge still exists until phase 5). Left for phase 5: the two `init` conflicts that name `merge` (a file owned elsewhere with other template content, a modified file gaining an owner), because `--force` does not override them and they need a decision, not a new hint
+- [x] man page and completions come from clap; README: command section plus "Handing template changes to your coding agent"
+- [x] SPEC: new section 8.11 `diff`; AGENTS.md; UPDATES.md entry; version bump
 
 ## Phase 5: retire `merge`, `doctor --smart` and the model catalog (27.0.0)
 
@@ -173,7 +173,7 @@ Documentation:
 - [ ] README: remove `merge`, `models`, `doctor --smart`, provider keys; add an "Upgrading to 27" note (config warnings, `diff`)
 - [ ] AGENTS.md: technology stack (no model-defaults), Development Guidelines (`merge` settle rule), the two LLM bullets in Agent Overlays, the LLM test bullet in Security & Safety, the environment-injection bullet in Testing (`TemplateManager.env`), every tracker bullet that names `Merged` or `template_sha`, the `merge` split bullet; the `starter` text that mentions `merge`
 - [ ] Starter text: `UPDATES.md` template intro no longer mentions `merge` (deferred from phase 3; the `recent-updates` skill was updated there)
-- [ ] Every user-facing hint that names `merge` (about 28) repointed; a test asserts no output names `merge` outside the retirement notes
+- [ ] Every user-facing hint that names `merge` repointed (most done in phase 4); decide the `init` conflicts `OwnedElsewhere` and `LocalChanges`, which `--force` does not override and which today only name `merge`; a test asserts no output names `merge` outside the retirement notes
 - [ ] UPDATES.md entry (MAJOR, with the upgrade impact); version 27.0.0
 
 ## Phase 6: warnings become errors (28.0.0)

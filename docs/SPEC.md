@@ -1106,6 +1106,25 @@ slopctl completions <bash|fish|powershell|zsh>
 
 Writes a clap_complete script to stdout.
 
+### 8.11 `diff`
+
+```text
+slopctl diff [<PATH>]... [--name-only]
+```
+
+| Flag | Meaning |
+|---|---|
+| `<PATH>` | Workspace paths to show; all of them when none is given. A path no template provides is an error naming it. |
+| `--name-only` | Print one label per change instead of the diff. |
+
+Since v26.5.0 (MERGE-RETIREMENT-PLAN phase 4). Shows what `update --force` would write, as unified diffs from the workspace (`a/`) to the template (`b/`), so a person or their coding agent can apply the changes they want instead of `--force` replacing their edits:
+
+- every resolved target of the installed set (the candidates of bare `update`) whose content differs from its source, missing and untracked files included;
+- for a changelog-protected target, only the part above the marker, labelled `(above the changelog marker)`;
+- for AGENTS.md, what `plan_main` with `--force` plans: a whole-file diff when `update` would write the whole file, else one diff per part it would refresh, insert or remove, labelled `AGENTS.md (section '<key>')`. A part kept because of an unfenced copy, or an insert without a section marker, is shown as all added, with a note in the label.
+
+Symbolic links are left out. Stale skill copies `update` would delete are not shown. Line endings are compared as LF and invalid UTF-8 is replaced. The output is plain text without colors. `diff` needs a workspace and the template cache, fetches nothing and writes nothing (it is in `test_dry_runs_and_read_only_commands_write_nothing`). The hints of `update`, `init` and `doctor` for modified, merged and untracked files, kept AGENTS.md parts and kept changelog headers name `slopctl diff`.
+
 ---
 
 ## 9. Cross-cutting behavior
@@ -1120,7 +1139,7 @@ Writes a clap_complete script to stdout.
 >
 > **Proposal.** A dry run MUST NOT write any file, in the workspace or outside it. Migration computes an in-memory tracker in dry-run mode and reports what it would record.
 >
-> **Resolved in v23.3.9.** `try_migrate_tracker` and `FileTracker::migrate_from_global` take an `apply` flag. Without it the migration runs in memory only and prints how many legacy entries belong to the workspace; the tracker and the global file stay untouched. Commands pass `apply` only when they write files, so `status`, `doctor` without `--fix`, `doctor --fix --dry-run`, `doctor --smart` and every `--dry-run` write nothing. `merge -n` no longer saves the tracker. A regression test runs every dry run and read-only command against a workspace with pending legacy entries and a merge candidate, and compares the workspace and the global file byte for byte.
+> **Resolved in v23.3.9.** `try_migrate_tracker` and `FileTracker::migrate_from_global` take an `apply` flag. Without it the migration runs in memory only and prints how many legacy entries belong to the workspace; the tracker and the global file stay untouched. Commands pass `apply` only when they write files, so `status`, `diff` (since v26.5.0), `doctor` without `--fix`, `doctor --fix --dry-run`, `doctor --smart` and every `--dry-run` write nothing. `merge -n` no longer saves the tracker. A regression test runs every dry run and read-only command against a workspace with pending legacy entries and a merge candidate, and compares the workspace and the global file byte for byte.
 
 ### 9.2 `--force`
 

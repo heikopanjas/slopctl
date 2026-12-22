@@ -7,7 +7,7 @@ fn sha(text: &str) -> String
 
 fn part(key: &str, body: &str, section: Option<&str>, begin: usize, end: usize) -> Part
 {
-    Part { key: key.to_string(), sha: sha(body), section: section.map(str::to_string), begin, end }
+    Part { key: key.to_string(), body: body.to_string(), sha: sha(body), section: section.map(str::to_string), begin, end }
 }
 
 #[test]

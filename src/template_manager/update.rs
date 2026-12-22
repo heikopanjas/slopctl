@@ -410,17 +410,26 @@ impl SkipReport
         }
         for path in &self.modified
         {
-            ui.item(Mark::Skip, &format!("{} (skipped - local modifications preserved; use 'slopctl merge' or --force)", path.yellow()));
+            ui.item(
+                Mark::Skip,
+                &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes, --force takes them)", path.yellow())
+            );
         }
         for path in &self.merged
         {
-            ui.item(Mark::Skip, &format!("{} (skipped - merged file, template changed; use 'slopctl merge' or --force)", path.yellow()));
+            ui.item(
+                Mark::Skip,
+                &format!("{} (skipped - merged file, template changed; 'slopctl diff' shows the template changes, --force takes them)", path.yellow())
+            );
         }
         for path in &self.changelog
         {
             ui.item(
                 Mark::Skip,
-                &format!("{} (skipped - the part above the changelog marker differs from the template; --force replaces it and keeps the log)", path.yellow())
+                &format!(
+                    "{} (skipped - the part above the changelog marker differs from the template; 'slopctl diff' shows how, --force replaces it and keeps the log)",
+                    path.yellow()
+                )
             );
         }
         // Not "local modifications": slopctl never installed these (SPEC-35).
@@ -428,7 +437,7 @@ impl SkipReport
         {
             ui.item(
                 Mark::Skip,
-                &format!("{} (skipped - exists but not installed by slopctl; use --force to replace it or 'slopctl merge' to combine it)", path.yellow())
+                &format!("{} (skipped - exists but not installed by slopctl; 'slopctl diff' shows how it differs, --force replaces it)", path.yellow())
             );
         }
         for path in &self.linked

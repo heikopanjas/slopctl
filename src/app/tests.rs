@@ -489,6 +489,8 @@ fn test_workspace_commands_run_through_the_cli() -> Result<()>
     run_args(&manager, &["update", "--dry-run"])?;
     // An unedited AGENTS.md is checked like every other file (SPEC-52).
     assert_eq!(captured.out.take(), "✓ Workspace is up to date (1 file checked)\n");
+    run_args(&manager, &["diff", "--name-only"])?;
+    assert_eq!(captured.out.take(), "✓ No differences: the workspace matches the templates\n");
     run_args(&manager, &["update", "--file", ".gitignore", "--lang", "Rust++"]).ok();
     run_args(&manager, &["merge", "--dry-run"])?;
     run_args(&manager, &["merge", "--dry-run", "--resume"])?;

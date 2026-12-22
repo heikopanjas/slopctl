@@ -1410,6 +1410,7 @@ fn test_dry_runs_and_read_only_commands_write_nothing() -> anyhow::Result<()>
     manager.remove(None, Some("Rust++"), false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.remove_purge(false, true, &mut crate::test_support::ScriptedPrompt::default())?;
     manager.status(false)?;
+    manager.diff(&[], false)?;
     manager.doctor(false, false, false, false)?;
     manager.doctor(true, true, false, false)?;
 
@@ -1645,7 +1646,7 @@ fn test_reinit_same_agent_and_lang_errors_with_guidance() -> anyhow::Result<()>
     let message = err.to_string();
     assert!(message.contains("already initialized") == true, "message must state the workspace is initialized: {}", message);
     assert!(message.contains("slopctl update") == true, "message must point to the update command: {}", message);
-    assert!(message.contains("slopctl merge") == true, "message must point to the merge command: {}", message);
+    assert!(message.contains("slopctl diff") == true, "message must point to the diff command: {}", message);
 
     Ok(())
 }
@@ -4273,7 +4274,7 @@ fn test_update_reports_untracked_files_apart_from_modified_ones() -> anyhow::Res
     manager.update_full(None, None, false, false)?;
 
     let out = captured.out.text();
-    assert!(out.contains(".rpp.toml (skipped - exists but not installed by slopctl; use --force to replace it or 'slopctl merge' to combine it)") == true, "{}", out);
+    assert!(out.contains(".rpp.toml (skipped - exists but not installed by slopctl; 'slopctl diff' shows how it differs, --force replaces it)") == true, "{}", out);
     assert!(out.contains(".rpp.toml (skipped - local modifications preserved") == false, "{}", out);
     Ok(())
 }
@@ -4591,7 +4592,10 @@ fn test_update_keeps_an_edited_section_until_forced() -> anyhow::Result<()>
     fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
 
     let out = update_output(&fixture, false, false)?;
-    assert!(out.contains("AGENTS.md: section 'rpp-hint.md' (skipped - you edited it; --force replaces or removes it)") == true, "{out}");
+    assert!(
+        out.contains("AGENTS.md: section 'rpp-hint.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)") == true,
+        "{out}"
+    );
     assert!(fs::read_to_string(&path)?.contains("My rule.") == true);
 
     let forced = update_output(&fixture, true, false)?;
@@ -4822,7 +4826,10 @@ fn test_remove_lang_keeps_an_edited_section_unless_forced() -> anyhow::Result<()
     fs::write(&path, fs::read_to_string(&path)?.replace("## CMake Conventions\n", "## CMake Conventions\n\nMy rule.\n"))?;
 
     let out = remove_lang_output(&fixture, "CppScript", false, false)?;
-    assert!(out.contains("AGENTS.md: section 'cmake-hint.md' (skipped - you edited it; --force replaces or removes it)") == true, "{out}");
+    assert!(
+        out.contains("AGENTS.md: section 'cmake-hint.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)") == true,
+        "{out}"
+    );
     assert!(fs::read_to_string(&path)?.contains("My rule.") == true);
 
     // The language is released already; a forced update removes the part the catalog no longer provides for it.
@@ -4886,7 +4893,9 @@ fn test_update_refreshes_the_changelog_header_and_never_the_log() -> anyhow::Res
     fs::write(&template, fs::read_to_string(&template)?.replace("# Decisions", "# Log"))?;
     let kept = update_output(&fixture, false, false)?;
     assert!(
-        kept.contains("UPDATES.md (skipped - the part above the changelog marker differs from the template; --force replaces it and keeps the log)") == true,
+        kept.contains(
+            "UPDATES.md (skipped - the part above the changelog marker differs from the template; 'slopctl diff' shows how, --force replaces it and keeps the log)"
+        ) == true,
         "{kept}"
     );
     update_output(&fixture, true, false)?;
@@ -4945,5 +4954,113 @@ fn test_update_never_writes_a_changelog_header_through_a_symbolic_link() -> anyh
     update_output(&fixture, true, false)?;
     assert!(fs::read_to_string(workspace.join("LOG.md"))?.starts_with("# Recent Updates & Decisions") == true, "the linked file keeps its header (SPEC-49)");
     assert!(crate::utils::is_symlink(&updates) == true);
+    Ok(())
+}
+
+// ── slopctl diff (MERGE-RETIREMENT-PLAN phase 4) ─────────────────────────────
+
+/// Runs `slopctl diff` and returns its output
+fn diff_output(fixture: &IntegrationFixture, paths: &[&str], name_only: bool) -> anyhow::Result<String>
+{
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.diff(&paths.iter().map(|path| path.to_string()).collect::<Vec<_>>(), name_only)?;
+    Ok(captured.out.text())
+}
+
+#[test]
+fn test_diff_shows_what_update_force_would_change() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    assert_eq!(diff_output(&fixture, &[], false)?, "✓ No differences: the workspace matches the templates\n");
+
+    let agents_md = workspace.join("AGENTS.md");
+    fs::write(&agents_md, fs::read_to_string(&agents_md)?.replace("## Rust++ Conventions\n", "## Rust++ Conventions\n\nMy rule.\n"))?;
+    fs::write(workspace.join(".rpp.toml"), "max_width = 100\n")?;
+    let updates = workspace.join("UPDATES.md");
+    fs::write(&updates, format!("{}- my entry\n", fs::read_to_string(&updates)?))?;
+    let template = fixture.config_dir.path().join("UPDATES.md");
+    fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Decisions"))?;
+    add_github_fragment(&fixture)?;
+
+    assert_eq!(
+        diff_output(&fixture, &[], true)?,
+        "AGENTS.md (section 'rpp-hint.md')\nAGENTS.md (section 'github-hint.md')\n.rpp.toml\nUPDATES.md (above the changelog marker)\n"
+    );
+    let out = diff_output(&fixture, &[], false)?;
+    assert!(out.contains("--- a/AGENTS.md (section 'rpp-hint.md')\n+++ b/AGENTS.md (section 'rpp-hint.md')\n") == true, "{out}");
+    assert!(out.contains("-My rule.\n") == true && out.contains("+## GitHub\n") == true, "{out}");
+    assert!(out.contains("-max_width = 100\n+max_width = 167\n") == true, "{out}");
+    assert!(out.contains("-# Recent Updates & Decisions\n+# Decisions\n") == true && out.contains("my entry") == false, "the log is never shown: {out}");
+    assert!(out.contains('\u{1b}') == false, "plain text, ready to pipe");
+
+    assert_eq!(diff_output(&fixture, &[".rpp.toml"], true)?, ".rpp.toml\n");
+    assert_eq!(diff_output(&fixture, &["AGENTS.md"], true)?, "AGENTS.md (section 'rpp-hint.md')\nAGENTS.md (section 'github-hint.md')\n");
+    let unknown = fixture.manager().diff(&["nope.md".to_string(), ".rpp.toml".to_string()], false);
+    assert!(unknown.is_err_and(|e| e.to_string().contains("No template provides 'nope.md'")) == true);
+    Ok(())
+}
+
+#[test]
+fn test_diff_shows_a_whole_agents_md_that_update_would_write() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
+    let out = diff_output(&fixture, &["AGENTS.md"], false)?;
+    assert!(out.starts_with("--- a/AGENTS.md\n+++ b/AGENTS.md\n") == true && out.contains("+New rule.\n") == true, "an unedited file is diffed whole: {out}");
+
+    fs::remove_file(workspace.join("AGENTS.md"))?;
+    let missing = diff_output(&fixture, &["AGENTS.md"], false)?;
+    assert!(
+        missing.contains("+# Project\n") == true && missing.lines().filter(|line| line.starts_with('-') && line.starts_with("---") == false).count() == 0,
+        "{missing}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_diff_reports_unreadable_state_and_catalog_conflicts() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    assert!(fixture.manager().diff(&[], false).is_ok() == true, "an empty workspace has nothing to show");
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fixture.init(None, Some("CppScript"))?;
+
+    fs::remove_file(workspace.join(".rpp.toml"))?;
+    fs::create_dir(workspace.join(".rpp.toml"))?;
+    assert!(fixture.manager().diff(&[], false).is_err() == true, "a directory where a file belongs cannot be read");
+    fs::remove_dir(workspace.join(".rpp.toml"))?;
+
+    fs::write(fixture.config_dir.path().join("cpp-gitignore"), "build/\n")?;
+    fixture.edit_catalog(|catalog| {
+        catalog.replacen(
+            "      - source: shared-gitignore\n        target: '$workspace/.gitignore'\n\n",
+            "      - source: cpp-gitignore\n        target: '$workspace/.gitignore'\n\n", 1
+        )
+    })?;
+    let conflict = fixture.manager().diff(&[], false);
+    assert!(conflict.is_err_and(|e| e.to_string().contains("duplicate target")) == true);
+
+    crate::test_support::break_tracker(&workspace);
+    assert!(fixture.manager().diff(&[], false).is_err() == true, "an unreadable tracker");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_diff_leaves_out_symbolic_links() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fs::write(workspace.join("mine.toml"), "max_width = 100\n")?;
+    fs::remove_file(workspace.join(".rpp.toml"))?;
+    std::os::unix::fs::symlink("mine.toml", workspace.join(".rpp.toml"))?;
+    assert_eq!(diff_output(&fixture, &[], true)?, "✓ No differences: the workspace matches the templates\n", "nothing writes through a link (SPEC-49)");
     Ok(())
 }
