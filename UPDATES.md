@@ -4,6 +4,36 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v26.3.0, AGENTS.md part sync)
+
+- phase 2 of `docs/MERGE-RETIREMENT-PLAN.md`, SPEC-52 partly resolved:
+  template changes reach a customized AGENTS.md without an LLM
+- bare `update` regenerates a missing, deleted or unedited AGENTS.md
+  and syncs the fenced parts of an edited one: new parts are inserted
+  after the last part of their section, unedited parts refreshed,
+  dropped parts removed; edited or deleted parts are kept and listed,
+  and `--force` replaces or restores them; the user's text is never
+  written and the file stays `Modified`
+- an AGENTS.md from before the fences registers on the first `update`:
+  fragments found word for word are fenced and recorded; one whose
+  heading is there but whose text differs is kept and listed
+- `init` on an edited AGENTS.md syncs its parts instead of pointing
+  to `merge`, so `init --lang B` adds B's sections
+- `remove --lang`/`--agent`/`--all` take the released owners' parts out
+  of AGENTS.md, listed in the dry run and before the confirmation
+- the decision is the pure, table-tested `decision::plan_part`; the
+  line editing is `parts::Document`; the I/O is
+  `template_manager/agents_md.rs`
+- `update` now resolves the stored mission for AGENTS.md
+  (`template_engine::main_fragments`), so the `mission` part is never
+  taken for a dropped part
+- `update --file AGENTS.md` points to bare `update` instead of `merge`
+- verified end to end: a workspace set up by v26.0.1 with its own team
+  section gets the `github-workflow` section from one `update`, its other
+  nine sections registered and its own text untouched
+- version bump: 26.2.0 to 26.3.0 (MINOR - `update`, `init` and `remove`
+  now write AGENTS.md)
+
 ### 2026-12-22 (v26.2.0, fenced AGENTS.md fragments)
 
 - phase 1 of `docs/MERGE-RETIREMENT-PLAN.md`: every fragment slopctl

@@ -426,11 +426,12 @@ Since v25.0.0 AGENTS.md uses the tracker status like every other file ([SPEC-15]
 
 | Where | Definition |
 |---|---|
-| `init` | Regenerates AGENTS.md while it is `Unmodified`; keeps a modified, merged or untracked one and points to `merge` (`--force` overwrites). |
+| `init` | Regenerates AGENTS.md while it is `Unmodified`; syncs the parts of a modified or merged one (since v26.3.0, [section 6.4](#64-part-sync)); keeps an untracked or unreadable one. `--force` overwrites every case. |
 | `status` | `from template` (unmodified), `customized` (modified or merged), `not installed by slopctl` (untracked). |
 | `remove --purge` | Keeps every AGENTS.md that is not `Unmodified` unless `--force`. |
 | `doctor` | `Unmerged` when the file is `Unmodified` and still has the marker on a line of its own (`has_template_marker`). |
-| `update` | AGENTS.md is never touched. |
+| `update` | Since v26.3.0 ([SPEC-52](#spec-52)): regenerates a missing, deleted or `Unmodified` AGENTS.md whose assembly changed, syncs the parts of a modified or merged one, and skips an untracked one, a symbolic link and a changelog-protected one like any other file (`classify_refresh`, never forced for the whole file). Before v26.3.0 it never touched AGENTS.md. |
+| `remove --lang`/`--agent`/`--all` | Since v26.3.0: removes the parts of the released owners ([section 6.4](#64-part-sync)); an unedited file stays `Unmodified`. AGENTS.md itself goes only with `--purge`. |
 
 A file that cannot be read counts as customized.
 
@@ -483,6 +484,32 @@ A file that cannot be read counts as customized.
 > **Problem.** Template changes reach a customized AGENTS.md, and the part of a changelog file above the marker, only through `merge`, which needs an LLM and an API key. `update` never touches either file, and AGENTS.md is `Modified` soon after install because the template tells agents to edit it. A skill added to the catalog (v26.1.0, `github-workflow`) reaches existing workspaces through `update`, but its AGENTS.md fragment does not.
 >
 > **Proposal.** `update` keeps the parts of these files that slopctl wrote in sync: fenced fragments with a SHA per part in the tracker, a pure decision table, the user's text never written. A read-only `diff` shows what a kept part would change. `merge`, `doctor --smart` and the model catalog are retired (decision with user, 2026-12-22). Plan: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md).
+>
+> **Partly resolved in v26.3.0.** AGENTS.md: `update`, `init` and `remove` sync its parts ([section 6.4](#64-part-sync)); a workspace from before the fences registers its unfenced fragments on the first `update`. The changelog header is still open (plan phase 3). `test_update_brings_new_and_changed_sections_into_an_edited_agents_md`, `test_update_registers_the_sections_of_an_agents_md_written_before_fences`, `test_remove_lang_takes_its_sections_out_of_an_edited_agents_md`.
+
+### 6.4 Part sync
+
+Since v26.3.0 an edited AGENTS.md is kept in sync part by part (`template_manager/agents_md.rs`). The file's recorded SHA does not change, so the file stays `Modified` and `init` never regenerates it whole; only the recorded `parts` change. A file with a broken fence ([section 6.1](#61-assembly)) is not synced and is listed as skipped.
+
+The fragments come from `template_engine::main_fragments`: a mission (given, or the stored `mission` key) first, replacing the catalog's mission fragments, then the catalog's fragments in order. Every key the catalog provides, the file fences or the tracker records gets one decision (`decision::plan_part`, pure, table-tested over every combination):
+
+| Provided | Fenced | Facts | Action |
+|---|---|---|---|
+| yes | yes | unedited, equals the catalog text | nothing |
+| yes | yes | edited, equals the catalog text | record its SHA |
+| yes | yes | unedited, catalog text changed; or edited and `--force` | replace the part |
+| yes | yes | edited, catalog text changed | keep, report |
+| yes | no | recorded (the user deleted it) | keep deleted, report; `--force` inserts it |
+| yes | no | not recorded, its text is in the file verbatim | fence the text and record it (registration) |
+| yes | no | not recorded, its first heading is in the file | keep the unfenced copy, report, under any flag |
+| yes | no | not recorded, not in the file | insert |
+| no | yes | edited, without `--force` | keep, report |
+| no | yes | otherwise | remove the part and the blank line above it |
+| no | no | recorded | drop the record |
+
+"Edited" means the part's SHA differs from the recorded one, or nothing is recorded. A new part goes after the last part of its section that stays, else right after the section marker; without the marker it is reported and left out. `parts::Document` changes only the lines of the parts it replaces, removes or inserts, and keeps CRLF line endings.
+
+`remove` runs the same table in removal mode: parts the remaining installed set still provides are left alone, so only the parts of released owners go. It reads the stored mission, so the `mission` part is never taken for a dropped one.
 
 ---
 
@@ -752,7 +779,7 @@ Pipeline:
 | Modified or merged with changed template | `SkipModified` |
 
 8. With `--dry-run`, print the plan and stop.
-9. Write AGENTS.md, assembled from the full installed state (kept when it has local changes, unless `--force`; [section 6.2](#62-customized)), create directories, copy files, save the tracker.
+9. Write AGENTS.md, assembled from the full installed state (an edited one gets only its parts synced, an untracked one is kept, unless `--force`; [section 6.2](#62-customized)), create directories, copy files, save the tracker.
 
 > <a id="spec-28"></a>**SPEC-28** · P2 · init
 >
@@ -785,7 +812,7 @@ slopctl update [--file <FILE>]... [-s|--skill <SKILL>]... [-l|--lang <LANG>] [-a
 | `-f`, `--force` | Bare: overwrite modified and untracked files, delete modified stale skill files. Partial: allow modified and untracked targets. Never overrides changelog protection. |
 | `-n`, `--dry-run` | Show the plan, write nothing. |
 
-`update` never touches AGENTS.md, never fetches, and reads only the local cache. Bare `update` lists AGENTS.md among the files it skipped, in the same form and count as a changelog file or a modified file (since v25.3.1), instead of printing a separate note.
+`update` never fetches and reads only the local cache. Since v26.3.0 bare `update` keeps AGENTS.md current ([section 6.2](#62-customized), [section 6.4](#64-part-sync)), whatever `--lang`/`--agent` narrow: it is assembled from the full installed state and the stored mission. Its changes are listed per part, the parts it keeps as skipped lines that do not count as files; from v25.3.1 to v26.2.0 it listed AGENTS.md as a skipped file. Partial `update --file AGENTS.md` is an error that points to bare `update`.
 
 **Bare update** (`update_full`, `partial_update.rs:282`):
 1. Require the cache, migrate the legacy tracker, load the strict catalogs.
@@ -917,7 +944,7 @@ slopctl remove [-a|--agent <AGENT>] [-l|--lang <LANG>] [-s|--source <SOURCE>] [-
 | `-a`, `--agent` | Remove one agent. Conflicts with `--purge`. |
 | `-l`, `--lang` | Remove one language. Conflicts with `--purge`. Combinable with `--agent`. |
 | `-s`, `--source` | Remove every tracked file whose origin is this template system id. Conflicts with everything else. |
-| `--all` | Remove every agent's files and every skill. Keeps AGENTS.md. |
+| `--all` | Remove every agent's files and every skill. Keeps AGENTS.md, without the agents' parts (since v26.3.0). |
 | `--purge` | Remove everything slopctl installed, AGENTS.md included. Keeps a customized AGENTS.md and changelog-protected files. |
 | `-f`, `--force` | Also delete modified tracked files. With `--purge`, also delete a customized AGENTS.md and changelog-protected files. Never deletes untracked files. Still asks for confirmation (since v25.0.0, [SPEC-41](#spec-41)). |
 | `-y`, `--yes` | Answer the confirmation prompt with yes (since v25.0.0). |
@@ -1283,7 +1310,7 @@ All issues are open unless marked resolved.
 | [SPEC-40](#spec-40) | P1 | remove | preview overstates deletions | **resolved in v25.0.0** |
 | [SPEC-46](#spec-46) | P1 | status | agents from markers; writes tracker | **resolved in v25.0.0** |
 | [SPEC-48](#spec-48) | P1 | dry run | dry runs write tracker files | **resolved in v23.3.9** |
-| [SPEC-52](#spec-52) | P1 | AGENTS.md | template changes reach a customized AGENTS.md or changelog header only through the LLM | planned: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md), phases 1 to 3 |
+| [SPEC-52](#spec-52) | P1 | AGENTS.md | template changes reach a customized AGENTS.md or changelog header only through the LLM | **partly resolved in v26.3.0** (AGENTS.md); changelog header: [MERGE-RETIREMENT-PLAN.md](MERGE-RETIREMENT-PLAN.md), phase 3 |
 | [SPEC-02](#spec-02) | P2 | config | unknown fields, no value validation, scope confusion | **resolved in v25.0.0** |
 | [SPEC-03](#spec-03) | P2 | config CLI | modes not exclusive | **resolved in v25.0.0** |
 | [SPEC-04](#spec-04) | P2 | catalog | unknown keys ignored; ambiguous include names | **resolved in v25.0.0** |

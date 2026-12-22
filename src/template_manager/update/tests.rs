@@ -160,7 +160,7 @@ fn test_update_partial_rejects_agents_md() -> anyhow::Result<()>
     assert!(result.is_err() == true);
     let message = result.unwrap_err().to_string();
     assert!(message.contains("AGENTS.md") == true);
-    assert!(message.contains("merge") == true);
+    assert!(message.contains("Run 'slopctl update' without --file to sync its sections") == true, "{message}");
     Ok(())
 }
 

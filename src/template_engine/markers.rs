@@ -77,6 +77,36 @@ pub(crate) fn join_at_changelog(template_half: &str, changelog: Option<&str>) ->
     }
 }
 
+/// One fragment of AGENTS.md with its text, in assembly order
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MainFragment
+{
+    /// Section the fragment fills
+    pub category: String,
+    /// Key of its fence
+    pub key:      String,
+    /// The fragment text
+    pub text:     String
+}
+
+/// The fragments of AGENTS.md with their text: a given mission first, then the catalog's fragments
+///
+/// A mission replaces the catalog's mission fragments. `init` resolves without them when it has a
+/// mission; `update` resolves the stored mission separately, so they are filtered here too. A
+/// fragment that is not readable text is left out.
+pub(crate) fn main_fragments(ctx: &TemplateContext, mission: Option<&str>) -> Vec<MainFragment>
+{
+    let given = mission.map(|text| MainFragment {
+        category: "mission".to_string(),
+        key:      MISSION_KEY.to_string(),
+        text:     format!("## Mission Statement\n\n{}", text.trim())
+    });
+    let catalog = ctx.fragments.iter().filter(|fragment| mission.is_none() == true || fragment.category != "mission").filter_map(|fragment| {
+        fs::read_to_string(&fragment.source).ok().map(|text| MainFragment { category: fragment.category.clone(), key: fragment.key.clone(), text })
+    });
+    given.into_iter().chain(catalog).collect()
+}
+
 impl TemplateEngine
 {
     /// Generates a fresh AGENTS.md by merging the base template with all fragment sections
@@ -93,20 +123,10 @@ impl TemplateEngine
         // The languages section is always filled, possibly empty, so no placeholder is left over.
         fragments_by_category.entry("languages".to_string()).or_default();
 
-        if let Some(mission_content) = options.mission
+        // Each fragment is fenced, so `update` can find it again.
+        for fragment in main_fragments(ctx, options.mission)
         {
-            let formatted_mission = format!("## Mission Statement\n\n{}", mission_content.trim());
-            fragments_by_category.entry("mission".to_string()).or_default().push(parts::fence(MISSION_KEY, &formatted_mission));
-        }
-
-        // Resolution leaves out the catalog's mission fragments when a mission is given; a fragment
-        // that is not readable text is left out. Each fragment is fenced, so `update` can find it again.
-        for fragment in &ctx.fragments
-        {
-            if let Ok(text) = fs::read_to_string(&fragment.source)
-            {
-                fragments_by_category.entry(fragment.category.clone()).or_default().push(parts::fence(&fragment.key, &text));
-            }
+            fragments_by_category.entry(fragment.category).or_default().push(parts::fence(&fragment.key, &fragment.text));
         }
 
         for (category, contents) in &fragments_by_category

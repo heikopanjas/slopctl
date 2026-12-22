@@ -212,4 +212,73 @@ pub(crate) fn classify_refresh(state: &TargetState, force: bool) -> std::result:
     })
 }
 
+/// Facts about one AGENTS.md part, keyed by fragment, gathered from the file, the tracker and the catalog
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PartFacts
+{
+    /// The catalog provides the fragment for the installed set
+    pub provided: bool,
+    /// The file holds a complete part with this key
+    pub fenced:   bool,
+    /// The tracker records a SHA for the key
+    pub recorded: bool,
+    /// The part's text differs from the recorded SHA; always true for a fenced part without a record
+    pub edited:   bool,
+    /// The fenced part, or else a run of unfenced lines, equals the catalog's text
+    pub current:  bool,
+    /// Without a fence: the first heading of the catalog's text is on a line outside every part
+    pub heading:  bool
+}
+
+/// What a sync does with one AGENTS.md part
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PartAction
+{
+    /// Nothing to do
+    Unchanged,
+    /// Add the fragment to its section
+    Insert,
+    /// Fence the unfenced copy of the fragment that equals the catalog text, and record it
+    Register,
+    /// Replace the part with the catalog text
+    Refresh,
+    /// Record the SHA of a part that equals the catalog text again
+    Resync,
+    /// Delete the part, which the catalog no longer provides
+    Remove,
+    /// Drop the record of a part that is gone from the file and the catalog
+    Forget,
+    /// The user deleted the part; it stays deleted unless forced
+    LeaveDeleted,
+    /// The user edited the part; it is kept unless forced
+    KeepEdited,
+    /// An unfenced copy of the fragment that differs from the catalog text; kept under any flag,
+    /// because its extent is unknown
+    KeepUnfenced
+}
+
+/// Decides what a sync does with one AGENTS.md part
+///
+/// The user's text is never written: an edited part, an unfenced copy and a part the user deleted
+/// are kept. `force` replaces an edited part, removes an edited part the catalog dropped and
+/// restores a deleted one; an unfenced copy is kept even then, because slopctl cannot tell where
+/// it ends.
+pub(crate) fn plan_part(facts: &PartFacts, force: bool) -> PartAction
+{
+    match (facts.provided, facts.fenced)
+    {
+        | (true, true) if facts.edited == false && facts.current == true => PartAction::Unchanged,
+        | (true, true) if facts.current == true => PartAction::Resync,
+        | (true, true) if facts.edited == false || force == true => PartAction::Refresh,
+        | (true, true) => PartAction::KeepEdited,
+        | (true, false) if facts.recorded == true && force == false => PartAction::LeaveDeleted,
+        | (true, false) if facts.recorded == false && facts.current == true => PartAction::Register,
+        | (true, false) if facts.recorded == false && facts.heading == true => PartAction::KeepUnfenced,
+        | (true, false) => PartAction::Insert,
+        | (false, true) if facts.edited == true && force == false => PartAction::KeepEdited,
+        | (false, true) => PartAction::Remove,
+        | (false, false) => PartAction::Forget
+    }
+}
+
 #[cfg(test)] mod tests;

@@ -207,3 +207,66 @@ fn test_inspect_target_reports_a_symlink_before_what_it_points_to() -> anyhow::R
     assert_eq!(inspect_target(&tracker, &dir.path().join("dangling.md"), &sha, &provenance)?, TargetState::Symlink);
     Ok(())
 }
+
+/// One `plan_part` row: provided, fenced, recorded, edited, current, heading, force (`None` means both), then the action
+type PartRow = (Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, Option<bool>, PartAction);
+
+#[test]
+fn test_plan_part_covers_every_fact_and_flag()
+{
+    use PartAction::{Forget, Insert, KeepEdited, KeepUnfenced, LeaveDeleted, Refresh, Register, Remove, Resync, Unchanged};
+    let rows: &[PartRow] = &[
+        // (provided, fenced, recorded, edited, current, heading, force) -> action
+        // A fenced part the catalog provides: refreshed while unedited, kept once edited.
+        (YES, YES, ANY, NO, YES, ANY, ANY, Unchanged),
+        (YES, YES, ANY, YES, YES, ANY, ANY, Resync),
+        (YES, YES, ANY, NO, NO, ANY, ANY, Refresh),
+        (YES, YES, ANY, YES, NO, ANY, YES, Refresh),
+        (YES, YES, ANY, YES, NO, ANY, NO, KeepEdited),
+        // Provided but not fenced: deleted by the user, an unfenced copy, or new.
+        (YES, NO, YES, ANY, ANY, ANY, NO, LeaveDeleted),
+        (YES, NO, YES, ANY, ANY, ANY, YES, Insert),
+        (YES, NO, NO, ANY, YES, ANY, ANY, Register),
+        (YES, NO, NO, ANY, NO, YES, ANY, KeepUnfenced),
+        (YES, NO, NO, ANY, NO, NO, ANY, Insert),
+        // A fenced part the catalog dropped: removed unless the user edited it.
+        (NO, YES, ANY, YES, ANY, ANY, NO, KeepEdited),
+        (NO, YES, ANY, YES, ANY, ANY, YES, Remove),
+        (NO, YES, ANY, NO, ANY, ANY, ANY, Remove),
+        // Gone from the file and the catalog: only the record goes.
+        (NO, NO, ANY, ANY, ANY, ANY, ANY, Forget)
+    ];
+
+    let mut table = HashMap::new();
+    for &(provided, fenced, recorded, edited, current, heading, force, expected) in rows
+    {
+        for provided in values(provided)
+        {
+            for fenced in values(fenced)
+            {
+                for recorded in values(recorded)
+                {
+                    for edited in values(edited)
+                    {
+                        for current in values(current)
+                        {
+                            for heading in values(heading)
+                            {
+                                for force in values(force)
+                                {
+                                    let facts = PartFacts { provided, fenced, recorded, edited, current, heading };
+                                    assert!(table.insert((facts, force), expected).is_none() == true, "rows overlap at {:?}", (facts, force));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(table.len(), 128, "the rows must cover every fact and flag combination");
+    for ((facts, force), expected) in table
+    {
+        assert_eq!(plan_part(&facts, force), expected, "{:?}", (facts, force));
+    }
+}

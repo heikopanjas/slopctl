@@ -20,7 +20,7 @@ Hard constraints (AGENTS.md): 100% coverage on all four metrics with no suppress
 | Done | # | Theme | Version | Est. net lines |
 | --- | --- | --- | --- | --- |
 | [x] | 1 | Fenced fragments and part records | MINOR (26.2.0) | +180 |
-| [ ] | 2 | `update` syncs AGENTS.md parts; `remove` drops them | MINOR | +400 |
+| [x] | 2 | `update` syncs AGENTS.md parts; `remove` drops them | MINOR (26.3.0) | +700 |
 | [ ] | 3 | Changelog header as a part | MINOR | +150 |
 | [ ] | 4 | `slopctl diff` | MINOR | +350 |
 | [ ] | 5 | Retire `merge`, `doctor --smart`, the model catalog | MAJOR (27.0.0) | −2,400 |
@@ -90,13 +90,14 @@ Design:
 
 Todos:
 
-- [ ] `PartFacts`, `PartAction`, `plan_part` with table tests (`decision/tests.rs` coverage and overlap check)
-- [ ] `update_full` plans and applies parts; dry run lists them; `--force` behavior as in the table
-- [ ] `remove` plans fragment removals before the preview (`resolve_after_removal`)
-- [ ] partial `update --file AGENTS.md`: keep the error, point it to bare `update`
-- [ ] integration tests: a customized AGENTS.md gains a new fragment; an edited fragment is kept and reported; a deleted fragment stays deleted; `--force` restores it; `remove --lang` drops that language's fragment; an unfenced workspace from v26 is registered
-- [ ] SPEC: section 6.2 (`update` no longer "never touches" AGENTS.md), 8.4, 8.6; SPEC-52 resolved for AGENTS.md
-- [ ] README: `update` section; AGENTS.md (the File Tracker Ownership bullets on AGENTS.md); UPDATES.md entry; version bump
+- [x] `PartFacts`, `PartAction`, `plan_part` with table tests (`decision/tests.rs` coverage and overlap check)
+- [x] `update_full` plans and applies parts; dry run lists them; `--force` behavior as in the table
+- [x] `init` syncs the parts of an edited AGENTS.md instead of pointing to `merge` (added while implementing: `init --lang B` is how a new language reaches an edited file)
+- [x] `remove` plans fragment removals before the preview (`plan_removal_sync`)
+- [x] partial `update --file AGENTS.md`: keep the error, point it to bare `update`
+- [x] integration tests: a customized AGENTS.md gains a new fragment; an edited fragment is kept and reported; a deleted fragment stays deleted; `--force` restores it; `remove --lang` drops that language's fragment; an unfenced workspace from v26 is registered
+- [x] SPEC: section 6.2 (`update` no longer "never touches" AGENTS.md), new 6.4 (part sync), 8.4, 8.6; SPEC-52 partly resolved
+- [x] README: `update` section; AGENTS.md (the File Tracker Ownership bullets on AGENTS.md); UPDATES.md entry; version bump
 
 ## Phase 3: changelog header as a part
 

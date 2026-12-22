@@ -1199,7 +1199,7 @@ fn test_init_installs_updates_file() -> anyhow::Result<()>
 }
 
 #[test]
-fn test_update_lists_agents_md_and_the_changelog_file_as_skipped_files_alike() -> anyhow::Result<()>
+fn test_update_skips_the_changelog_file_and_checks_an_unedited_agents_md() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
     fixture.init(Some("bogus"), None)?;
@@ -1208,16 +1208,14 @@ fn test_update_lists_agents_md_and_the_changelog_file_as_skipped_files_alike() -
     let captured = crate::test_support::capture(&mut manager);
     manager.update_full(None, None, false, false)?;
     let out = captured.out.take();
-    let main = "  ○ AGENTS.md (skipped - assembled from the installed templates; use 'slopctl merge')\n";
-    let changelog = "  ○ UPDATES.md (skipped - changelog log preserved; use 'slopctl merge')\n";
-    assert!(out.contains(&format!("{}{}", main, changelog)) == true, "both files are listed the same way, AGENTS.md first: {}", out);
+    assert!(out.contains("  ○ UPDATES.md (skipped - changelog log preserved; use 'slopctl merge')\n") == true, "{}", out);
+    assert!(out.contains("AGENTS.md") == false, "an unedited, current AGENTS.md is up to date (SPEC-52): {}", out);
     assert!(out.contains("→") == false, "no separate AGENTS.md note: {}", out);
 
-    // A dry run that would restore a file lists AGENTS.md too.
     fs::remove_file(fixture.workspace().path().join("UPDATES.md"))?;
     manager.update_full(None, None, false, true)?;
     let preview = captured.out.take();
-    assert!(preview.contains(main) == true && preview.contains("UPDATES.md (would be created)") == true, "{}", preview);
+    assert!(preview.contains("UPDATES.md (would be created)") == true && preview.contains("AGENTS.md") == false, "{}", preview);
     Ok(())
 }
 
@@ -4050,7 +4048,7 @@ fn test_agents_md_is_assembled_from_every_installed_language_and_the_stored_miss
 }
 
 #[test]
-fn test_init_keeps_an_edited_agents_md_and_points_to_merge() -> anyhow::Result<()>
+fn test_init_keeps_an_edited_agents_md_and_updates_only_its_sections() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
     let workspace = fixture.workspace().path().to_path_buf();
@@ -4065,8 +4063,11 @@ fn test_init_keeps_an_edited_agents_md_and_points_to_merge() -> anyhow::Result<(
     assert!(captured.out.take().contains("AGENTS.md: exists (customized)") == true);
     manager.init(&init_options(None, Some("CppScript")))?;
 
-    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, edited);
-    assert!(captured.out.take().contains("run 'slopctl merge' to bring in the sections this run adds") == true);
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, edited, "the edit removed every section marker, so nothing can be inserted");
+    let out = captured.out.take();
+    assert!(out.contains("AGENTS.md has local changes; only the sections slopctl wrote are updated") == true, "{out}");
+    assert!(out.contains("AGENTS.md: section 'cmake-hint.md' (skipped - the file has no <!-- {languages} --> marker for it)") == true, "{out}");
+    assert!(out.contains("AGENTS.md: section 'rpp-hint.md' (skipped - you removed it; --force restores it)") == true, "{out}");
     let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     let owners = tracker.get_metadata(&workspace.join("AGENTS.md")).map(|meta| meta.lang.clone()).unwrap_or_default();
     assert_eq!(owners, vec!["CppScript".to_string(), "Rust++".to_string()], "the kept file still records the new language");
@@ -4506,5 +4507,343 @@ fn test_doctor_reports_a_broken_fragment_fence_in_agents_md() -> anyhow::Result<
     assert!(out.contains("Fence: AGENTS.md (a fragment starts inside fragment '") == true, "{out}");
     assert!(out.contains("1 broken fragment fence (no automatic fix available; repair the fence lines by hand)") == true, "{out}");
     assert!(out.contains("doctor --fix") == false, "a broken fence is informational: {out}");
+    Ok(())
+}
+
+// ── AGENTS.md sync (MERGE-RETIREMENT-PLAN phase 2, SPEC-52) ───────────────────
+
+/// Appends the user's own text to AGENTS.md, so the file is edited but every part is still slopctl's
+fn add_notes(workspace: &Path) -> anyhow::Result<()>
+{
+    let path = workspace.join("AGENTS.md");
+    fs::write(&path, format!("{}\nMy notes.\n", fs::read_to_string(&path)?))?;
+    Ok(())
+}
+
+/// Runs a full update and returns its output
+fn update_output(fixture: &IntegrationFixture, force: bool, dry_run: bool) -> anyhow::Result<String>
+{
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.update_full(None, None, force, dry_run)?;
+    Ok(captured.out.text())
+}
+
+/// Adds an integration fragment `github-hint.md` to the fixture catalog
+fn add_github_fragment(fixture: &IntegrationFixture) -> anyhow::Result<()>
+{
+    let d = fixture.config_dir.path();
+    let catalog = fs::read_to_string(d.join("templates.yml"))?
+        .replace("integration:\n", "integration:\n  github:\n    files:\n      - source: github-hint.md\n        target: '$instructions'\n");
+    fs::write(d.join("templates.yml"), catalog)?;
+    fs::write(d.join("github-hint.md"), "## GitHub\n")?;
+    Ok(())
+}
+
+#[test]
+fn test_update_brings_new_and_changed_sections_into_an_edited_agents_md() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    add_notes(&workspace)?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
+    add_github_fragment(&fixture)?;
+
+    let preview = update_output(&fixture, false, true)?;
+    assert!(preview.contains("AGENTS.md: section 'github-hint.md' would be added") == true, "{preview}");
+
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md: section 'rpp-hint.md' refreshed") == true && out.contains("AGENTS.md: section 'github-hint.md' added") == true, "{out}");
+    assert!(out.contains("Refreshed 1 file;") == true, "{out}");
+    let content = fs::read_to_string(workspace.join("AGENTS.md"))?;
+    assert!(content.contains("New rule.") == true && content.contains("## GitHub") == true && content.ends_with("\nMy notes.\n") == true, "{content}");
+    let github = content.find("## GitHub").unwrap_or_default();
+    assert!(
+        content.find("## Recent Updates").is_some_and(|last| last < github) == true && github < content.len() - "\nMy notes.\n".len(),
+        "after the last part of its section: {content}"
+    );
+
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert_eq!(
+        tracker.check_modification(&workspace.join("AGENTS.md"))?,
+        crate::file_tracker::FileStatus::Modified,
+        "an edited file stays edited, so init never regenerates it"
+    );
+    assert_eq!(recorded_parts(&workspace)?, crate::parts::parse(&content).shas());
+    assert!(update_output(&fixture, false, false)?.contains("Workspace is up to date") == true, "a second run has nothing to do");
+    Ok(())
+}
+
+#[test]
+fn test_update_keeps_an_edited_section_until_forced() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    let path = workspace.join("AGENTS.md");
+    fs::write(&path, fs::read_to_string(&path)?.replace("## Rust++ Conventions\n", "## Rust++ Conventions\n\nMy rule.\n"))?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
+
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md: section 'rpp-hint.md' (skipped - you edited it; --force replaces or removes it)") == true, "{out}");
+    assert!(fs::read_to_string(&path)?.contains("My rule.") == true);
+
+    let forced = update_output(&fixture, true, false)?;
+    assert!(forced.contains("AGENTS.md: section 'rpp-hint.md' refreshed") == true, "{forced}");
+    let content = fs::read_to_string(&path)?;
+    assert!(content.contains("New rule.") == true && content.contains("My rule.") == false, "{content}");
+    Ok(())
+}
+
+#[test]
+fn test_update_registers_the_sections_of_an_agents_md_written_before_fences() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    // What a v26 install looks like: the same text without fence lines, and no recorded parts.
+    let path = workspace.join("AGENTS.md");
+    let unfenced: String = fs::read_to_string(&path)?
+        .lines()
+        .filter(|line| line.contains("{fragment ") == false && line.contains("{/fragment}") == false)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&path, format!("{unfenced}\nMy notes.\n"))?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.set_parts(&path, BTreeMap::new());
+    tracker.save()?;
+
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md: section 'rpp-hint.md' now tracked") == true, "{out}");
+    let content = fs::read_to_string(&path)?;
+    let found = crate::parts::parse(&content);
+    assert!(found.problems.is_empty() == true && found.parts.len() == recorded_parts(&workspace)?.len() && found.parts.len() >= 4, "{content}");
+    assert!(content.ends_with("\nMy notes.\n") == true);
+    Ok(())
+}
+
+#[test]
+fn test_update_regenerates_an_unedited_agents_md_and_recreates_a_deleted_one() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    let path = workspace.join("AGENTS.md");
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
+
+    assert!(update_output(&fixture, false, true)?.contains("AGENTS.md (would be regenerated)") == true);
+    update_output(&fixture, false, false)?;
+    assert!(fs::read_to_string(&path)?.contains("New rule.") == true);
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.check_modification(&path)?, crate::file_tracker::FileStatus::Unmodified, "a regenerated file is recorded as written");
+
+    fs::remove_file(&path)?;
+    assert!(update_output(&fixture, false, true)?.contains("AGENTS.md (would be created)") == true);
+    update_output(&fixture, false, false)?;
+    assert!(fs::read_to_string(&path)?.contains("New rule.") == true, "update restores a deleted AGENTS.md");
+    Ok(())
+}
+
+#[test]
+fn test_update_keeps_the_stored_mission_instead_of_the_catalog_mission() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init_with(UpdateOptions { mission: Some("Keep it simple."), ..init_options(Some("bogus"), None) })?;
+    add_notes(&workspace)?;
+
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("Workspace is up to date") == true && out.contains("mission") == false, "{out}");
+    let keys: Vec<String> = recorded_parts(&workspace)?.into_keys().collect();
+    assert!(keys.contains(&"mission".to_string()) == true && keys.contains(&"mission-statement.md".to_string()) == false, "{keys:?}");
+    Ok(())
+}
+
+#[test]
+fn test_update_forgets_the_record_of_a_section_gone_from_file_and_catalog() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), None)?;
+    add_notes(&workspace)?;
+    let path = workspace.join("AGENTS.md");
+    let before = fs::read_to_string(&path)?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.set_parts(&path, recorded_parts(&workspace)?.into_iter().chain([("gone.md".to_string(), "sha".to_string())]).collect());
+    tracker.save()?;
+
+    update_output(&fixture, false, true)?;
+    assert!(recorded_parts(&workspace)?.contains_key("gone.md") == true, "a dry run records nothing");
+    assert!(update_output(&fixture, false, false)?.contains("Workspace is up to date") == true);
+    assert!(recorded_parts(&workspace)?.contains_key("gone.md") == false);
+    assert_eq!(fs::read_to_string(&path)?, before, "only the record changes");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_update_saves_the_tracker_when_agents_md_cannot_be_written() -> anyhow::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    add_notes(&workspace)?;
+    fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
+    let path = workspace.join("AGENTS.md");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+    let result = update_output(&fixture, false, false);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    assert!(result.is_err() == true, "a read-only AGENTS.md cannot be synced");
+    assert!(fs::read_to_string(&path)?.contains("New rule.") == false);
+    Ok(())
+}
+
+#[test]
+fn test_init_adds_the_new_language_sections_to_an_edited_agents_md() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    add_notes(&workspace)?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.init(&UpdateOptions { dry_run: true, ..init_options(None, Some("CppScript")) })?;
+    let preview = captured.out.take();
+    assert!(preview.contains("AGENTS.md: section 'cmake-hint.md' would be added") == true, "{preview}");
+
+    manager.init(&init_options(None, Some("CppScript")))?;
+    let out = captured.out.take();
+    assert!(out.contains("AGENTS.md: section 'cmake-hint.md' added") == true, "{out}");
+    let content = fs::read_to_string(workspace.join("AGENTS.md"))?;
+    assert!(
+        content.contains("## CMake Conventions") == true && content.contains("## Rust++ Conventions") == true && content.ends_with("\nMy notes.\n") == true,
+        "{content}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_init_keeps_an_agents_md_slopctl_did_not_install() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fs::write(workspace.join("AGENTS.md"), "# Mine\n")?;
+
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.init(&UpdateOptions { dry_run: true, ..init_options(Some("bogus"), None) })?;
+    assert!(captured.out.take().contains("AGENTS.md (skipped - not installed by slopctl)") == true);
+    manager.init(&init_options(Some("bogus"), None))?;
+    let out = captured.out.take();
+    assert!(out.contains("AGENTS.md was not installed by slopctl, or cannot be read, and is kept") == true, "{out}");
+    assert!(out.contains("Skipping AGENTS.md (not installed by slopctl)") == true, "{out}");
+    assert_eq!(fs::read_to_string(workspace.join("AGENTS.md"))?, "# Mine\n");
+    Ok(())
+}
+
+#[test]
+fn test_update_fails_when_a_directory_is_where_agents_md_belongs() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), None)?;
+    fs::remove_file(workspace.join("AGENTS.md"))?;
+    fs::create_dir(workspace.join("AGENTS.md"))?;
+    let result = update_output(&fixture, false, false);
+    assert!(result.is_err_and(|error| error.to_string().contains("exists as a directory")) == true);
+    Ok(())
+}
+
+/// Runs `remove --lang` without `--force`, answering its question with yes, and returns its output
+fn remove_lang_output(fixture: &IntegrationFixture, lang: &str, force: bool, dry_run: bool) -> anyhow::Result<String>
+{
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.remove(None, Some(lang), force, dry_run, &mut crate::utils::AssumeYes)?;
+    Ok(captured.out.text())
+}
+
+#[test]
+fn test_remove_lang_takes_its_sections_out_of_an_edited_agents_md() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fixture.init(None, Some("CppScript"))?;
+    add_notes(&workspace)?;
+
+    let preview = remove_lang_output(&fixture, "CppScript", false, true)?;
+    assert!(preview.contains("AGENTS.md: section 'cmake-hint.md' would be removed") == true, "{preview}");
+    assert!(fs::read_to_string(workspace.join("AGENTS.md"))?.contains("## CMake Conventions") == true, "a dry run writes nothing");
+
+    let out = remove_lang_output(&fixture, "CppScript", false, false)?;
+    assert!(out.contains("AGENTS.md: section 'cmake-hint.md' would be removed") == true, "listed before the confirmation: {out}");
+    assert!(out.contains("AGENTS.md: section 'cmake-hint.md' removed") == true, "{out}");
+    let content = fs::read_to_string(workspace.join("AGENTS.md"))?;
+    assert!(content.contains("## CMake Conventions") == false && content.contains("## Rust++ Conventions") == true, "{content}");
+    assert!(content.ends_with("\nMy notes.\n") == true && recorded_parts(&workspace)?.contains_key("cmake-hint.md") == false);
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.check_modification(&workspace.join("AGENTS.md"))?, crate::file_tracker::FileStatus::Modified);
+    Ok(())
+}
+
+#[test]
+fn test_remove_lang_keeps_an_unedited_agents_md_unedited() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+
+    remove_lang_output(&fixture, "Rust++", false, false)?;
+    let path = workspace.join("AGENTS.md");
+    assert!(fs::read_to_string(&path)?.contains("## Rust++ Conventions") == false);
+    let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    assert_eq!(tracker.check_modification(&path)?, crate::file_tracker::FileStatus::Unmodified, "init may still regenerate it");
+    Ok(())
+}
+
+#[test]
+fn test_remove_lang_keeps_an_edited_section_unless_forced() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fixture.init(None, Some("CppScript"))?;
+    let path = workspace.join("AGENTS.md");
+    fs::write(&path, fs::read_to_string(&path)?.replace("## CMake Conventions\n", "## CMake Conventions\n\nMy rule.\n"))?;
+
+    let out = remove_lang_output(&fixture, "CppScript", false, false)?;
+    assert!(out.contains("AGENTS.md: section 'cmake-hint.md' (skipped - you edited it; --force replaces or removes it)") == true, "{out}");
+    assert!(fs::read_to_string(&path)?.contains("My rule.") == true);
+
+    // The language is released already; a forced update removes the part the catalog no longer provides for it.
+    let forced = update_output(&fixture, true, false)?;
+    assert!(forced.contains("AGENTS.md: section 'cmake-hint.md' removed") == true, "{forced}");
+    assert!(fs::read_to_string(&path)?.contains("My rule.") == false);
+    Ok(())
+}
+
+#[test]
+fn test_remove_lang_leaves_a_missing_or_foreign_agents_md_alone() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fixture.init(None, Some("CppScript"))?;
+    let path = workspace.join("AGENTS.md");
+
+    fs::remove_file(&path)?;
+    assert!(remove_lang_output(&fixture, "CppScript", false, false)?.contains("AGENTS.md") == false);
+
+    fs::write(&path, "# Mine\n")?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.remove_entry(&path);
+    tracker.save()?;
+    assert!(remove_lang_output(&fixture, "Rust++", false, false)?.contains("AGENTS.md:") == false);
+    assert_eq!(fs::read_to_string(&path)?, "# Mine\n");
     Ok(())
 }

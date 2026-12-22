@@ -9,7 +9,7 @@ use std::{
 use owo_colors::OwoColorize;
 
 use super::{
-    TemplateManager,
+    TemplateManager, agents_md,
     scope::{assign_skill_owners, catalog_skill_names, stale_skill_copies},
     update::{apply_refresh, plan_refresh, report_dry_run}
 };
@@ -261,7 +261,8 @@ impl TemplateManager
     /// Deletes files associated with the specified agent and/or language.
     /// Agent files come from the Bill of Materials; language files are resolved via
     /// `resolve_language_files`; language-associated skills are removed with the
-    /// language. AGENTS.md is never touched.
+    /// language. AGENTS.md stays; the parts of it the released owners provided are removed with
+    /// them (SPEC-52), an edited part only with `force`.
     ///
     /// # Arguments
     ///
@@ -335,9 +336,13 @@ impl TemplateManager
         // Preserve user-owned changelog files regardless of how they were collected:
         // their log history is not stale template state.
         let (changelog_kept, deletable) = split_changelog_preserved(files);
-        // Both steps check tracked files on disk; they share one error path.
-        let ((candidates, kept), skills) = split_user_owned(deletable, &file_tracker, force)
-            .and_then(|split| plan_refresh(&file_tracker, &self.workspace, &skill_candidates, &stale, force).map(|skills| (split, skills)))?;
+        // The steps check tracked files on disk and read the stored mission; they share one error path.
+        let ((candidates, kept), skills, main) = split_user_owned(deletable, &file_tracker, force)
+            .and_then(|split| plan_refresh(&file_tracker, &self.workspace, &skill_candidates, &stale, force).map(|skills| (split, skills)))
+            .and_then(|(split, skills)| {
+                self.mission(None, true).map(|mission| (split, skills, self.plan_removal_sync(resolved_after.as_ref(), &file_tracker, mission.as_deref(), force)))
+            })?;
+        let main = main.filter(|main| main.sync.actions.is_empty() == false || main.sync.broken == true);
         // Decide now which candidates another language or agent still needs, so the preview, the
         // confirmation and the run agree (SPEC-40). Files inside the removed agent's directories go
         // with it, and --all removes every candidate. AGENTS.md, which an agent may name as its own
@@ -372,7 +377,8 @@ impl TemplateManager
         let description = description.join(", ");
 
         let skills_unchanged = skills.to_refresh.is_empty() == true && skills.stale.is_empty() == true && skills.skips.total() == 0;
-        if files_to_remove.is_empty() == true &&
+        if main.is_none() == true &&
+            files_to_remove.is_empty() == true &&
             dirs.is_empty() == true &&
             changelog_kept.is_empty() == true &&
             kept.is_empty() == true &&
@@ -395,6 +401,7 @@ impl TemplateManager
             self.ui.info(&format!("Files that would be deleted for {}:", description));
             print_preview(&self.ui, &files_to_remove, &changelog_kept, &kept);
             report_referenced(&self.ui, &referenced);
+            self.report_removal_sync(main.as_ref());
             for dir in &dirs
             {
                 self.ui.item(Mark::Skip, &format!("{} (removed if empty)", dir.display()));
@@ -423,6 +430,7 @@ impl TemplateManager
         }
         report_kept(&self.ui, &kept);
         report_referenced(&self.ui, &referenced);
+        self.report_removal_sync(main.as_ref());
         skills.skips.print(&self.ui);
         self.ui.blank();
 
@@ -451,7 +459,18 @@ impl TemplateManager
         // ownership there explicitly even when it was not in the deletion candidate list.
         release_owners(&mut file_tracker, &owners);
         assign_skill_owners(&mut file_tracker, &skill_candidates.values().copied().collect::<Vec<_>>());
-        apply_refresh(&self.ui, &mut file_tracker, &self.workspace, catalogs.templates.version, &skills.to_refresh, &skills.stale)?;
+        // AGENTS.md is written before the tracker is saved; a failed write is reported after the save (SPEC-14).
+        let main_applied = main.as_ref().map_or(Ok(()), |main| {
+            agents_md::apply_sync(&mut file_tracker, &main.target, &main.sync).map(|()| {
+                if let Some(sha) = &main.installed_sha
+                {
+                    file_tracker.set_installed_sha(&main.target, sha.clone());
+                }
+                agents_md::report_sync(&self.ui, &main.sync, &main.target, &self.workspace, false);
+            })
+        });
+        let refreshed = apply_refresh(&self.ui, &mut file_tracker, &self.workspace, catalogs.templates.version, &skills.to_refresh, &skills.stale);
+        main_applied.and(refreshed)?;
         remove_empty_dirs(&self.ui, &dirs);
 
         self.ui.blank();
@@ -462,6 +481,19 @@ impl TemplateManager
         }
 
         Ok(())
+    }
+
+    /// Lists the AGENTS.md parts a removal takes out, and the ones it keeps
+    fn report_removal_sync(&self, main: Option<&agents_md::RemovalSync>)
+    {
+        if let Some(main) = main
+        {
+            agents_md::report_sync(&self.ui, &main.sync, &main.target, &self.workspace, true);
+            for line in agents_md::sync_skips(&main.sync, &main.target, &self.workspace)
+            {
+                self.ui.item(Mark::Skip, &line);
+            }
+        }
     }
 
     /// Resolves the workspace for the installed set left after releasing `owners`, from the local cache

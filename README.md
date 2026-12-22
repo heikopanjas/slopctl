@@ -267,7 +267,7 @@ slopctl will:
 
 - Restore missing files and refresh unmodified ones
 - Skip locally modified files (use `slopctl merge` to combine them, or `--force` to overwrite)
-- Leave AGENTS.md untouched (`slopctl merge` is its update path)
+- Keep AGENTS.md current: an unedited one is regenerated; in an edited one only the sections slopctl wrote are added, refreshed or removed, and your own text stays as it is
 
 Re-running `slopctl init` with an already-installed language/agent is rejected with guidance; `init` is for installing something new.
 
@@ -275,14 +275,15 @@ Re-running `slopctl init` with an already-installed language/agent is rejected w
 
 **Scenario: Modified AGENTS.md locally**
 
-A customized AGENTS.md is never overwritten by `update`. Use `slopctl merge` for an AI-assisted combination with the latest template, or force a reinstall:
+A customized AGENTS.md is never overwritten by `update`. slopctl changes only the sections it wrote, the ones between `<!-- {fragment ...} -->` and `<!-- {/fragment} -->` lines: new sections are added, sections you did not edit are refreshed, and sections the catalog dropped are removed. A section you edited or deleted is kept as it is and listed; `--force` replaces it or restores it. An AGENTS.md from before slopctl v26.2.0 has no fence lines yet; the first `update` finds the sections that still match their template word for word and fences them:
 
 ```bash
 git diff AGENTS.md              # Review changes
 git add AGENTS.md
 git commit -m "docs: customize project instructions"
-slopctl merge                   # AI-assisted merge (recommended)
-slopctl init --lang rust --force   # Or: overwrite with fresh templates
+slopctl update --dry-run        # Shows which sections would be added, refreshed or removed
+slopctl update                  # Syncs the sections slopctl wrote
+slopctl init --lang rust --force   # Or: overwrite the whole file with fresh templates
 ```
 
 **Scenario: Clean up project templates**
@@ -537,7 +538,7 @@ slopctl init --lang rust --dry-run
 - **Already-initialized guard**: when every requested `--lang`/`--agent` is already installed (per the file tracker), init errors with guidance pointing to `slopctl update`, `slopctl merge`, or `--force`; adding anything new proceeds normally
 - AGENTS.md is assembled from everything installed: the sections of every installed language and agent plus the ones this run adds, and the stored mission
 - Each section slopctl writes into AGENTS.md sits between two comment lines, `<!-- {fragment <name>} -->` and `<!-- {/fragment} -->`, and the file tracker records what slopctl wrote there. You can move a section with its two lines or delete it whole; keep the two lines when you edit the text inside, so slopctl can still tell your text from its own. Markdown viewers do not show the lines
-- While AGENTS.md is the unedited version slopctl wrote (per the file tracker), init regenerates it; once you edited it, or if slopctl did not write it, init keeps it and tells you to run `slopctl merge` to bring in the new sections (`--force` overwrites it)
+- While AGENTS.md is the unedited version slopctl wrote (per the file tracker), init regenerates it; once you edited it, init adds only the sections of the new language or agent and keeps your text; one slopctl did not write is kept (`--force` overwrites it)
 - Tracked files with local modifications that add no new owners are skipped (local version kept); `merge` is their update path, `--force` overwrites
 - **Files slopctl did not install** belong to you. A file at a template target that is byte-identical to the template is recorded as installed; one that differs stops init with a hint to combine it with `slopctl merge`, move it aside, or replace it with `--force`. slopctl never records your existing files on its own, so no command overwrites or deletes them without `--force`
 - If `--force` is specified, overwrites local files regardless of modifications, except changelog-marker files and symbolic links
@@ -573,7 +574,7 @@ slopctl remove --source <id> [--force] [--yes] [--dry-run]
 **Options:**
 
 - `--agent <string>` - AI coding agent (e.g., claude, copilot, codex, cursor)
-- `--lang <string>` - Language to remove disk files and language-associated skills for (e.g., rust, c++, shell, swift). Skips `$instructions` fragments (merged into AGENTS.md).
+- `--lang <string>` - Language to remove disk files and language-associated skills for (e.g., rust, c++, shell, swift). Its sections leave AGENTS.md; a section you edited stays unless `--force` is given
 - `--source <id>` - Remove every tracked file whose recorded template system is `<id>` (see [Adding Template Systems](#adding-template-systems-layers)); AGENTS.md and changelog-marker files are kept. Mutually exclusive with the other selectors.
 - `--all` - Remove all agent-specific files and skills (keeps AGENTS.md). Mutually exclusive with `--agent`, `--lang`, and `--purge`.
 - `--purge` - Remove all slopctl files including AGENTS.md (full cleanup). Mutually exclusive with `--agent`, `--lang`, and `--all`.
@@ -851,7 +852,7 @@ When a skill is refreshed, slopctl-managed files that were removed upstream are 
 
 Files written by `merge` are tracked as merged: the tracker remembers which template content the merge was based on. `update` and `init` leave a merged file alone while that template is unchanged. When the template changes, they skip the file with a hint to run `slopctl merge` again; `--force` replaces it with the plain template. Selecting a merged file with `--file`/`--skill` needs `--force`, like a customized file.
 
-This differs from `templates --update` (which downloads/updates the *global* catalog) and from `init` (which installs something *new*: a language or an agent). `AGENTS.md` and changelog-marker files (e.g. `UPDATES.md`) are never refreshed by `update`, under any flag; use `merge`.
+This differs from `templates --update` (which downloads/updates the *global* catalog) and from `init` (which installs something *new*: a language or an agent). `AGENTS.md` is kept current section by section (see [Modified AGENTS.md locally](#common-scenarios)); changelog-marker files (e.g. `UPDATES.md`) are never refreshed by `update`, under any flag; use `merge`. `update --file AGENTS.md` is refused: run a bare `update`.
 
 **Usage:**
 

@@ -10,6 +10,7 @@ use owo_colors::OwoColorize;
 
 use super::{
     TemplateManager,
+    agents_md::{self, PartSync},
     scope::{assign_skill_owners, catalog_skill_names, stale_skill_copies, target_set},
     update::{RefreshPlan, apply_refresh, plan_refresh}
 };
@@ -205,10 +206,17 @@ impl TemplateManager
         let mut file_tracker = tracker?;
 
         // AGENTS.md is regenerated from the full installed state while it is the unedited assembly
-        // slopctl wrote; local changes, or a file slopctl never wrote, are kept for 'merge' (SPEC-15,
-        // SPEC-16). A file that cannot be read counts as customized. Anything but a file in the way is
-        // reported by preflight.
+        // slopctl wrote (SPEC-15, SPEC-16). In an edited one slopctl updates only its own parts
+        // (SPEC-52); a file slopctl never wrote, or one that cannot be read, is kept. Anything but a
+        // file in the way is reported by preflight.
         let skip_agents_md = ctx.target.is_file() == true && file_tracker.check_modification(&ctx.target).unwrap_or(FileStatus::Modified) != FileStatus::Unmodified;
+        let main_sync = (skip_agents_md == true && options.force == false && file_tracker.get_metadata(&ctx.target).is_some() == true)
+            .then(|| fs::read_to_string(&ctx.target).ok())
+            .flatten()
+            .map(|content| {
+                let recorded = agents_md::recorded_parts(&file_tracker, &ctx.target);
+                agents_md::plan_sync(&content, &recorded, &template_engine::main_fragments(ctx, options.mission), false, false)
+            });
         // The resolved skills are the complete placement of the installed set after this run;
         // copies it no longer contains go (SPEC 10.2), which replaces hydration and sweeps.
         let stale = stale_skill_copies(&file_tracker, &catalog_skill_names(&catalogs.templates), &target_set(std::slice::from_ref(&resolved)));
@@ -220,17 +228,17 @@ impl TemplateManager
 
         if skip_agents_md && options.force == false
         {
-            self.ui.warn("AGENTS.md has local changes and is kept; run 'slopctl merge' to bring in the sections this run adds");
-            if options.dry_run == false
+            match main_sync
             {
-                self.ui.info("Other files will still be updated");
+                | Some(_) => self.ui.info("AGENTS.md has local changes; only the sections slopctl wrote are updated"),
+                | None => self.ui.warn("AGENTS.md was not installed by slopctl, or cannot be read, and is kept")
             }
             self.ui.info("Use --force to overwrite AGENTS.md");
         }
 
         if options.dry_run == true
         {
-            self.show_dry_run_files(&resolved, skip_agents_md, options, &preflight, &reconcile);
+            self.show_dry_run_files(&resolved, skip_agents_md, options, &preflight, &reconcile, main_sync.as_ref());
             return Ok(());
         }
 
@@ -238,7 +246,7 @@ impl TemplateManager
         // workspace; they share one error path. Each file is recorded right after it is written, and
         // a failed write still saves the tracker, so it matches the disk (SPEC-14).
         let written = self
-            .handle_main_template(ctx, options, skip_agents_md, &mut file_tracker)
+            .handle_main_template(ctx, options, skip_agents_md, main_sync, &mut file_tracker)
             .and_then(|()| {
                 resolved
                     .directories
@@ -279,15 +287,23 @@ impl TemplateManager
     /// * `options` - Update options containing force and dry_run settings
     /// * `preflight` - The planned action for every resolved file
     /// * `reconcile` - Skill copies that are no longer placed
-    fn show_dry_run_files(&self, resolved: &ResolvedFiles, skip_agents_md: bool, options: &UpdateOptions, preflight: &PreflightPlan, reconcile: &RefreshPlan)
+    fn show_dry_run_files(
+        &self, resolved: &ResolvedFiles, skip_agents_md: bool, options: &UpdateOptions, preflight: &PreflightPlan, reconcile: &RefreshPlan,
+        main_sync: Option<&PartSync>
+    )
     {
         let (ctx, files_to_copy, directories) = (&resolved.context, &resolved.files, &resolved.directories);
         self.ui.blank();
         self.ui.info("Files that would be created/modified:");
 
-        if skip_agents_md && options.force == false
+        if let Some(sync) = main_sync
         {
-            self.ui.item(Mark::Skip, &format!("{} (skipped - customized)", ctx.target.display()));
+            agents_md::report_sync(&self.ui, sync, &ctx.target, &self.workspace, true);
+            self.report_kept_sections(sync, &ctx.target);
+        }
+        else if skip_agents_md && options.force == false
+        {
+            self.ui.item(Mark::Skip, &format!("{} (skipped - not installed by slopctl)", ctx.target.display()));
         }
         else if ctx.target.exists()
         {
@@ -339,6 +355,15 @@ impl TemplateManager
         self.ui.dry_run_complete();
     }
 
+    /// Prints the AGENTS.md parts a sync leaves alone
+    fn report_kept_sections(&self, sync: &PartSync, target: &Path)
+    {
+        for line in agents_md::sync_skips(sync, target, &self.workspace)
+        {
+            self.ui.item(Mark::Skip, &line);
+        }
+    }
+
     /// Handles the main AGENTS.md template (merge fragments or copy as-is)
     ///
     /// Processes the main AGENTS.md template by either merging fragments into it
@@ -354,7 +379,9 @@ impl TemplateManager
     /// # Errors
     ///
     /// Returns an error if file operations fail
-    fn handle_main_template(&self, ctx: &TemplateContext, options: &UpdateOptions, skip_agents_md: bool, file_tracker: &mut FileTracker) -> Result<()>
+    fn handle_main_template(
+        &self, ctx: &TemplateContext, options: &UpdateOptions, skip_agents_md: bool, main_sync: Option<PartSync>, file_tracker: &mut FileTracker
+    ) -> Result<()>
     {
         if crate::utils::is_symlink(&ctx.target) == true
         {
@@ -368,7 +395,17 @@ impl TemplateManager
             // The kept file still records what this run installs, so a language or agent without
             // files of its own counts as installed (SPEC 10.1).
             file_tracker.add_owners(&ctx.target, &options.main_provenance());
-            self.ui.info("Skipping AGENTS.md (customized)");
+            match main_sync
+            {
+                | Some(sync) =>
+                {
+                    return agents_md::apply_sync(file_tracker, &ctx.target, &sync).map(|()| {
+                        agents_md::report_sync(&self.ui, &sync, &ctx.target, &self.workspace, false);
+                        self.report_kept_sections(&sync, &ctx.target);
+                    });
+                }
+                | None => self.ui.info("Skipping AGENTS.md (not installed by slopctl)")
+            }
             return Ok(());
         }
 
