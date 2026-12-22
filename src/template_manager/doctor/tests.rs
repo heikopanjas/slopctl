@@ -210,12 +210,7 @@ fn test_doctor_reports_previews_and_fixes_every_issue_kind() -> anyhow::Result<(
     let workspace = &manager.workspace;
     let missing = workspace.join("MISSING.md");
 
-    let issues = TemplateManager::collect_issues(
-        &crate::test_support::manager(std::env::temp_dir()),
-        &FileTracker::new(workspace, crate::test_support::fixed_now)?,
-        workspace,
-        true
-    )?;
+    let issues = TemplateManager::collect_issues(&crate::test_support::manager(std::env::temp_dir()), &FileTracker::new(workspace, crate::test_support::fixed_now)?, workspace, true)?;
     let mut kinds: Vec<String> = issues.iter().map(|issue| format!("{:?}", issue.kind)).collect();
     kinds.sort();
     assert_eq!(kinds, ["MissingFile", "MissingFile", "ModifiedFile", "UnmergedTemplate"]);
@@ -292,8 +287,7 @@ fn test_doctor_lists_orphans_with_their_unconfigured_template_system() -> anyhow
     let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     let mut tracker = FileTracker::new(&manager.workspace, crate::test_support::fixed_now)?;
     let private = track(&mut tracker, &manager.workspace, "private.md", Some("# Private\n"), "language");
-    let provenance =
-        crate::file_tracker::Provenance { origin: Some("private-layer".to_string()), ..crate::file_tracker::Provenance::new(LANG_NONE, AGENT_ALL, "language") };
+    let provenance = crate::file_tracker::Provenance { origin: Some("private-layer".to_string()), ..crate::file_tracker::Provenance::new(LANG_NONE, AGENT_ALL, "language") };
     tracker.record(&private, FileTracker::calculate_sha256(&private)?, 5, &provenance);
     track(&mut tracker, &manager.workspace, "dropped.md", Some("# Dropped\n"), "language");
 

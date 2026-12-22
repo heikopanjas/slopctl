@@ -157,10 +157,7 @@ impl TemplateEngine
     fn resolve_source_to_path(&self, source: &str, temp_dir: &Path, local_cache_only: bool) -> Result<PathBuf>
     {
         require!(github::is_url(source) == true, Ok(self.config_dir.join(source)));
-        require!(
-            local_cache_only == false,
-            Err(anyhow::anyhow!("Template source '{}' is not in the local template cache. Run 'slopctl templates --update' first.", source))
-        );
+        require!(local_cache_only == false, Err(anyhow::anyhow!("Template source '{}' is not in the local template cache. Run 'slopctl templates --update' first.", source)));
 
         let parsed = github::parse_github_url(source).ok_or_else(|| anyhow::anyhow!("Invalid GitHub URL: {}", source))?;
         let filename = source.rsplit('/').next().unwrap_or("downloaded");
@@ -296,11 +293,7 @@ impl TemplateEngine
                 {
                     | Ok(source_path) if target.starts_with("$instructions") == true =>
                     {
-                        fragments.push(Fragment {
-                            source:   source_path,
-                            category: category.to_string(),
-                            key:      template_layer::relative_source(&catalogs.systems.systems, source)
-                        });
+                        fragments.push(Fragment { source: source_path, category: category.to_string(), key: template_layer::relative_source(&catalogs.systems.systems, source) });
                     }
                     | Ok(source_path) => run.files.push(ResolvedFile::new(source_path, target_path, lang, agent, Self::tracker_category_for_section(category))),
                     | Err(e) if github::is_url(source) == false => missing_sources.push(format!("Failed to resolve {}: {}", source, e)),

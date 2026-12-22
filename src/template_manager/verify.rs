@@ -302,9 +302,7 @@ impl TemplateManager
 ///
 /// When the cache was fetched from another source than the configured one, that is noted, since
 /// the next plain `--update` will replace it (SPEC-08).
-pub(super) fn verification_source<'a>(
-    ui: &Ui, from: Option<&CatalogSource<'a>>, recorded: Option<CatalogSource<'a>>, configured: &CatalogSource<'a>
-) -> CatalogSource<'a>
+pub(super) fn verification_source<'a>(ui: &Ui, from: Option<&CatalogSource<'a>>, recorded: Option<CatalogSource<'a>>, configured: &CatalogSource<'a>) -> CatalogSource<'a>
 {
     match (from, recorded)
     {
@@ -332,11 +330,8 @@ fn check_freshness(ui: &Ui, github: &GitHub, source: &CatalogSource, dir: &Path,
 {
     let manifest = SourceManifest::read(dir).ok().flatten().unwrap_or_default();
     let same_commit = |remote: String| manifest.commit.as_deref() == Some(remote.as_str());
-    let same_hash = |root: &Path| {
-        super::catalog_root(root, source.path)
-            .and_then(|catalog| crate::utils::hash_tree(&catalog))
-            .map(|hash| manifest.content_hash.as_deref() == Some(hash.as_str()))
-    };
+    let same_hash =
+        |root: &Path| super::catalog_root(root, source.path).and_then(|catalog| crate::utils::hash_tree(&catalog)).map(|hash| manifest.content_hash.as_deref() == Some(hash.as_str()));
     let fresh = source.checked_kind().and_then(|kind| match kind
     {
         | SourceKind::Git => git::remote_commit(source.uri, source.git_ref).map(same_commit),
@@ -397,11 +392,7 @@ fn report_skill_conflicts(ui: &Ui, config: &TemplateConfig, issues: &mut Vec<Str
         {
             ui.item(
                 Mark::Info,
-                &format!(
-                    "skill '{}' has agent-specific variants: {}; an installed agent with its own variant gets it instead of the shared copy",
-                    conflict.name,
-                    definitions.join(", ")
-                )
+                &format!("skill '{}' has agent-specific variants: {}; an installed agent with its own variant gets it instead of the shared copy", conflict.name, definitions.join(", "))
             );
         }
         else

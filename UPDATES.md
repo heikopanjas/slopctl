@@ -4,6 +4,18 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v27.0.2, 187-column line width)
+
+- decided with user: the agreed line width is 187 columns, as in the
+  starter since v25.3.2; this repository had kept 167 since then, which
+  broke the rule that its `.rustfmt.toml` stays byte-identical to
+  `starter/templates/rust-format-instructions.toml`
+- `.rustfmt.toml` is the starter file again, and the whole codebase is
+  reformatted with it (mechanical, no behavior change)
+- AGENTS.md states 187 for `max_width` and one-line signatures, matching
+  the installed `rust-coding-conventions` skill
+- version bump: 27.0.1 to 27.0.2 (PATCH - formatting only)
+
 ### 2026-12-22 (v27.0.1, extended headings and untracked AGENTS.md)
 
 - fixed: on the first `update` of an AGENTS.md from before the fences,

@@ -92,14 +92,12 @@ pub(crate) struct MainFragment
 /// fragment that is not readable text is left out.
 pub(crate) fn main_fragments(ctx: &TemplateContext, mission: Option<&str>) -> Vec<MainFragment>
 {
-    let given = mission.map(|text| MainFragment {
-        category: "mission".to_string(),
-        key:      MISSION_KEY.to_string(),
-        text:     format!("## Mission Statement\n\n{}", text.trim())
-    });
-    let catalog = ctx.fragments.iter().filter(|fragment| mission.is_none() == true || fragment.category != "mission").filter_map(|fragment| {
-        fs::read_to_string(&fragment.source).ok().map(|text| MainFragment { category: fragment.category.clone(), key: fragment.key.clone(), text })
-    });
+    let given = mission.map(|text| MainFragment { category: "mission".to_string(), key: MISSION_KEY.to_string(), text: format!("## Mission Statement\n\n{}", text.trim()) });
+    let catalog = ctx
+        .fragments
+        .iter()
+        .filter(|fragment| mission.is_none() == true || fragment.category != "mission")
+        .filter_map(|fragment| fs::read_to_string(&fragment.source).ok().map(|text| MainFragment { category: fragment.category.clone(), key: fragment.key.clone(), text }));
     given.into_iter().chain(catalog).collect()
 }
 

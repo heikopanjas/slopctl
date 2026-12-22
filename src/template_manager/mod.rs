@@ -248,11 +248,7 @@ impl TemplateManager
         let legacy = file_tracker::legacy_tracker_path(&self.config_dir).exists();
         require!(
             Self::slopctl_dir(&self.workspace).is_dir() == true || legacy == true,
-            Err(anyhow::anyhow!(
-                "'{}' is not a slopctl workspace: no {}/ here or above it, up to the git root. Run 'slopctl init' first.",
-                self.workspace.display(),
-                SLOPCTL_DIR
-            ))
+            Err(anyhow::anyhow!("'{}' is not a slopctl workspace: no {}/ here or above it, up to the git root. Run 'slopctl init' first.", self.workspace.display(), SLOPCTL_DIR))
         );
         Ok(())
     }
@@ -374,10 +370,7 @@ pub(crate) fn find_workspace_root(start: &Path, home: &Path) -> PathBuf
 /// Returns an error naming `slopctl templates --update`
 pub(crate) fn require_global_templates(config_dir: &Path) -> Result<()>
 {
-    require!(
-        config_dir.join("templates.yml").exists() == true,
-        Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates."))
-    );
+    require!(config_dir.join("templates.yml").exists() == true, Err(anyhow::anyhow!("Global templates not found. Please run 'slopctl templates --update' first to download templates.")));
     Ok(())
 }
 
@@ -468,8 +461,7 @@ impl<'a> CatalogSource<'a>
     /// The source for display, e.g. `git@host:org/repo.git (path: templates, ref: develop)`
     pub fn describe(&self) -> String
     {
-        let details: Vec<String> =
-            [self.path.map(|path| format!("path: {}", path)), self.git_ref.map(|git_ref| format!("ref: {}", git_ref))].into_iter().flatten().collect();
+        let details: Vec<String> = [self.path.map(|path| format!("path: {}", path)), self.git_ref.map(|git_ref| format!("ref: {}", git_ref))].into_iter().flatten().collect();
         if details.is_empty() == true
         {
             self.uri.to_string()
@@ -507,12 +499,7 @@ pub(crate) fn fetch_catalog(manager: &TemplateManager, source: &CatalogSource, d
     {
         require!(
             config.id.as_deref() == Some(expected),
-            Err(anyhow::anyhow!(
-                "templates.yml from '{}' declares id '{}', but it is configured as template layer '{}'",
-                source.uri,
-                config.id.unwrap_or_default(),
-                expected
-            ))
+            Err(anyhow::anyhow!("templates.yml from '{}' declares id '{}', but it is configured as template layer '{}'", source.uri, config.id.unwrap_or_default(), expected))
         );
     }
 
@@ -602,8 +589,8 @@ fn fetch_catalog_into(manager: &TemplateManager, source: &CatalogSource, dest: &
     // Local and archive sources are hashed; git and GitHub sources are identified by their commit.
     // A catalog that was just copied can be hashed, so both share the copy's error path.
     let hashed = matches!(kind, SourceKind::Local | SourceKind::Archive);
-    let (config, content_hash) = copy_validated_catalog(ui, &catalog, dest, source.uri)
-        .and_then(|config| hashed.then(|| crate::utils::hash_tree(&catalog)).transpose().map(|hash| (config, hash)))?;
+    let (config, content_hash) =
+        copy_validated_catalog(ui, &catalog, dest, source.uri).and_then(|config| hashed.then(|| crate::utils::hash_tree(&catalog)).transpose().map(|hash| (config, hash)))?;
     let url_skills = cache_url_skills(manager, dest, &mut tarballs, &config)?;
     let ships = [AGENT_DEFAULTS_FILE].into_iter().filter(|name| catalog.join(name).is_file() == true).map(str::to_string).collect();
 
@@ -674,8 +661,7 @@ fn catalog_root(root: &Path, path: Option<&str>) -> Result<PathBuf>
     match path
     {
         // `.` names the root itself, which `safe_relative_path` rejects as naming nothing
-        | Some(path) if Path::new(path).components().all(|component| component == std::path::Component::CurDir) == false =>
-            Ok(root.join(crate::utils::safe_relative_path(path)?)),
+        | Some(path) if Path::new(path).components().all(|component| component == std::path::Component::CurDir) == false => Ok(root.join(crate::utils::safe_relative_path(path)?)),
         | _ => Ok(root.to_path_buf())
     }
 }
@@ -693,8 +679,7 @@ fn copy_validated_catalog(ui: &Ui, source_path: &Path, dest: &Path, uri: &str) -
             source_path.display()
         ))
     );
-    let config: crate::bom::TemplateConfig =
-        crate::utils::read_yaml(&source_config).map_err(|e| anyhow::anyhow!("Invalid templates.yml in source '{}': {}", uri, e))?;
+    let config: crate::bom::TemplateConfig = crate::utils::read_yaml(&source_config).map_err(|e| anyhow::anyhow!("Invalid templates.yml in source '{}': {}", uri, e))?;
 
     ui.info(&format!("Copying templates from {}...", uri.yellow()));
     let copied = copy_dir_all(source_path, dest)?;

@@ -54,8 +54,8 @@ fn write_bogus_and_fake_defaults(config_dir: &std::path::Path) -> anyhow::Result
 {
     std::fs::write(
         config_dir.join(crate::agent_defaults::AGENT_DEFAULTS_FILE),
-        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    skill_dir: '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n  - \
-         name: fake\n    markers:\n      - .fake\n    skill_dir: '$workspace/.fake/skills'\n    reads_cross_client_skills: true\n"
+        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    skill_dir: '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n  - name: fake\n    \
+         markers:\n      - .fake\n    skill_dir: '$workspace/.fake/skills'\n    reads_cross_client_skills: true\n"
     )?;
     Ok(())
 }

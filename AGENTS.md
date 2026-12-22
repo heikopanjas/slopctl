@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-12-22 (v27.0.1, GitHub Workflow section)
+**Last updated:** 2026-12-22 (v27.0.2, 187-column line width)
 
 <!-- {mission} -->
 
@@ -367,7 +367,7 @@ Load the `rust-build-commands` skill when building or running the project.
 
 - Pass by reference (`&`) for complex types, by value for `Copy` types
 - Use immutable references (`&`) unless mutation is required (`&mut`)
-- Keep function signatures on one line when under max width (167 chars)
+- Keep function signatures on one line when under max width (187 chars)
 - Private helper functions should have single-line doc comments when logic is non-trivial
 
 **Structs and Types:**
@@ -459,7 +459,7 @@ Load the `rust-build-commands` skill when building or running the project.
 - This repo's root `.rustfmt.toml` is dogfooded from `starter/templates/rust-format-instructions.toml` — the same file slopctl installs as `.rustfmt.toml` into every downstream workspace that adds Rust language support. The two must stay byte-identical, so this repo's `cargo fmt --check` exercises exactly the config users receive. Editing only the local copy makes the tracker report it as `Modified`: `slopctl update` keeps it and points to `slopctl diff`, and the change never reaches users; editing only the template ships a config this codebase never formatted with. Change both in the same commit and check by hand (nothing enforces it)
 - Do NOT add `required_version` (or other CI-environment-specific settings) to either copy — a hardcoded version pin breaks `cargo fmt` for any downstream user whose local rustfmt doesn't match exactly, since they don't get this repo's `rust-toolchain.toml`. Version consistency for this repo's own CI is handled entirely by the toolchain pin (see "Toolchain Pinning" above)
 - Key formatting rules:
-  - `max_width = 167` - Allow longer lines for readability
+  - `max_width = 187` - Allow longer lines for readability
   - `brace_style = "AlwaysNextLine"` - Opening braces on new line
   - `control_brace_style = "AlwaysNextLine"` - Consistent brace placement
   - `trailing_comma = "Never"` - No trailing commas

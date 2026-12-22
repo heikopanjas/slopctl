@@ -181,8 +181,7 @@ impl SharedDirs<'_>
         self.users(name)
             .filter(|agent| {
                 (dir == self.cross_client && agent_defaults::reads_cross_client_skills_from_catalog(self.catalog, agent) == true) ||
-                    agent_defaults::get_skill_dir_from_catalog(self.catalog, agent)
-                        .is_some_and(|raw| agent_defaults::resolve_placeholder_path(raw, self.workspace) == dir)
+                    agent_defaults::get_skill_dir_from_catalog(self.catalog, agent).is_some_and(|raw| agent_defaults::resolve_placeholder_path(raw, self.workspace) == dir)
             })
             .cloned()
             .collect()

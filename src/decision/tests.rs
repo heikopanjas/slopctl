@@ -37,11 +37,7 @@ fn expand<T: Copy>(rows: &[Row<T>]) -> HashMap<Combination, T>
                 {
                     for force in values(force)
                     {
-                        assert!(
-                            table.insert((status, current, identical, adds, force), expected).is_none() == true,
-                            "rows overlap at {:?}",
-                            (status, current, identical, adds, force)
-                        );
+                        assert!(table.insert((status, current, identical, adds, force), expected).is_none() == true, "rows overlap at {:?}", (status, current, identical, adds, force));
                     }
                 }
             }
@@ -112,11 +108,7 @@ fn test_plan_install_handles_missing_directory_and_changelog_targets()
             assert_eq!(plan_install(&TargetState::Missing, force, skill), Ok(PlannedFileActionKind::Copy));
             assert_eq!(plan_install(&TargetState::Directory, force, skill), Err(InstallConflict::Directory));
             assert_eq!(plan_install(&TargetState::Symlink, force, skill), Ok(PlannedFileActionKind::SkipSymlink), "--force never writes through a link");
-            assert_eq!(
-                plan_install(&TargetState::ChangelogProtected, force, skill),
-                Ok(PlannedFileActionKind::SkipChangelog),
-                "--force never overrides changelog protection"
-            );
+            assert_eq!(plan_install(&TargetState::ChangelogProtected, force, skill), Ok(PlannedFileActionKind::SkipChangelog), "--force never overrides changelog protection");
         }
     }
 }

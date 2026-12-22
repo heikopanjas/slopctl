@@ -246,8 +246,7 @@ impl Document
         let wanted: Vec<&str> = body.trim().lines().collect();
         let count = wanted.len().max(1);
         (0..self.lines.len().saturating_sub(count - 1)).map(|first| (first, first + count - 1)).find(|&(first, last)| {
-            (first..=last).all(|line| self.in_part(line) == false) == true &&
-                self.lines[first..=last].iter().map(|line| line.trim_end_matches('\n')).eq(wanted.iter().copied()) == true
+            (first..=last).all(|line| self.in_part(line) == false) == true && self.lines[first..=last].iter().map(|line| line.trim_end_matches('\n')).eq(wanted.iter().copied()) == true
         })
     }
 
@@ -260,10 +259,7 @@ impl Document
     {
         let wanted = body.lines().find_map(heading_words).filter(|words| words.is_empty() == false);
         wanted.is_some_and(|wanted| {
-            self.lines
-                .iter()
-                .enumerate()
-                .any(|(line, text)| self.in_part(line) == false && heading_words(text).is_some_and(|words| words.starts_with(&wanted)) == true)
+            self.lines.iter().enumerate().any(|(line, text)| self.in_part(line) == false && heading_words(text).is_some_and(|words| words.starts_with(&wanted)) == true)
         })
     }
 

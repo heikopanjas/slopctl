@@ -298,11 +298,7 @@ pub(super) fn apply_main(tracker: &mut FileTracker, target: &Path, plan: &MainPl
 /// Returns an error if the file cannot be written
 pub(super) fn apply_sync(tracker: &mut FileTracker, target: &Path, sync: &PartSync) -> Result<()>
 {
-    sync.content
-        .as_deref()
-        .map_or(Ok(()), |content| write_file_with_mkdir(target, content))
-        .map(|()| tracker.set_parts(target, sync.parts.clone()))
-        .map_err(anyhow::Error::from)
+    sync.content.as_deref().map_or(Ok(()), |content| write_file_with_mkdir(target, content)).map(|()| tracker.set_parts(target, sync.parts.clone())).map_err(anyhow::Error::from)
 }
 
 /// Prints what happens to AGENTS.md, done or (`dry_run`) planned: the whole file written, or the parts of a sync
@@ -366,19 +362,14 @@ pub(super) fn sync_skips(sync: &PartSync, target: &Path, workspace: &Path) -> Ve
             let reason = match action
             {
                 | PartAction::KeepEdited => "you edited it; 'slopctl diff' shows the template, --force replaces or removes it",
-                | PartAction::KeepUnfenced =>
-                    "a copy without fence lines is in the file; 'slopctl diff' shows the template, delete the copy or put the fence lines around it",
+                | PartAction::KeepUnfenced => "a copy without fence lines is in the file; 'slopctl diff' shows the template, delete the copy or put the fence lines around it",
                 | PartAction::LeaveDeleted => "you removed it; --force restores it",
                 | _ => return None
             };
             Some(format!("{}: section '{}' (skipped - {})", file.yellow(), key, reason))
         })
         .collect();
-    skips.extend(
-        sync.no_section
-            .iter()
-            .map(|(key, section)| format!("{}: section '{}' (skipped - the file has no <!-- {{{}}} --> marker for it)", file.yellow(), key, section))
-    );
+    skips.extend(sync.no_section.iter().map(|(key, section)| format!("{}: section '{}' (skipped - the file has no <!-- {{{}}} --> marker for it)", file.yellow(), key, section)));
     skips
 }
 

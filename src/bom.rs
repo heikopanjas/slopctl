@@ -64,9 +64,7 @@ fn deserialize_agent_sections<'de, D: serde::Deserializer<'de>>(deserializer: D)
     let sections: HashMap<String, AgentSection> = HashMap::deserialize(deserializer)?;
     Ok(sections
         .into_iter()
-        .map(|(name, section)| {
-            (name, AgentConfig { instructions: section.instructions, prompts: section.prompts, skills: section.skills, directories: section.directories })
-        })
+        .map(|(name, section)| (name, AgentConfig { instructions: section.instructions, prompts: section.prompts, skills: section.skills, directories: section.directories }))
         .collect())
 }
 
@@ -127,8 +125,7 @@ pub struct MainConfig
 /// The skill name is derived from the last path component of `source` (which
 /// must match the SKILL.md `name` frontmatter per the agentskills.io spec).
 /// The optional `target` field overrides the default install directory:
-/// - Absent or `"$workspace"`: placement decides (`crate::placement`): the shared skill directories for top-level and language skills, the agent's own skill dir for
-///   agent skills
+/// - Absent or `"$workspace"`: placement decides (`crate::placement`): the shared skill directories for top-level and language skills, the agent's own skill dir for agent skills
 /// - Any full path (e.g. `"$workspace/.agents/skills"`): resolved as-is
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -326,9 +323,7 @@ pub fn resolve_language_files(lang: &str, config: &TemplateConfig) -> Result<Vec
         if entry.target.starts_with("$instructions") == false &&
             let Some(previous_source) = seen_targets.insert(&entry.target, &entry.source)
         {
-            return Err(anyhow::anyhow!(
-                "Duplicate target '{}' in language '{}': '{}' and '{}' both write to the same file", entry.target, lang, previous_source, entry.source
-            ));
+            return Err(anyhow::anyhow!("Duplicate target '{}' in language '{}': '{}' and '{}' both write to the same file", entry.target, lang, previous_source, entry.source));
         }
     }
 
@@ -504,14 +499,10 @@ pub fn require_supported_version(version: u32) -> Result<()>
     require!(
         version != 1,
         Err(anyhow::anyhow!(
-            "V1 templates are no longer supported. Point templates.uri at a V5 catalog, or remove it with 'slopctl config --delete templates.uri' to use the \
-             built-in starter catalog"
+            "V1 templates are no longer supported. Point templates.uri at a V5 catalog, or remove it with 'slopctl config --delete templates.uri' to use the built-in starter catalog"
         ))
     );
-    require!(
-        SUPPORTED_VERSIONS.contains(&version) == true,
-        Err(anyhow::anyhow!("Unsupported template version: {}. Please update slopctl to the latest version.", version))
-    );
+    require!(SUPPORTED_VERSIONS.contains(&version) == true, Err(anyhow::anyhow!("Unsupported template version: {}. Please update slopctl to the latest version.", version)));
     Ok(())
 }
 

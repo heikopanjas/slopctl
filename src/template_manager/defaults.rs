@@ -54,8 +54,7 @@ impl CatalogFile
                 let commit = git::clone_shallow(source.uri, source.git_ref, checkout.path())?;
                 self.read_below(checkout.path(), source.path).map(|content| (content, Some(commit)))
             }),
-            | SourceKind::Archive =>
-                github.download_archive(source.uri).and_then(|(_archive, root)| self.read_below(&root, source.path)).map(|content| (content, None)),
+            | SourceKind::Archive => github.download_archive(source.uri).and_then(|(_archive, root)| self.read_below(&root, source.path)).map(|content| (content, None)),
             | SourceKind::GitHubTree => github_tree_url(source.uri)
                 .and_then(|parsed| github.download_text(&github.raw_file_url(&parsed, self.file_name)))
                 .map(|content| (content, None))
@@ -234,7 +233,6 @@ pub(crate) struct DefaultsCommand
     pub(crate) list:    fn(&TemplateManager) -> Result<()>
 }
 
-pub(crate) const AGENTS_COMMAND: DefaultsCommand =
-    DefaultsCommand { command: "agents", label: "agent defaults", catalog: &AGENT_CATALOG, list: TemplateManager::list_agents };
+pub(crate) const AGENTS_COMMAND: DefaultsCommand = DefaultsCommand { command: "agents", label: "agent defaults", catalog: &AGENT_CATALOG, list: TemplateManager::list_agents };
 
 #[cfg(test)] mod tests;

@@ -107,8 +107,7 @@ const LAYER_KEY_PREFIX: &str = "templates.layers.";
 const LAYER_FIELDS: [&str; 3] = ["uri", "ref", "path"];
 
 /// Every single-value config key, in display order
-const SCALAR_KEYS: [&str; 9] =
-    ["templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "mission"];
+const SCALAR_KEYS: [&str; 9] = ["templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "mission"];
 
 /// Config sections whose `uri` can carry a `ref` and a `path` from the same scope
 const SOURCE_SECTIONS: [&str; 2] = ["templates", "agents"];
@@ -292,10 +291,7 @@ impl Config
         let duplicate = parse_layer_key(key).filter(|(id, _)| other_scope.templates.layers.iter().any(|layer| layer.id == *id) == true);
         require!(
             duplicate.is_none() == true,
-            Err(anyhow::anyhow!(
-                "Template layer '{}' is already defined in the other configuration scope; layer ids must be unique",
-                duplicate.map(|(id, _)| id).unwrap_or_default()
-            ))
+            Err(anyhow::anyhow!("Template layer '{}' is already defined in the other configuration scope; layer ids must be unique", duplicate.map(|(id, _)| id).unwrap_or_default()))
         );
         Ok(())
     }
@@ -423,11 +419,7 @@ impl Config
 fn retired_key(key: &str) -> Option<anyhow::Error>
 {
     let section = key.split('.').next().filter(|section| RETIRED_SECTIONS.contains(section) == true)?;
-    Some(anyhow::anyhow!(
-        "'{}' belongs to the '{}' section, which was retired in v27.0.0 with 'slopctl merge' and the model catalog; slopctl no longer calls an LLM",
-        key,
-        section
-    ))
+    Some(anyhow::anyhow!("'{}' belongs to the '{}' section, which was retired in v27.0.0 with 'slopctl merge' and the model catalog; slopctl no longer calls an LLM", key, section))
 }
 
 /// A catalog source resolved from config (see [`EffectiveConfig::configured_source`])

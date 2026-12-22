@@ -3,10 +3,10 @@ use tempfile::TempDir;
 use super::*;
 
 const SHIPPED_TEMPLATES: &str = "version: 5\nagents:\n  bogus: {}\nlanguages: {}\n";
-const SHIPPED_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
-                                $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
-const FAKE_OVERLAY: &str = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: \
-                            false\ninstructions:\n  - source: instructions.md\n    target: $workspace/FAKE.md\nskills:\n  - source: skills/helper/\n";
+const SHIPPED_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: $workspace/.bogus/skills\n    \
+                                reads_cross_client_skills: true\n";
+const FAKE_OVERLAY: &str = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: false\ninstructions:\n  - source: \
+                            instructions.md\n    target: $workspace/FAKE.md\nskills:\n  - source: skills/helper/\n";
 
 fn shipped_cache() -> TempDir
 {

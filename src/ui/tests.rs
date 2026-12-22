@@ -52,10 +52,7 @@ fn test_stdout_methods_write_marked_lines()
     ui.dry_run_complete();
     ui.cancelled();
 
-    assert_eq!(
-        captured.out.text(),
-        "plain\nTitle:\n\n→ info\n✓ ok\n! warn\n✗ fail\n○ skipped\n  ● entry\n\n✓ Dry run complete. No files were modified.\n✗ Operation cancelled\n"
-    );
+    assert_eq!(captured.out.text(), "plain\nTitle:\n\n→ info\n✓ ok\n! warn\n✗ fail\n○ skipped\n  ● entry\n\n✓ Dry run complete. No files were modified.\n✗ Operation cancelled\n");
     assert!(captured.err.raw().is_empty() == true, "stdout methods never write to stderr");
     assert_eq!(captured.out.raw().lines().nth(1), Some("Title:".bold().to_string().as_str()), "headings are bold");
     assert_eq!(captured.out.raw().lines().nth(3), Some(format!("{} info", "→".blue()).as_str()), "marks keep their color");

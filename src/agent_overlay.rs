@@ -100,14 +100,7 @@ struct AgentOverlayFile
 pub fn load_effective_catalogs(config_dir: &Path, global_dir: Option<&Path>, workspace: &Path) -> Result<EffectiveCatalogs>
 {
     let layers = EffectiveConfig::configured_layers(global_dir, workspace)?;
-    load_effective_catalogs_from(
-        config_dir,
-        global_overlay_root(global_dir).as_deref(),
-        &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR),
-        &layers,
-        false,
-        Vec::new()
-    )
+    load_effective_catalogs_from(config_dir, global_overlay_root(global_dir).as_deref(), &workspace.join(SLOPCTL_DIR).join(AGENT_OVERLAY_DIR), &layers, false, Vec::new())
 }
 
 /// Like [`load_effective_catalogs`], but a missing shipped catalog file counts as empty
@@ -316,14 +309,10 @@ impl EffectiveCatalogs
     {
         match (self.in_templates(agent), self.in_defaults(agent))
         {
-            | (true, false) => Err(anyhow::anyhow!(
-                "Agent '{}' is defined in templates.yml but missing from agent-defaults.yml.\nRun 'slopctl agents --update' to refresh the agent catalog.",
-                agent
-            )),
-            | (false, true) => Err(anyhow::anyhow!(
-                "Agent '{}' is defined in agent-defaults.yml but missing from templates.yml.\nRun 'slopctl templates --update' to refresh the templates.",
-                agent
-            )),
+            | (true, false) =>
+                Err(anyhow::anyhow!("Agent '{}' is defined in templates.yml but missing from agent-defaults.yml.\nRun 'slopctl agents --update' to refresh the agent catalog.", agent)),
+            | (false, true) =>
+                Err(anyhow::anyhow!("Agent '{}' is defined in agent-defaults.yml but missing from templates.yml.\nRun 'slopctl templates --update' to refresh the templates.", agent)),
             | (true, true) | (false, false) => Ok(())
         }
     }
@@ -337,10 +326,7 @@ impl EffectiveCatalogs
     pub fn require_known_agent(&self, agent: &str) -> Result<()>
     {
         self.require_agent_consistent(agent)?;
-        require!(
-            self.in_templates(agent) == true,
-            Err(anyhow::anyhow!("Agent '{}' not found in templates.yml.\nAvailable agents: {}", agent, self.available_agents().join(", ")))
-        );
+        require!(self.in_templates(agent) == true, Err(anyhow::anyhow!("Agent '{}' not found in templates.yml.\nAvailable agents: {}", agent, self.available_agents().join(", "))));
         Ok(())
     }
 
@@ -353,11 +339,7 @@ impl EffectiveCatalogs
     {
         require!(
             self.templates.languages.contains_key(lang) == true,
-            Err(anyhow::anyhow!(
-                "Language '{}' not found in templates.yml.\nAvailable languages: {}",
-                lang,
-                crate::utils::sorted_keys(&self.templates.languages).join(", ")
-            ))
+            Err(anyhow::anyhow!("Language '{}' not found in templates.yml.\nAvailable languages: {}", lang, crate::utils::sorted_keys(&self.templates.languages).join(", ")))
         );
         Ok(())
     }

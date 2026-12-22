@@ -196,9 +196,7 @@ impl GitHub
         let api = format!("{}/repos/{}/{}/commits?sha={}&path={}&per_page=1", self.api_base, url.owner, url.repo, url.branch, url.path);
         self.get_bytes_with_retry(&api, Some("application/vnd.github+json"))
             .and_then(|bytes| serde_json::from_slice::<Vec<CommitRef>>(&bytes).map_err(anyhow::Error::from))
-            .and_then(|commits| {
-                commits.into_iter().next().map(|commit| commit.sha).ok_or_else(|| anyhow::anyhow!("no commit on {} touches '{}'", url.branch, url.path))
-            })
+            .and_then(|commits| commits.into_iter().next().map(|commit| commit.sha).ok_or_else(|| anyhow::anyhow!("no commit on {} touches '{}'", url.branch, url.path)))
     }
 
     /// Downloads a UTF-8 text file

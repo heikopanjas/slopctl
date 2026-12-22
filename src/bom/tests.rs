@@ -152,10 +152,7 @@ fn test_resolve_includes_shared_group() -> anyhow::Result<()>
 {
     let mut config = minimal_config();
     let mut shared = HashMap::new();
-    shared.insert(
-        "shared-build".to_string(),
-        make_shared(vec![make_mapping("shared-build.md", "$instructions"), make_mapping("shared.gitignore", "$workspace/.gitignore")])
-    );
+    shared.insert("shared-build".to_string(), make_shared(vec![make_mapping("shared-build.md", "$instructions"), make_mapping("shared.gitignore", "$workspace/.gitignore")]));
     config.shared = shared;
 
     config.languages.insert("Rust++".to_string(), make_lang(vec!["shared-build".to_string()], vec![make_mapping("rpp.md", "$instructions")]));
@@ -174,9 +171,7 @@ fn test_resolve_includes_shared_group() -> anyhow::Result<()>
 fn test_resolve_includes_another_language() -> anyhow::Result<()>
 {
     let mut config = minimal_config();
-    config
-        .languages
-        .insert("Rust++".to_string(), make_lang(vec![], vec![make_mapping("rpp.md", "$instructions"), make_mapping("rpp.ini", "$workspace/.editorconfig")]));
+    config.languages.insert("Rust++".to_string(), make_lang(vec![], vec![make_mapping("rpp.md", "$instructions"), make_mapping("rpp.ini", "$workspace/.editorconfig")]));
     config.languages.insert("CppScript".to_string(), make_lang(vec!["Rust++".to_string()], vec![make_mapping("cppscript.md", "$instructions")]));
 
     let files = resolve_language_files("CppScript", &config)?;
@@ -219,9 +214,7 @@ fn test_resolve_mixed_shared_and_language_includes() -> anyhow::Result<()>
     config.shared = shared;
 
     config.languages.insert("Rust++".to_string(), make_lang(vec![], vec![make_mapping("rpp.md", "$instructions")]));
-    config
-        .languages
-        .insert("CppScript".to_string(), make_lang(vec!["shared-build".to_string(), "Rust++".to_string()], vec![make_mapping("extension.md", "$instructions")]));
+    config.languages.insert("CppScript".to_string(), make_lang(vec!["shared-build".to_string(), "Rust++".to_string()], vec![make_mapping("extension.md", "$instructions")]));
 
     let files = resolve_language_files("CppScript", &config)?;
     assert_eq!(files.len(), 3);
@@ -933,8 +926,7 @@ fn test_templates_yml_rejects_unknown_keys_everywhere()
 #[test]
 fn test_name_conflicts_reports_ambiguous_and_reserved_names() -> anyhow::Result<()>
 {
-    let config: TemplateConfig =
-        serde_yaml::from_str("version: 5\nshared:\n  cmake: {}\nlanguages:\n  cmake: {}\n  none: {}\n  Rust++: {}\nagents:\n  all: {}\n  bogus: {}\n")?;
+    let config: TemplateConfig = serde_yaml::from_str("version: 5\nshared:\n  cmake: {}\nlanguages:\n  cmake: {}\n  none: {}\n  Rust++: {}\nagents:\n  all: {}\n  bogus: {}\n")?;
     assert_eq!(name_conflicts(&config), vec![
         "'all' is reserved and cannot name a language or agent".to_string(),
         "'cmake' is both a shared group and a language; an include cannot tell them apart".to_string(),

@@ -177,11 +177,7 @@ impl FileMetadata
     /// The owners left once `released` are released, languages first
     pub fn remaining_owners(&self, released: &[(Owner, String)]) -> Vec<String>
     {
-        Owner::ALL
-            .iter()
-            .flat_map(|kind| self.owners(*kind).iter().filter(move |owner| released.iter().any(|(k, n)| k == kind && n == *owner) == false))
-            .cloned()
-            .collect()
+        Owner::ALL.iter().flat_map(|kind| self.owners(*kind).iter().filter(move |owner| released.iter().any(|(k, n)| k == kind && n == *owner) == false)).cloned().collect()
     }
 
     /// Returns true when this entry has `name` among its owners of `kind`.

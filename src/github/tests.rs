@@ -292,8 +292,7 @@ fn test_download_github_file_requests_the_raw_url() -> anyhow::Result<()>
 fn test_repo_tarball_cache_downloads_each_repository_once() -> anyhow::Result<()>
 {
     let mut server = mockito::Server::new();
-    let tarball =
-        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"skill")).expect(1).create();
+    let tarball = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"skill")).expect(1).create();
     let github = crate::test_support::mock_github(&server);
     let key = RepoTarballKey { owner: "user".into(), repo: "repo".into(), branch: "main".into() };
     let mut cache = RepoTarballCache::default();

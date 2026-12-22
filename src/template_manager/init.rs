@@ -73,11 +73,10 @@ impl TemplateManager
             let agent_new = options.agent.is_some_and(|agent| tracker.get_installed_agents().iter().any(|installed| installed == agent) == false);
             if lang_new == false && agent_new == false
             {
-                let requested: Vec<String> =
-                    options.agent.map(|agent| format!("agent '{}'", agent)).into_iter().chain(options.lang.map(|lang| format!("language '{}'", lang))).collect();
+                let requested: Vec<String> = options.agent.map(|agent| format!("agent '{}'", agent)).into_iter().chain(options.lang.map(|lang| format!("language '{}'", lang))).collect();
                 return Err(anyhow::anyhow!(
-                    "Workspace is already initialized with {}.\nUse 'slopctl update' to refresh templates, 'slopctl diff' to see template changes in customized \
-                     files, or --force to reinstall.",
+                    "Workspace is already initialized with {}.\nUse 'slopctl update' to refresh templates, 'slopctl diff' to see template changes in customized files, or --force to \
+                     reinstall.",
                     requested.join(" and ")
                 ));
             }
@@ -114,8 +113,7 @@ impl TemplateManager
     }
 
     fn preflight_installation(
-        &self, ctx: &TemplateContext, skip_agents_md: bool, options: &UpdateOptions, files_to_copy: &[ResolvedFile], directories: &[PathBuf],
-        file_tracker: &FileTracker
+        &self, ctx: &TemplateContext, skip_agents_md: bool, options: &UpdateOptions, files_to_copy: &[ResolvedFile], directories: &[PathBuf], file_tracker: &FileTracker
     ) -> Result<PreflightPlan>
     {
         let mut conflicts = Vec::new();
@@ -144,12 +142,7 @@ impl TemplateManager
         {
             if let Some(previous_source) = seen_targets.insert(entry.target.clone(), entry.source.as_path())
             {
-                conflicts.push(format!(
-                    "duplicate target '{}': '{}' and '{}' both write to the same file",
-                    entry.target.display(),
-                    previous_source.display(),
-                    entry.source.display()
-                ));
+                conflicts.push(format!("duplicate target '{}': '{}' and '{}' both write to the same file", entry.target.display(), previous_source.display(), entry.source.display()));
                 continue;
             }
 
@@ -203,8 +196,7 @@ impl TemplateManager
         let tracker = FileTracker::open(&self.workspace, &self.ui, self.now);
         let installed_languages = tracker.as_ref().map(FileTracker::get_installed_languages).unwrap_or_default();
         let installed_agents = tracker.as_ref().map(FileTracker::get_installed_agents).unwrap_or_default();
-        let resolved =
-            engine.resolve_all_files_with(&UpdateOptions { installed_languages: &installed_languages, installed_agents: &installed_agents, ..*options }, catalogs)?;
+        let resolved = engine.resolve_all_files_with(&UpdateOptions { installed_languages: &installed_languages, installed_agents: &installed_agents, ..*options }, catalogs)?;
         let ctx = &resolved.context;
         let mut file_tracker = tracker?;
 
@@ -254,9 +246,7 @@ impl TemplateManager
                 resolved
                     .directories
                     .iter()
-                    .try_for_each(|dir_path| {
-                        fs::create_dir_all(dir_path).map(|()| self.ui.item(Mark::Ok, &format!("{} (directory)", dir_path.display().to_string().yellow())))
-                    })
+                    .try_for_each(|dir_path| fs::create_dir_all(dir_path).map(|()| self.ui.item(Mark::Ok, &format!("{} (directory)", dir_path.display().to_string().yellow()))))
                     .map_err(anyhow::Error::from)
             })
             .and_then(|()| self.copy_files_with_tracking(&resolved.files, &preflight, &mut file_tracker, ctx.template_version));
@@ -290,10 +280,7 @@ impl TemplateManager
     /// * `options` - Update options containing force and dry_run settings
     /// * `preflight` - The planned action for every resolved file
     /// * `reconcile` - Skill copies that are no longer placed
-    fn show_dry_run_files(
-        &self, resolved: &ResolvedFiles, skip_agents_md: bool, options: &UpdateOptions, preflight: &PreflightPlan, reconcile: &RefreshPlan,
-        main_sync: Option<&PartSync>
-    )
+    fn show_dry_run_files(&self, resolved: &ResolvedFiles, skip_agents_md: bool, options: &UpdateOptions, preflight: &PreflightPlan, reconcile: &RefreshPlan, main_sync: Option<&PartSync>)
     {
         let (ctx, files_to_copy, directories) = (&resolved.context, &resolved.files, &resolved.directories);
         self.ui.blank();
@@ -382,9 +369,7 @@ impl TemplateManager
     /// # Errors
     ///
     /// Returns an error if file operations fail
-    fn handle_main_template(
-        &self, ctx: &TemplateContext, options: &UpdateOptions, skip_agents_md: bool, main_sync: Option<PartSync>, file_tracker: &mut FileTracker
-    ) -> Result<()>
+    fn handle_main_template(&self, ctx: &TemplateContext, options: &UpdateOptions, skip_agents_md: bool, main_sync: Option<PartSync>, file_tracker: &mut FileTracker) -> Result<()>
     {
         if crate::utils::is_symlink(&ctx.target) == true
         {
@@ -450,8 +435,7 @@ impl TemplateManager
     /// # Errors
     ///
     /// Returns an error if file operations fail
-    fn copy_files_with_tracking(&self, files_to_copy: &[ResolvedFile], preflight: &PreflightPlan, file_tracker: &mut FileTracker, template_version: u32)
-    -> Result<()>
+    fn copy_files_with_tracking(&self, files_to_copy: &[ResolvedFile], preflight: &PreflightPlan, file_tracker: &mut FileTracker, template_version: u32) -> Result<()>
     {
         self.ui.info("Copying templates to target directories");
 
@@ -466,10 +450,7 @@ impl TemplateManager
                 // Keep the user's version and the original tracker SHA, and record the new owners, so the
                 // file counts as installed for them (decision with user, v27.0.0); 'slopctl diff' shows what changed.
                 file_tracker.add_owners(target, &entry.provenance);
-                self.ui.item(
-                    Mark::Skip,
-                    &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes)", target.display().to_string().yellow())
-                );
+                self.ui.item(Mark::Skip, &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes)", target.display().to_string().yellow()));
             }
             else if planned.kind == PlannedFileActionKind::SkipUntracked
             {
@@ -485,10 +466,7 @@ impl TemplateManager
             {
                 // Never write a changelog-marker file here; 'slopctl update' refreshes the
                 // part above the marker without touching the user-owned log below it.
-                self.ui.item(
-                    Mark::Skip,
-                    &format!("{} (skipped - changelog log preserved; 'slopctl update' refreshes the part above the marker)", target.display().to_string().yellow())
-                );
+                self.ui.item(Mark::Skip, &format!("{} (skipped - changelog log preserved; 'slopctl update' refreshes the part above the marker)", target.display().to_string().yellow()));
             }
             else
             {

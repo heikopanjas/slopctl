@@ -15,12 +15,5 @@ static CLIENT: OnceLock<Client> = OnceLock::new();
 /// Panics if the TLS backend cannot be initialized, which leaves no way to make any request.
 pub(crate) fn client() -> &'static Client
 {
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .user_agent("slopctl")
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(300))
-            .build()
-            .expect("failed to build HTTP client")
-    })
+    CLIENT.get_or_init(|| Client::builder().user_agent("slopctl").connect_timeout(Duration::from_secs(30)).timeout(Duration::from_secs(300)).build().expect("failed to build HTTP client"))
 }

@@ -149,10 +149,7 @@ impl TemplateManager
         // A target holding a user log gets only its header refreshed, whether selected as a file or as
         // part of a skill; the target decides, as everywhere else (SPEC-17, SPEC-52). Links are gone already.
         let logs: Vec<PathBuf> = selected.keys().filter(|target| template_engine::is_changelog_protected(target) == true).cloned().collect();
-        let heads = logs
-            .iter()
-            .filter_map(|target| selected.remove(target).map(|entry| changelog::plan_head(&tracker, target, &entry.source, force)))
-            .collect::<Result<Vec<HeadSync>>>();
+        let heads = logs.iter().filter_map(|target| selected.remove(target).map(|entry| changelog::plan_head(&tracker, target, &entry.source, force))).collect::<Result<Vec<HeadSync>>>();
         // Copies of the selected skills that the full placement no longer contains are stale (SPEC 10.2).
         // Planning a header reads files that were just found readable; it shares the resolution's error path.
         let (heads, desired) = heads.and_then(|heads| self.resolve_workspace_sets(&catalogs, &tracker, None, None, None).map(|sets| (heads, target_set(&sets))))?;
@@ -174,10 +171,7 @@ impl TemplateManager
         }
 
         blocked.extend(
-            heads
-                .iter()
-                .filter(|head| head.action == PartAction::KeepEdited)
-                .map(|head| format!("{} (the part above the changelog marker)", display_path(&head.target, workspace)))
+            heads.iter().filter(|head| head.action == PartAction::KeepEdited).map(|head| format!("{} (the part above the changelog marker)", display_path(&head.target, workspace)))
         );
         if blocked.is_empty() == false
         {
@@ -310,9 +304,7 @@ impl TemplateManager
             // Only the owners of skill copies or recorded parts changed: record them, unless this is a dry run.
             return if (owners_changed == true || main_changes == true || heads_change == true) && dry_run == false
             {
-                agents_md::apply_main(&mut tracker, &ctx.target, &main, config.version)
-                    .and_then(|()| apply_heads(&self.ui, &mut tracker, &heads, workspace))
-                    .and_then(|()| tracker.save())
+                agents_md::apply_main(&mut tracker, &ctx.target, &main, config.version).and_then(|()| apply_heads(&self.ui, &mut tracker, &heads, workspace)).and_then(|()| tracker.save())
             }
             else
             {
@@ -409,28 +401,19 @@ impl SkipReport
         }
         for path in &self.modified
         {
-            ui.item(
-                Mark::Skip,
-                &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes, --force takes them)", path.yellow())
-            );
+            ui.item(Mark::Skip, &format!("{} (skipped - local modifications preserved; 'slopctl diff' shows the template changes, --force takes them)", path.yellow()));
         }
         for path in &self.changelog
         {
             ui.item(
                 Mark::Skip,
-                &format!(
-                    "{} (skipped - the part above the changelog marker differs from the template; 'slopctl diff' shows how, --force replaces it and keeps the log)",
-                    path.yellow()
-                )
+                &format!("{} (skipped - the part above the changelog marker differs from the template; 'slopctl diff' shows how, --force replaces it and keeps the log)", path.yellow())
             );
         }
         // Not "local modifications": slopctl never installed these (SPEC-35).
         for path in &self.untracked
         {
-            ui.item(
-                Mark::Skip,
-                &format!("{} (skipped - exists but not installed by slopctl; 'slopctl diff' shows how it differs, --force replaces it)", path.yellow())
-            );
+            ui.item(Mark::Skip, &format!("{} (skipped - exists but not installed by slopctl; 'slopctl diff' shows how it differs, --force replaces it)", path.yellow()));
         }
         for path in &self.linked
         {
@@ -465,9 +448,8 @@ pub(super) struct RefreshPlan<'a>
 /// # Errors
 ///
 /// Returns an error if a source or target cannot be hashed, or a directory is in the way
-pub(super) fn plan_refresh<'a>(
-    tracker: &FileTracker, workspace: &Path, candidates: &'a BTreeMap<PathBuf, &'a ResolvedFile>, stale: &'a [PathBuf], force: bool
-) -> Result<RefreshPlan<'a>>
+pub(super) fn plan_refresh<'a>(tracker: &FileTracker, workspace: &Path, candidates: &'a BTreeMap<PathBuf, &'a ResolvedFile>, stale: &'a [PathBuf], force: bool)
+-> Result<RefreshPlan<'a>>
 {
     let mut plan = RefreshPlan {
         to_refresh:      Vec::new(),
@@ -542,9 +524,7 @@ pub(super) fn report_dry_run(ui: &Ui, to_refresh: &[(&PathBuf, &ResolvedFile)], 
 ///
 /// Returns the first error: a target that cannot be written or hashed, a stale file that cannot be
 /// deleted, or a tracker that cannot be saved
-pub(super) fn apply_refresh(
-    ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]
-) -> Result<()>
+pub(super) fn apply_refresh(ui: &Ui, tracker: &mut FileTracker, workspace: &Path, version: u32, to_refresh: &[(&PathBuf, &ResolvedFile)], stale: &[&PathBuf]) -> Result<()>
 {
     let applied = refresh_files(ui, tracker, workspace, version, to_refresh, stale);
     let saved = tracker.save();

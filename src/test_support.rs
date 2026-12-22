@@ -303,8 +303,7 @@ pub(crate) fn setup_toplevel_skill_routing_config(config_dir: &std::path::Path, 
     use std::fs;
     let agents_yaml = agents.iter().map(|a| format!("  {}: {{}}", a)).collect::<Vec<_>>().join("\n");
     let yaml = format!(
-        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n{}\nlanguages: {{}}\nskills:\n  - source: 'skills/{}'\nintegration: \
-         {{}}\n",
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n{}\nlanguages: {{}}\nskills:\n  - source: 'skills/{}'\nintegration: {{}}\n",
         agents_yaml, skill_source_name
     );
     fs::write(config_dir.join("templates.yml"), yaml)?;
@@ -323,8 +322,8 @@ pub(crate) fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agent
         .map(|(name, reads_cross_client_skills, skill_dir_override)| {
             let skill = skill_dir_override.map(|d| format!("'{d}'")).unwrap_or_else(|| format!("'$workspace/.{name}/skills'"));
             format!(
-                "  - name: {name}\n    markers:\n      - .{name}\n    prompt_dir: '$workspace/.{name}/prompts'\n    skill_dir: {skill}\n    \
-                 reads_cross_client_skills: {reads_cross_client_skills}\n"
+                "  - name: {name}\n    markers:\n      - .{name}\n    prompt_dir: '$workspace/.{name}/prompts'\n    skill_dir: {skill}\n    reads_cross_client_skills: \
+                 {reads_cross_client_skills}\n"
             )
         })
         .collect::<Vec<_>>()

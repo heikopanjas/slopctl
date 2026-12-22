@@ -102,8 +102,8 @@ fn test_apply_layers_adds_skill_and_language_without_dropping_baseline()
     let fixture = Fixture::new();
     let spec = fixture.layer(
         "fake-layer",
-        "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/fake-review\n  Mojo++:\n    files:\n      - source: m.md\n        \
-         target: '$instructions'\n"
+        "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/fake-review\n  Mojo++:\n    files:\n      - source: m.md\n        target: \
+         '$instructions'\n"
     );
     let (templates, _, systems) = fixture.apply(&[spec], false).unwrap();
 
@@ -118,12 +118,11 @@ fn test_apply_layers_adds_skill_and_language_without_dropping_baseline()
 fn test_apply_layers_fragments_append_or_replace_by_relative_source()
 {
     let fixture = Fixture::new();
-    let spec =
-            fixture.layer(
-                "fake-layer",
-                "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    files:\n      - source: rpp-hint.md\n        target: '$instructions'\n      - source: \
-                 extra.md\n        target: '$instructions'\n      - source: other.toml\n        target: '$workspace/.rpp.toml'\n"
-            );
+    let spec = fixture.layer(
+        "fake-layer",
+        "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    files:\n      - source: rpp-hint.md\n        target: '$instructions'\n      - source: extra.md\n        target: \
+         '$instructions'\n      - source: other.toml\n        target: '$workspace/.rpp.toml'\n"
+    );
     let (templates, _, systems) = fixture.apply(&[spec], false).unwrap();
 
     let dir = layer_cache_dir(&fixture.config_dir, "fake-layer");
@@ -177,8 +176,7 @@ fn test_apply_layers_validation_errors()
     let wrong_version = fixture.layer("fake-layer", "version: 4\nid: fake-layer\n");
     assert!(fixture.apply(&[wrong_version], false).unwrap_err().to_string().contains("version 4") == true);
 
-    let url_file =
-        fixture.layer("fake-layer", "version: 5\nid: fake-layer\nmission:\n  - source: 'https://github.com/bogus/x/tree/main/m.md'\n    target: '$instructions'\n");
+    let url_file = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nmission:\n  - source: 'https://github.com/bogus/x/tree/main/m.md'\n    target: '$instructions'\n");
     assert!(fixture.apply(&[url_file], false).unwrap_err().to_string().contains("only supported for skills") == true);
 
     let escaping = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nmission:\n  - source: '../secret.md'\n    target: '$instructions'\n");
@@ -209,8 +207,8 @@ fn test_apply_layers_merges_agent_defaults_by_name()
     let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nagents:\n  fake: {}\n");
     fs::write(
         layer_cache_dir(&fixture.config_dir, "fake-layer").join(AGENT_DEFAULTS_FILE),
-        "version: 2\nagents:\n  - name: fake\n    markers: [.fake]\n    prompt_dir: $workspace/.fake/prompts\n    skill_dir: $workspace/.fake/skills\n    \
-         reads_cross_client_skills: true\n"
+        "version: 2\nagents:\n  - name: fake\n    markers: [.fake]\n    prompt_dir: $workspace/.fake/prompts\n    skill_dir: $workspace/.fake/skills\n    reads_cross_client_skills: \
+         true\n"
     )
     .unwrap();
 
@@ -335,8 +333,8 @@ fn test_apply_layers_records_a_replaced_main_template_and_agent_defaults() -> an
 {
     let fixture = Fixture::new();
     let spec = fixture.layer("fake-layer", "version: 5\nid: fake-layer\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n");
-    let defaults = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
-                    $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
+    let defaults = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: $workspace/.bogus/skills\n    \
+                    reads_cross_client_skills: true\n";
     fs::write(layer_cache_dir(&fixture.config_dir, "fake-layer").join(AGENT_DEFAULTS_FILE), defaults)?;
 
     let mut templates = crate::bom::TemplateConfig::load(&fixture.config_dir)?;

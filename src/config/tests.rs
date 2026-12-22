@@ -152,8 +152,8 @@ fn test_config_valid_keys()
 {
     let keys = Config::valid_keys();
     assert_eq!(keys, vec![
-        "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "templates.layers.<id>.uri", "templates.layers.<id>.ref",
-        "templates.layers.<id>.path", "agents.uri", "agents.fallbackUri", "agents.ref", "agents.path", "mission"
+        "templates.uri", "templates.fallbackUri", "templates.ref", "templates.path", "templates.layers.<id>.uri", "templates.layers.<id>.ref", "templates.layers.<id>.path", "agents.uri",
+        "agents.fallbackUri", "agents.ref", "agents.path", "mission"
     ]);
 }
 
