@@ -4,7 +4,7 @@ description: Rules for maintaining the append-only Recent Updates & Decisions lo
 license: MIT
 metadata:
   author: Heiko Panjas
-  version: "1.0"
+  version: "1.1"
 ---
 
 # Recent Updates & Decisions Log
@@ -23,7 +23,7 @@ here as a dated entry so future sessions (and humans) can reconstruct decisions 
 ## File Structure (CRITICAL)
 
 - `UPDATES.md` contains a title, a short intro, and a `<!-- {changelog} -->` marker line
-- **Everything below the marker is the user-owned log** - slopctl never overwrites it during init or merge
+- **Everything below the marker is the user-owned log** - slopctl never writes it
 - **NEVER modify, move, or remove the marker line or any content above it**
 - New entries go **directly below the marker**, newest first
 
@@ -67,7 +67,6 @@ Add an entry (without being asked) whenever any of these happen:
 ## Safety Notes
 
 - slopctl preserves the log automatically: `init` and `update` create `UPDATES.md` when it
-  is missing but never overwrite it, under any flag, and `merge` only touches the content
-  above the marker
-- `slopctl update --file UPDATES.md` on an existing log is refused; use `slopctl merge` to
-  bring in template changes above the marker
+  is missing and never write below the marker, under any flag
+- `slopctl update` refreshes the title and intro above the marker while they are unedited;
+  edited ones are kept and reported, and `slopctl update --force` replaces only them

@@ -158,9 +158,8 @@ fn test_collect_duplicate_target_issues_no_dups() -> anyhow::Result<()>
 {
     let data_dir = tempfile::TempDir::new()?;
 
-    let yaml =
-        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus:\n    instructions:\n      - source: instructions.md\n        \
-         target: '$workspace/.bogus/instructions.md'\nlanguages: {}\n";
+    let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus:\n    instructions:\n      - source: instructions.md\n        target: \
+                '$workspace/.bogus/instructions.md'\nlanguages: {}\n";
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
     let config = crate::bom::TemplateConfig::load(data_dir.path())?;
 
@@ -195,8 +194,7 @@ fn test_collect_duplicate_target_issues_rejects_same_language_duplicate() -> any
 
     let yaml = concat!(
         "version: 5\n", "main:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\n", "agents: {}\n", "languages:\n", "  Rust++:\n", "    files:\n",
-        "      - source: rpp-editor-config.ini\n        target: '$workspace/.editorconfig'\n",
-        "      - source: rpp-editor-config-alt.ini\n        target: '$workspace/.editorconfig'\n"
+        "      - source: rpp-editor-config.ini\n        target: '$workspace/.editorconfig'\n", "      - source: rpp-editor-config-alt.ini\n        target: '$workspace/.editorconfig'\n"
     );
     fs::write(data_dir.path().join("templates.yml"), yaml)?;
     let config = crate::bom::TemplateConfig::load(data_dir.path())?;
@@ -227,8 +225,8 @@ fn test_collect_duplicate_target_issues_instructions_exempt() -> anyhow::Result<
 }
 
 const CATALOG_TEMPLATES: &str = "version: 5\nagents:\n  bogus:\n    instructions:\n      - source: bogus.md\n        target: $workspace/BOGUS.md\nlanguages: {}\n";
-const CATALOG_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
-                                $workspace/.bogus/skills\n    reads_cross_client_skills: true\n";
+const CATALOG_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: $workspace/.bogus/skills\n    \
+                                reads_cross_client_skills: true\n";
 
 /// Writes shipped catalogs plus an optional `fake` workspace overlay and loads the effective catalogs
 fn catalogs_with_overlay(templates: &str, overlay: Option<&str>) -> anyhow::Result<(tempfile::TempDir, tempfile::TempDir, EffectiveCatalogs)>
@@ -249,8 +247,8 @@ fn catalogs_with_overlay(templates: &str, overlay: Option<&str>) -> anyhow::Resu
     Ok((data_dir, workspace, catalogs))
 }
 
-const FAKE_AGENT: &str = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: \
-                          true\ninstructions:\n  - source: fake.md\n    target: $workspace/FAKE.md\n";
+const FAKE_AGENT: &str = "markers: [.fake]\nprompt_dir: $workspace/.fake/prompts\nskill_dir: $workspace/.fake/skills\nreads_cross_client_skills: true\ninstructions:\n  - source: \
+                          fake.md\n    target: $workspace/FAKE.md\n";
 
 #[test]
 fn test_verify_catalogs_consistent_no_issues() -> anyhow::Result<()>
@@ -304,11 +302,7 @@ fn test_verify_overlay_target_collides_with_shipped_reports_duplicate() -> anyho
 fn test_freshness_of_an_archive_source_compares_the_hash_of_its_catalog() -> anyhow::Result<()>
 {
     let mut server = mockito::Server::new();
-    let archive = server
-        .mock("GET", "/starter.tar.gz")
-        .with_body(crate::test_support::tarball(&[("starter/templates/templates.yml", b"version: 5\nlanguages: {}\n")]))
-        .expect(2)
-        .create();
+    let archive = server.mock("GET", "/starter.tar.gz").with_body(crate::test_support::tarball(&[("starter/templates/templates.yml", b"version: 5\nlanguages: {}\n")])).expect(2).create();
     let data_dir = tempfile::TempDir::new()?;
     let mut manager = crate::test_support::manager(data_dir.path().to_path_buf());
     manager.github = crate::test_support::mock_github(&server);

@@ -213,11 +213,7 @@ impl TemplateManager
             (unmerged, Mark::Fail, format!("file{} with unmerged template marker", plural(unmerged, "", "s"))),
             (unrecorded, Mark::Fail, format!("file{} with unrecorded owners", plural(unrecorded, "", "s"))),
             (modified, Mark::Warn, format!("modified file{} (no automatic fix available)", plural(modified, "", "s"))),
-            (
-                orphaned,
-                Mark::Warn,
-                format!("orphaned file{} (remove with 'slopctl remove --source <id>', '--lang' or '--agent', or delete manually)", plural(orphaned, "", "s"))
-            ),
+            (orphaned, Mark::Warn, format!("orphaned file{} (remove with 'slopctl remove --source <id>', '--lang' or '--agent', or delete manually)", plural(orphaned, "", "s"))),
             (fences, Mark::Warn, format!("broken fragment fence{} (no automatic fix available; repair the fence lines by hand)", plural(fences, "", "s")))
         ];
 
@@ -241,11 +237,8 @@ impl TemplateManager
     {
         let workspace = &self.workspace;
         let rel = |path: &Path| display_path(path, workspace).yellow().to_string();
-        let missing: Vec<(&Path, MissingFix)> = issues
-            .iter()
-            .filter(|issue| matches!(issue.kind, IssueKind::MissingFile))
-            .map(|issue| (issue.path.as_path(), plan_missing(tracker, &issue.path, view)))
-            .collect();
+        let missing: Vec<(&Path, MissingFix)> =
+            issues.iter().filter(|issue| matches!(issue.kind, IssueKind::MissingFile)).map(|issue| (issue.path.as_path(), plan_missing(tracker, &issue.path, view))).collect();
         let unmerged: Vec<&Path> = issues.iter().filter(|issue| matches!(issue.kind, IssueKind::UnmergedTemplate)).map(|issue| issue.path.as_path()).collect();
         let owners: Vec<(&Path, &Provenance)> = issues
             .iter()
@@ -306,8 +299,7 @@ impl TemplateManager
     }
 
     /// Applies the planned fixes to the disk and the tracker; stops at the first failure
-    fn apply_fixes(&self, tracker: &mut FileTracker, missing: &[(&Path, MissingFix)], owners: &[(&Path, &Provenance)], unmerged: &[&Path], version: u32)
-    -> Result<()>
+    fn apply_fixes(&self, tracker: &mut FileTracker, missing: &[(&Path, MissingFix)], owners: &[(&Path, &Provenance)], unmerged: &[&Path], version: u32) -> Result<()>
     {
         let rel = |path: &Path| display_path(path, &self.workspace).yellow().to_string();
         for (path, fix) in missing
@@ -352,10 +344,7 @@ impl TemplateManager
         // Loading, resolving and a duplicate target all skip the check; they share one error path.
         let resolved = self.catalogs().and_then(|catalogs| {
             self.resolve_workspace_sets(&catalogs, tracker, None, None, None)
-                .and_then(|sets| {
-                    candidates_of(&sets)
-                        .map(|candidates| candidates.into_iter().map(|(target, entry)| (target, (entry.source.clone(), entry.provenance.clone()))).collect())
-                })
+                .and_then(|sets| candidates_of(&sets).map(|candidates| candidates.into_iter().map(|(target, entry)| (target, (entry.source.clone(), entry.provenance.clone()))).collect()))
                 .map(|provided| CatalogView { catalogs, provided })
         });
         resolved.inspect_err(|e| self.ui.warn(&format!("Skipping template catalog check: {}", e))).ok()
@@ -375,6 +364,16 @@ impl TemplateManager
         if backup.exists() == true
         {
             notices.push(format!("Backup: {} (an unreadable tracker was set aside; review it and delete it)", display_path(&backup, workspace).yellow()));
+        }
+
+        // An AGENTS.md without a tracker entry is the user's file: no part of it is ever synced.
+        let agents_md = workspace.join(template_engine::AGENTS_MD);
+        if agents_md.is_file() == true && tracker.get_metadata(&agents_md).is_none() == true
+        {
+            notices.push(format!(
+                "{}: not installed by slopctl, so 'slopctl update' leaves it alone; 'slopctl init --force' replaces it with a fresh assembly",
+                display_path(&agents_md, workspace).yellow()
+            ));
         }
 
         match EffectiveConfig::configured_layers(self.global_dir.as_deref(), workspace)
@@ -402,22 +401,13 @@ impl TemplateManager
             let installed_agents = tracker.get_installed_agents();
             for lang in tracker.get_installed_languages().into_iter().filter(|lang| config.languages.contains_key(lang) == false)
             {
-                notices.push(format!(
-                    "Language '{}' is installed, but the catalog no longer has it; 'slopctl remove --lang {}' removes its files",
-                    lang.yellow(),
-                    lang
-                ));
+                notices.push(format!("Language '{}' is installed, but the catalog no longer has it; 'slopctl remove --lang {}' removes its files", lang.yellow(), lang));
             }
             for agent in installed_agents.iter().filter(|agent| config.agents.contains_key(*agent) == false)
             {
-                notices.push(format!(
-                    "Agent '{}' is installed, but the catalog no longer has it; 'slopctl remove --agent {}' removes its files",
-                    agent.yellow(),
-                    agent
-                ));
+                notices.push(format!("Agent '{}' is installed, but the catalog no longer has it; 'slopctl remove --agent {}' removes its files", agent.yellow(), agent));
             }
-            for agent in
-                agent_defaults::detect_agents_by_markers(&view.catalogs.agents, workspace).into_iter().filter(|agent| installed_agents.contains(agent) == false)
+            for agent in agent_defaults::detect_agents_by_markers(&view.catalogs.agents, workspace).into_iter().filter(|agent| installed_agents.contains(agent) == false)
             {
                 notices.push(format!("Agent '{}' is detected but not installed; 'slopctl init --agent {}' installs it", agent.yellow(), agent));
             }
@@ -453,8 +443,7 @@ impl TemplateManager
             {
                 | FileStatus::Deleted => ("✗".red().to_string(), "Missing: ", Some(IssueKind::MissingFile)),
                 // Main files and changelog-marker files are expected to diverge from their template (user-owned content).
-                | FileStatus::Modified if metadata.category == "main" || template_engine::file_contains_changelog_marker(&path) == true =>
-                    ("✓".green().to_string(), "OK:      ", None),
+                | FileStatus::Modified if metadata.category == "main" || template_engine::file_contains_changelog_marker(&path) == true => ("✓".green().to_string(), "OK:      ", None),
                 | FileStatus::Modified => ("!".yellow().to_string(), "Modified:", Some(IssueKind::ModifiedFile)),
                 | FileStatus::Unmodified if unmerged == true => ("✗".red().to_string(), "Unmerged:", Some(IssueKind::UnmergedTemplate)),
                 // `get_entries` lists tracked files only, so `NotTracked` cannot occur here.
@@ -467,12 +456,7 @@ impl TemplateManager
             // A key that is an absolute path was installed outside the workspace (SPEC-25).
             let outside = rel_path.is_absolute() == true && matches!(status, FileStatus::Deleted) == false;
             issues.extend(outside.then(|| DoctorIssue { kind: IssueKind::OutsideWorkspace, path: path.clone() }));
-            issues.extend(
-                main_content
-                    .iter()
-                    .flat_map(|content| parts::parse(content).problems)
-                    .map(|problem| DoctorIssue { kind: IssueKind::BrokenFence(problem), path: path.clone() })
-            );
+            issues.extend(main_content.iter().flat_map(|content| parts::parse(content).problems).map(|problem| DoctorIssue { kind: IssueKind::BrokenFence(problem), path: path.clone() }));
             issues.extend(kind.map(|kind| DoctorIssue { kind, path }));
         }
 

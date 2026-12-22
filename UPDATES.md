@@ -4,6 +4,38 @@ This file is the append-only log of slopctl project decisions and notable change
 
 <!-- {changelog} -->
 
+### 2026-12-22 (v27.0.2, 187-column line width)
+
+- decided with user: the agreed line width is 187 columns, as in the
+  starter since v25.3.2; this repository had kept 167 since then, which
+  broke the rule that its `.rustfmt.toml` stays byte-identical to
+  `starter/templates/rust-format-instructions.toml`
+- `.rustfmt.toml` is the starter file again, and the whole codebase is
+  reformatted with it (mechanical, no behavior change)
+- AGENTS.md states 187 for `max_width` and one-line signatures, matching
+  the installed `rust-coding-conventions` skill
+- version bump: 27.0.1 to 27.0.2 (PATCH - formatting only)
+
+### 2026-12-22 (v27.0.1, extended headings and untracked AGENTS.md)
+
+- fixed: on the first `update` of an AGENTS.md from before the fences,
+  a section whose heading the user had extended (`## Commit Protocol`
+  to `## Commit Protocol (CRITICAL)`) was inserted a second time, since
+  the unfenced copy was recognized by exact line equality; headings now
+  match by their leading words, ignoring level, case, emphasis and
+  punctuation (`parts::heading_words`); reproduced in a clean workspace
+- fixed: an untracked AGENTS.md got the generic skip line promising
+  that `slopctl diff` shows it and `--force` replaces it, though neither
+  acts on AGENTS.md as a whole; `agents_md::MainSkip` gives untracked,
+  linked and changelog-marked AGENTS.md files accurate lines
+- `doctor` notes an AGENTS.md without a tracker entry, which `update`
+  never syncs
+- this repository's AGENTS.md has no tracker entry since commit
+  `e2efae2` dropped it as a registration leftover; decided with user to
+  keep it hand-maintained rather than let slopctl take it over; the
+  `## GitHub Workflow` section was added by hand
+- version bump: 27.0.0 to 27.0.1 (PATCH - bug fixes)
+
 ### 2026-12-22 (v27.0.0, merge, doctor --smart and the model catalog retired)
 
 - phase 5 of `docs/MERGE-RETIREMENT-PLAN.md`: slopctl no longer calls an

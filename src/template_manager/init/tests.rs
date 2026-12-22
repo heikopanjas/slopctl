@@ -178,9 +178,7 @@ fn test_update_accepts_known_language() -> anyhow::Result<()>
     Ok(())
 }
 
-fn preflight_toplevel_cross_client_skill(
-    existing_content: &str, tracked_sha: Option<String>, source_content: &str
-) -> anyhow::Result<(PreflightPlan, Vec<ResolvedFile>)>
+fn preflight_toplevel_cross_client_skill(existing_content: &str, tracked_sha: Option<String>, source_content: &str) -> anyhow::Result<(PreflightPlan, Vec<ResolvedFile>)>
 {
     let workspace = tempfile::TempDir::new()?;
     let config_dir = tempfile::TempDir::new()?;
@@ -276,11 +274,8 @@ fn test_preflight_untracked_file_identical_to_template_is_recorded() -> anyhow::
 {
     let (plan, files) = preflight_toplevel_cross_client_skill("# Skill", None, "# Skill")?;
 
-    let skill_action = plan
-        .files
-        .iter()
-        .find(|action| files[action.index].target.ends_with(".agents/skills/git-workflow/SKILL.md"))
-        .ok_or_else(|| anyhow::anyhow!("skill must be planned"))?;
+    let skill_action =
+        plan.files.iter().find(|action| files[action.index].target.ends_with(".agents/skills/git-workflow/SKILL.md")).ok_or_else(|| anyhow::anyhow!("skill must be planned"))?;
     assert_eq!(skill_action.kind, PlannedFileActionKind::RefreshTracker, "an untracked copy of the template is recorded, not copied or rejected");
     Ok(())
 }

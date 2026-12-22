@@ -115,6 +115,17 @@ fn test_document_finds_unfenced_text_and_headings_outside_parts()
 }
 
 #[test]
+fn test_has_unfenced_heading_matches_extended_headings_by_their_leading_words()
+{
+    let document = Document::new("## **Commit Protocol (CRITICAL)**\n### semantic-versioning protocol\n## GitHub Actions\n#\n");
+    assert!(document.has_unfenced_heading("## Commit Protocol\nAsk first.") == true, "an extended heading is the same section");
+    assert!(document.has_unfenced_heading("# Semantic Versioning") == true, "level, case and punctuation do not matter");
+    assert!(document.has_unfenced_heading("## Git\nUse git.") == false, "GitHub is no copy of Git");
+    assert!(document.has_unfenced_heading("## Commit Protocol Details") == false, "the file heading must start with every word");
+    assert!(document.has_unfenced_heading("##\n## Commit Protocol") == false, "an empty first heading matches nothing");
+}
+
+#[test]
 fn test_document_anchors_new_parts_after_the_last_kept_part_of_their_section()
 {
     let document = Document::new(DOCUMENT);

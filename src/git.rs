@@ -70,11 +70,7 @@ pub fn remote_commit(uri: &str, git_ref: Option<&str>) -> Result<String>
     let mut command = Command::new("git");
     command.args(["ls-remote", "--", uri, git_ref.unwrap_or("HEAD")]);
     let stdout = run(command, &format!("ls-remote {}", uri))?;
-    stdout
-        .lines()
-        .find_map(|line| line.split_whitespace().next())
-        .map(str::to_string)
-        .ok_or_else(|| anyhow::anyhow!("Ref '{}' not found in {}", git_ref.unwrap_or("HEAD"), uri))
+    stdout.lines().find_map(|line| line.split_whitespace().next()).map(str::to_string).ok_or_else(|| anyhow::anyhow!("Ref '{}' not found in {}", git_ref.unwrap_or("HEAD"), uri))
 }
 
 /// Runs a git command and returns its stdout, turning a missing binary or a failure into a clear error

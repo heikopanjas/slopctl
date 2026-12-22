@@ -104,8 +104,7 @@ impl InstallConflict
         {
             | Self::Directory => format!("target '{}' exists as a directory", target.display()),
             | Self::Untracked => format!(
-                "target '{}' already exists, was not installed by slopctl, and differs from the template; 'slopctl diff' shows how, move it aside, or replace it \
-                 with --force",
+                "target '{}' already exists, was not installed by slopctl, and differs from the template; 'slopctl diff' shows how, move it aside, or replace it with --force",
                 target.display()
             ),
             | Self::OwnedElsewhere => format!(

@@ -151,8 +151,35 @@ pub(super) enum MainPlan
     Write(String),
     /// Edited: sync slopctl's parts
     Sync(PartSync),
-    /// Left alone: not installed by slopctl, a symbolic link, or a changelog file
-    Skip(RefreshBucket)
+    /// Left alone as a whole
+    Skip(MainSkip)
+}
+
+/// Why `update` leaves AGENTS.md alone as a whole
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MainSkip
+{
+    /// slopctl did not install it (no tracker entry), so it is the user's file
+    Untracked,
+    /// A symbolic link, never written through (SPEC-49)
+    Symlink,
+    /// It holds a changelog marker on a line of its own
+    Changelog
+}
+
+impl MainSkip
+{
+    /// The skip line for AGENTS.md at `target`; it promises only what `diff` and `--force` do for AGENTS.md
+    pub(super) fn line(self, target: &Path, workspace: &Path) -> String
+    {
+        let reason = match self
+        {
+            | Self::Untracked => "not installed by slopctl, so slopctl leaves it alone; 'slopctl init --force' replaces it with a fresh assembly",
+            | Self::Symlink => "a symbolic link; slopctl never writes through it",
+            | Self::Changelog => "it holds a changelog marker, so slopctl leaves it alone"
+        };
+        format!("{} (skipped - {})", display_path(target, workspace).yellow(), reason)
+    }
 }
 
 impl MainPlan
@@ -204,7 +231,9 @@ impl TemplateManager
                     | RefreshBucket::SkipModified => fs::read_to_string(&ctx.target)
                         .map(|content| MainPlan::Sync(plan_sync(&content, &recorded_parts(tracker, &ctx.target), &main_fragments(ctx, mission), force, false)))
                         .map_err(anyhow::Error::from),
-                    | skip @ (RefreshBucket::SkipChangelog | RefreshBucket::SkipUntracked | RefreshBucket::SkipSymlink) => Ok(MainPlan::Skip(skip))
+                    | RefreshBucket::SkipUntracked => Ok(MainPlan::Skip(MainSkip::Untracked)),
+                    | RefreshBucket::SkipSymlink => Ok(MainPlan::Skip(MainSkip::Symlink)),
+                    | RefreshBucket::SkipChangelog => Ok(MainPlan::Skip(MainSkip::Changelog))
                 })
         })
     }
@@ -269,11 +298,7 @@ pub(super) fn apply_main(tracker: &mut FileTracker, target: &Path, plan: &MainPl
 /// Returns an error if the file cannot be written
 pub(super) fn apply_sync(tracker: &mut FileTracker, target: &Path, sync: &PartSync) -> Result<()>
 {
-    sync.content
-        .as_deref()
-        .map_or(Ok(()), |content| write_file_with_mkdir(target, content))
-        .map(|()| tracker.set_parts(target, sync.parts.clone()))
-        .map_err(anyhow::Error::from)
+    sync.content.as_deref().map_or(Ok(()), |content| write_file_with_mkdir(target, content)).map(|()| tracker.set_parts(target, sync.parts.clone())).map_err(anyhow::Error::from)
 }
 
 /// Prints what happens to AGENTS.md, done or (`dry_run`) planned: the whole file written, or the parts of a sync
@@ -337,19 +362,14 @@ pub(super) fn sync_skips(sync: &PartSync, target: &Path, workspace: &Path) -> Ve
             let reason = match action
             {
                 | PartAction::KeepEdited => "you edited it; 'slopctl diff' shows the template, --force replaces or removes it",
-                | PartAction::KeepUnfenced =>
-                    "a copy without fence lines is in the file; 'slopctl diff' shows the template, delete the copy or put the fence lines around it",
+                | PartAction::KeepUnfenced => "a copy without fence lines is in the file; 'slopctl diff' shows the template, delete the copy or put the fence lines around it",
                 | PartAction::LeaveDeleted => "you removed it; --force restores it",
                 | _ => return None
             };
             Some(format!("{}: section '{}' (skipped - {})", file.yellow(), key, reason))
         })
         .collect();
-    skips.extend(
-        sync.no_section
-            .iter()
-            .map(|(key, section)| format!("{}: section '{}' (skipped - the file has no <!-- {{{}}} --> marker for it)", file.yellow(), key, section))
-    );
+    skips.extend(sync.no_section.iter().map(|(key, section)| format!("{}: section '{}' (skipped - the file has no <!-- {{{}}} --> marker for it)", file.yellow(), key, section)));
     skips
 }
 

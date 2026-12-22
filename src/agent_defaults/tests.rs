@@ -100,8 +100,7 @@ agents:
 fn test_parse_agent_catalog_rejects_absolute_marker()
 {
     #[cfg(windows)]
-    let marker_path =
-        std::env::var_os("TEMP").or_else(|| std::env::var_os("TMP")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("slopctl-invalid-marker");
+    let marker_path = std::env::var_os("TEMP").or_else(|| std::env::var_os("TMP")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("slopctl-invalid-marker");
     #[cfg(not(windows))]
     let marker_path = PathBuf::from("/tmp/invalid");
     let marker = marker_path.to_string_lossy().replace('\'', "''");
@@ -404,9 +403,9 @@ fn test_workspace_skill_search_dirs_dedupe_the_cross_client_dir() -> anyhow::Res
     let dir = tempfile::TempDir::new()?;
     let workspace = dir.path();
     let catalog = parse_agent_catalog(
-        "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    skill_dir: '$workspace/.agents/skills'\n    reads_cross_client_skills: false\n  - name: \
-         fake\n    markers: [.fake]\n    skill_dir: '$workspace/.agents/skills'\n    reads_cross_client_skills: true\n  - name: idle\n    markers: [.idle]\n    \
-         skill_dir: '$workspace/.idle/skills'\n    reads_cross_client_skills: false\n"
+        "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    skill_dir: '$workspace/.agents/skills'\n    reads_cross_client_skills: false\n  - name: fake\n    markers: \
+         [.fake]\n    skill_dir: '$workspace/.agents/skills'\n    reads_cross_client_skills: true\n  - name: idle\n    markers: [.idle]\n    skill_dir: '$workspace/.idle/skills'\n    \
+         reads_cross_client_skills: false\n"
     )?;
     std::fs::create_dir(workspace.join(".bogus"))?;
 
@@ -440,13 +439,9 @@ fn test_catalog_rejects_every_userprofile_path()
 #[test]
 fn test_prompt_dir_is_optional_and_the_catalog_needs_version_2() -> anyhow::Result<()>
 {
-    let catalog = parse_agent_catalog(
-        "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    skill_dir: '$workspace/.bogus/skills'\n    reads_cross_client_skills: true\n"
-    )?;
+    let catalog = parse_agent_catalog("version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    skill_dir: '$workspace/.bogus/skills'\n    reads_cross_client_skills: true\n")?;
     assert_eq!(get_prompt_dir_from_catalog(&catalog, "bogus"), None, "an agent without a workspace prompt directory has none");
-    let v1 = parse_agent_catalog(
-        "version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    skill_dir: '$workspace/.bogus/skills'\n    reads_cross_client_skills: true\n"
-    );
+    let v1 = parse_agent_catalog("version: 1\nagents:\n  - name: bogus\n    markers: [.bogus]\n    skill_dir: '$workspace/.bogus/skills'\n    reads_cross_client_skills: true\n");
     assert!(v1.is_err_and(|e| e.to_string().contains("unsupported agent defaults version: 1 (this slopctl reads version 2")) == true);
     Ok(())
 }

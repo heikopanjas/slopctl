@@ -1,15 +1,14 @@
 use super::*;
 
 /// `native` reads only its own skill dir, `cross` reads `.agents/skills`, `shared` uses `.agents/skills` as its own dir
-const AGENTS: &str = "version: 2\nagents:\n  - name: native\n    markers: [.native]\n    skill_dir: '$workspace/.native/skills'\n    reads_cross_client_skills: \
-                      false\n  - name: cross\n    markers: [.cross]\n    skill_dir: '$workspace/.cross/skills'\n    reads_cross_client_skills: true\n  - name: \
-                      shared\n    markers: [.shared]\n    skill_dir: '$workspace/.agents/skills'\n    reads_cross_client_skills: true\n  - name: twin\n    markers: \
-                      [.twin]\n    skill_dir: '$workspace/.native/skills'\n    reads_cross_client_skills: false\n";
+const AGENTS: &str =
+    "version: 2\nagents:\n  - name: native\n    markers: [.native]\n    skill_dir: '$workspace/.native/skills'\n    reads_cross_client_skills: false\n  - name: cross\n    markers: \
+     [.cross]\n    skill_dir: '$workspace/.cross/skills'\n    reads_cross_client_skills: true\n  - name: shared\n    markers: [.shared]\n    skill_dir: '$workspace/.agents/skills'\n    \
+     reads_cross_client_skills: true\n  - name: twin\n    markers: [.twin]\n    skill_dir: '$workspace/.native/skills'\n    reads_cross_client_skills: false\n";
 
-const CATALOG: &str = "version: 5\nagents:\n  native:\n    skills:\n      - source: skills/native-only\n  cross:\n    skills:\n      - source: agents/cross/top\n  \
-                       shared: {}\n  ghost:\n    skills:\n      - source: skills/ghost-skill\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/rpp\n      \
-                       - source: skills/top\n  CppScript:\n    skills:\n      - source: skills/rpp\n      - source: skills/pinned\n        target: \
-                       '$workspace/.pinned'\nskills:\n  - source: skills/top\n";
+const CATALOG: &str = "version: 5\nagents:\n  native:\n    skills:\n      - source: skills/native-only\n  cross:\n    skills:\n      - source: agents/cross/top\n  shared: {}\n  \
+                       ghost:\n    skills:\n      - source: skills/ghost-skill\nlanguages:\n  Rust++:\n    skills:\n      - source: skills/rpp\n      - source: skills/top\n  \
+                       CppScript:\n    skills:\n      - source: skills/rpp\n      - source: skills/pinned\n        target: '$workspace/.pinned'\nskills:\n  - source: skills/top\n";
 
 /// One placed copy: directory relative to the workspace, skill name, lang owners, agent owners
 type Placed = (String, String, Vec<String>, Vec<String>);
@@ -91,8 +90,5 @@ fn test_placement_skips_unknown_languages_and_agents_without_a_skill_dir()
 #[test]
 fn test_placement_puts_one_copy_into_a_directory_two_agents_share()
 {
-    assert_eq!(
-        place(&[], &["native", "twin"]).ok(),
-        Some(vec![entry(".native/skills", "native-only", &[], &["native"]), entry(".native/skills", "top", &[], &["native", "twin"])])
-    );
+    assert_eq!(place(&[], &["native", "twin"]).ok(), Some(vec![entry(".native/skills", "native-only", &[], &["native"]), entry(".native/skills", "top", &[], &["native", "twin"])]));
 }

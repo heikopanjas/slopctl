@@ -105,11 +105,7 @@ fn main_changes(plan: &MainPlan, target: &Path, fragments: &[MainFragment], work
 /// Formats one change as a unified diff from the workspace to the template
 fn unified(change: &Change) -> String
 {
-    TextDiff::from_lines(&change.current, &change.template)
-        .unified_diff()
-        .context_radius(3)
-        .header(&format!("a/{}", change.label), &format!("b/{}", change.label))
-        .to_string()
+    TextDiff::from_lines(&change.current, &change.template).unified_diff().context_radius(3).header(&format!("a/{}", change.label), &format!("b/{}", change.label)).to_string()
 }
 
 impl TemplateManager
@@ -128,8 +124,7 @@ impl TemplateManager
     /// or a file cannot be read
     pub fn diff(&self, paths: &[String], name_only: bool) -> Result<()>
     {
-        let (catalogs, tracker) =
-            self.require_global_templates().and_then(|()| self.catalogs()).and_then(|catalogs| self.open_tracker(false).map(|tracker| (catalogs, tracker)))?;
+        let (catalogs, tracker) = self.require_global_templates().and_then(|()| self.catalogs()).and_then(|catalogs| self.open_tracker(false).map(|tracker| (catalogs, tracker)))?;
         let changes = self
             .resolve_workspace_sets(&catalogs, &tracker, None, None, None)
             .and_then(|sets| self.mission(None, true).map(|mission| (sets, mission)))
@@ -163,20 +158,12 @@ impl TemplateManager
         let candidates = candidates_of(sets)?;
         let selected: Vec<PathBuf> = paths.iter().map(|path| normalize_path(&workspace.join(path))).collect();
         let main_target = normalize_path(&ctx.target);
-        let unknown: Vec<String> = paths
-            .iter()
-            .zip(&selected)
-            .filter(|(_, path)| **path != main_target && candidates.contains_key(*path) == false)
-            .map(|(path, _)| format!("'{}'", path))
-            .collect();
-        require!(
-            unknown.is_empty() == true,
-            Err(anyhow::anyhow!("No template provides {}; 'slopctl status --verbose' lists the files slopctl manages", unknown.join(", ")))
-        );
+        let unknown: Vec<String> =
+            paths.iter().zip(&selected).filter(|(_, path)| **path != main_target && candidates.contains_key(*path) == false).map(|(path, _)| format!("'{}'", path)).collect();
+        require!(unknown.is_empty() == true, Err(anyhow::anyhow!("No template provides {}; 'slopctl status --verbose' lists the files slopctl manages", unknown.join(", "))));
 
         let wanted = |target: &Path| (selected.is_empty() == true || selected.iter().any(|path| path == target) == true) && crate::utils::is_symlink(target) == false;
-        let main = wanted(&main_target)
-            .then(|| self.plan_main(ctx, tracker, mission, true).and_then(|plan| main_changes(&plan, &ctx.target, &main_fragments(ctx, mission), workspace)));
+        let main = wanted(&main_target).then(|| self.plan_main(ctx, tracker, mission, true).and_then(|plan| main_changes(&plan, &ctx.target, &main_fragments(ctx, mission), workspace)));
         let files = candidates.iter().filter(|(target, _)| wanted(target) == true).map(|(target, entry)| file_change(target, entry, workspace));
         Ok(main.into_iter().chain(files).collect::<Result<Vec<Vec<Change>>>>()?.into_iter().flatten().collect())
     }

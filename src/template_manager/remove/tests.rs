@@ -17,8 +17,8 @@ fn write_synthetic_agent_defaults(config_dir: &std::path::Path, agents: &[(&str,
             let userprofile = userprofile_skill_dir.map(|dir| format!("    userprofile_skill_dir: '{dir}'\n")).unwrap_or_default();
             let skill = skill_dir_override.map(|d| format!("'{d}'")).unwrap_or_else(|| format!("'$workspace/.{name}/skills'"));
             format!(
-                "  - name: {name}\n    markers:\n      - .{name}\n    prompt_dir: '$workspace/.{name}/prompts'\n    skill_dir: {skill}\n{userprofile}    \
-                 reads_cross_client_skills: {reads_cross_client_skills}\n"
+                "  - name: {name}\n    markers:\n      - .{name}\n    prompt_dir: '$workspace/.{name}/prompts'\n    skill_dir: {skill}\n{userprofile}    reads_cross_client_skills: \
+                 {reads_cross_client_skills}\n"
             )
         })
         .collect::<Vec<_>>()
@@ -1173,8 +1173,7 @@ fn test_remove_reports_a_tracker_it_cannot_save_after_releasing_owners() -> anyh
     {
         fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
     }
-    let remove =
-        crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path()).remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
+    let remove = crate::test_support::manager_in(data_dir.path().to_path_buf(), workspace.path()).remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
     let purge = crate::test_support::manager_in(data_dir.path().to_path_buf(), purge_workspace.path()).remove_purge(true, false, &mut crate::utils::AssumeYes);
     for file in &tracker_files
     {

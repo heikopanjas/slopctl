@@ -111,10 +111,7 @@ mission:
         // ── AGENTS.md source with marker + insertion points ──────────────
         fs::write(
             d.join("AGENTS.md"),
-            format!(
-                "{}\n# Project\n\n<!-- {{preamble}} -->\n\n<!-- {{mission}} -->\n\n<!-- {{principles}} -->\n\n<!-- {{languages}} -->\n\n<!-- {{integration}} -->\n",
-                TEMPLATE_MARKER
-            )
+            format!("{}\n# Project\n\n<!-- {{preamble}} -->\n\n<!-- {{mission}} -->\n\n<!-- {{principles}} -->\n\n<!-- {{languages}} -->\n\n<!-- {{integration}} -->\n", TEMPLATE_MARKER)
         )?;
 
         // ── agent-defaults.yml ───────────────────────────────────────────
@@ -500,10 +497,8 @@ fn test_init_second_lang_blocks_conflicting_shared_file() -> anyhow::Result<()>
     let templates_path = fixture.config_dir.path().join("templates.yml");
     let templates = fs::read_to_string(&templates_path)?;
     let updated = templates.replace(
-        "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: shared-gitignore\n        target: \
-         '$workspace/.gitignore'",
-        "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: cppscript-gitignore\n        target: \
-         '$workspace/.gitignore'"
+        "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: shared-gitignore\n        target: '$workspace/.gitignore'",
+        "      - source: cppscript-format.json\n        target: '$workspace/.cppscript-format'\n      - source: cppscript-gitignore\n        target: '$workspace/.gitignore'"
     );
     fs::write(&templates_path, updated)?;
 
@@ -711,8 +706,7 @@ fn test_doctor_records_owners_the_tracker_lacks_for_provided_files() -> anyhow::
     let out = captured.out.take().replace('\\', "/");
     for expected in [
         "Owners: .rpp.toml (its tracker entry does not record language 'Rust++' as an owner, so 'slopctl remove' would skip it)",
-        "Owners: .fake/commands/init-session.md (its tracker entry does not record agent 'fake' as an owner", "2 files with unrecorded owners",
-        "Run 'slopctl doctor --fix'"
+        "Owners: .fake/commands/init-session.md (its tracker entry does not record agent 'fake' as an owner", "2 files with unrecorded owners", "Run 'slopctl doctor --fix'"
     ]
     {
         assert!(out.contains(expected) == true, "missing '{}' in: {}", expected, out);
@@ -816,9 +810,8 @@ fn test_doctor_reports_workspace_level_findings() -> anyhow::Result<()>
     manager.doctor(false, false, true)?;
     let out = captured.out.text().replace('\\', "/");
     for expected in [
-        "Untracked: .rpp.toml", "Orphaned: ghost.md", "Outside: ", "Backup: .slopctl/tracker.yml.bak",
-        "Language 'Gone' is installed, but the catalog no longer has it", "Agent 'ghost' is installed, but the catalog no longer has it",
-        "Agent 'bogus' is detected but not installed; 'slopctl init --agent bogus' installs it"
+        "Untracked: .rpp.toml", "Orphaned: ghost.md", "Outside: ", "Backup: .slopctl/tracker.yml.bak", "Language 'Gone' is installed, but the catalog no longer has it",
+        "Agent 'ghost' is installed, but the catalog no longer has it", "Agent 'bogus' is detected but not installed; 'slopctl init --agent bogus' installs it"
     ]
     {
         assert!(out.contains(expected) == true, "missing '{}' in: {}", expected, out);
@@ -848,8 +841,7 @@ fn test_doctor_reports_unfetched_and_stale_layers() -> anyhow::Result<()>
     assert!(captured.out.take().contains("Template layer") == false, "a cached layer is no finding");
 
     let mut config = crate::Config::load_workspace(&cwd)?;
-    config.templates.layers =
-        vec![crate::config::LayerSpec { git_ref: Some("other".into()), ..fixture.spec() }, crate::config::LayerSpec { id: "unfetched".into(), ..fixture.spec() }];
+    config.templates.layers = vec![crate::config::LayerSpec { git_ref: Some("other".into()), ..fixture.spec() }, crate::config::LayerSpec { id: "unfetched".into(), ..fixture.spec() }];
     config.save_workspace(&cwd)?;
     manager.doctor(false, false, false)?;
     let out = captured.out.text();
@@ -941,10 +933,7 @@ fn test_status_after_remove_agent() -> anyhow::Result<()>
     fixture.remove_agent("fake")?;
 
     fixture.status()?;
-    assert!(
-        TemplateManager::is_workspace_initialized(workspace.path()) == true,
-        "workspace must still be initialized after agent removal (AGENTS.md + tracker remain)"
-    );
+    assert!(TemplateManager::is_workspace_initialized(workspace.path()) == true, "workspace must still be initialized after agent removal (AGENTS.md + tracker remain)");
 
     Ok(())
 }
@@ -1714,12 +1703,11 @@ fn test_update_full_creates_newly_catalogued_agent_file_for_installed_agent() ->
     let config_dir = fixture.config_dir.path();
     fs::write(config_dir.join("bogus/extra.md"), "# Bogus extra\n")?;
     let templates_yml = fs::read_to_string(config_dir.join("templates.yml"))?;
-    let updated =
-        templates_yml.replace(
-            "  bogus:\n    instructions:\n      - source: bogus/instructions.md\n        target: '$workspace/.bogus/instructions.md'\n",
-            "  bogus:\n    instructions:\n      - source: bogus/instructions.md\n        target: '$workspace/.bogus/instructions.md'\n      - source: \
-             bogus/extra.md\n        target: '$workspace/.bogus/extra.md'\n"
-        );
+    let updated = templates_yml.replace(
+        "  bogus:\n    instructions:\n      - source: bogus/instructions.md\n        target: '$workspace/.bogus/instructions.md'\n",
+        "  bogus:\n    instructions:\n      - source: bogus/instructions.md\n        target: '$workspace/.bogus/instructions.md'\n      - source: bogus/extra.md\n        target: \
+         '$workspace/.bogus/extra.md'\n"
+    );
     assert_ne!(updated, templates_yml, "test fixture must match the templates.yml bogus section verbatim");
     fs::write(config_dir.join("templates.yml"), updated)?;
 
@@ -1797,12 +1785,7 @@ fn simulate_merge_resync(workspace: &Path, target: &Path) -> anyhow::Result<()>
 {
     let sha = FileTracker::calculate_sha256(target)?;
     let mut tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;
-    tracker.record(target, sha, 5, &crate::file_tracker::Provenance {
-        lang:     Vec::new(),
-        agent:    Vec::new(),
-        category: "integration".to_string(),
-        origin:   None
-    });
+    tracker.record(target, sha, 5, &crate::file_tracker::Provenance { lang: Vec::new(), agent: Vec::new(), category: "integration".to_string(), origin: None });
     tracker.save()?;
     Ok(())
 }
@@ -1820,11 +1803,7 @@ fn simulate_merge(workspace: &Path, target: &Path, merged: &str, template: &Path
     tracker.save()?;
     // `merge` recorded the template SHA beside the merged one until v27.0.0.
     let path = workspace.join(".slopctl/tracker.yml");
-    let legacy = fs::read_to_string(&path)?.replacen(
-        &format!("original_sha: {}\n", installed_sha),
-        &format!("original_sha: {}\n    template_sha: {}\n", installed_sha, template_sha),
-        1
-    );
+    let legacy = fs::read_to_string(&path)?.replacen(&format!("original_sha: {}\n", installed_sha), &format!("original_sha: {}\n    template_sha: {}\n", installed_sha, template_sha), 1);
     fs::write(&path, legacy)?;
     Ok(())
 }
@@ -1884,8 +1863,8 @@ fn write_overlay_agent(workspace: &Path, instructions: &str) -> anyhow::Result<(
     fs::create_dir_all(dir.join("skills/helper"))?;
     fs::write(
         dir.join("agent.yml"),
-        "markers: [.overlayfake]\nprompt_dir: $workspace/.overlayfake/prompts\nskill_dir: $workspace/.overlayfake/skills\nreads_cross_client_skills: \
-         false\ninstructions:\n  - source: instructions.md\n    target: $workspace/.overlayfake/instructions.md\nskills:\n  - source: skills/helper/\n"
+        "markers: [.overlayfake]\nprompt_dir: $workspace/.overlayfake/prompts\nskill_dir: $workspace/.overlayfake/skills\nreads_cross_client_skills: false\ninstructions:\n  - source: \
+         instructions.md\n    target: $workspace/.overlayfake/instructions.md\nskills:\n  - source: skills/helper/\n"
     )?;
     fs::write(dir.join("instructions.md"), instructions)?;
     fs::write(dir.join("skills/helper/SKILL.md"), "---\nname: helper\ndescription: Overlay helper skill\n---\n\n# Helper\n")?;
@@ -2049,9 +2028,7 @@ fn test_init_skill_listed_in_language_and_top_level_installs_once() -> anyhow::R
 
     assert!(workspace.path().join(".agents/skills/git-workflow/SKILL.md").exists() == true);
     let tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    let meta = tracker
-        .get_metadata(&workspace.path().to_path_buf().join(".agents/skills/git-workflow/SKILL.md"))
-        .ok_or_else(|| anyhow::anyhow!("git-workflow must be tracked"))?;
+    let meta = tracker.get_metadata(&workspace.path().to_path_buf().join(".agents/skills/git-workflow/SKILL.md")).ok_or_else(|| anyhow::anyhow!("git-workflow must be tracked"))?;
     assert!(meta.has_lang("Rust++") == true);
 
     Ok(())
@@ -2193,8 +2170,8 @@ impl LayeredFixture
         let s = source.path();
         fs::write(
             s.join("templates.yml"),
-            "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    files:\n      - source: private-hint.md\n        target: '$instructions'\n    skills:\n      - \
-             source: skills/fake-review\n      - source: skills/rpp-coding-conventions\n"
+            "version: 5\nid: fake-layer\nlanguages:\n  Rust++:\n    files:\n      - source: private-hint.md\n        target: '$instructions'\n    skills:\n      - source: \
+             skills/fake-review\n      - source: skills/rpp-coding-conventions\n"
         )?;
         fs::write(s.join("private-hint.md"), "## Private Rust++ notes\n")?;
         for (skill, body) in [("fake-review", "# Fake review"), ("rpp-coding-conventions", "# Layer conventions")]
@@ -2543,12 +2520,8 @@ fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyh
 
     // Only a modified file is left from the baseline, and only one deleted file is still tracked.
     let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
-    let others: Vec<std::path::PathBuf> = tracker
-        .get_entries()
-        .into_iter()
-        .map(|(rel_path, _)| rel_path)
-        .filter(|rel_path| rel_path != Path::new(".rpp.toml") && rel_path != Path::new(".gitignore"))
-        .collect();
+    let others: Vec<std::path::PathBuf> =
+        tracker.get_entries().into_iter().map(|(rel_path, _)| rel_path).filter(|rel_path| rel_path != Path::new(".rpp.toml") && rel_path != Path::new(".gitignore")).collect();
     for rel_path in others
     {
         tracker.remove_entry(&workspace.join(rel_path));
@@ -2572,14 +2545,7 @@ fn test_remove_source_and_purge_report_workspaces_with_only_kept_files() -> anyh
     fs::remove_file(workspace.join("AGENTS.md"))?;
     fs::write(workspace.join("UPDATES.md"), format!("# Log\n{}\n", CHANGELOG_MARKER))?;
     let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
-    tracker.record_installation(
-        &workspace.join("UPDATES.md"),
-        "sha".into(),
-        5,
-        crate::file_tracker::LANG_NONE.into(),
-        crate::file_tracker::AGENT_ALL.into(),
-        "integration".into()
-    );
+    tracker.record_installation(&workspace.join("UPDATES.md"), "sha".into(), 5, crate::file_tracker::LANG_NONE.into(), crate::file_tracker::AGENT_ALL.into(), "integration".into());
     tracker.save()?;
     empty.manager().remove_purge(false, true, &mut no_answers())?;
     fs::remove_file(workspace.join("UPDATES.md"))?;
@@ -2608,18 +2574,13 @@ fn test_verify_reports_problems_in_the_baseline_catalog() -> anyhow::Result<()>
     let manager = fixture.manager();
 
     let error = manager
-        .verify_from(
-            Some(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())),
-            &crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy()),
-            false
-        )
+        .verify_from(Some(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())), &crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy()), false)
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(error.contains("Verification found") == true, "{}", error);
     assert!(
-        manager.verify_from(Some(&crate::CatalogSource::uri("https://github.com/owner")), &crate::CatalogSource::uri("https://github.com/owner"), false).is_err() ==
-            true,
+        manager.verify_from(Some(&crate::CatalogSource::uri("https://github.com/owner")), &crate::CatalogSource::uri("https://github.com/owner"), false).is_err() == true,
         "an unparsable GitHub source is only a warning, the catalog issues remain"
     );
     let url_with_path = crate::CatalogSource { path: Some("catalog"), ..crate::CatalogSource::uri("https://github.com/owner") };
@@ -2638,11 +2599,7 @@ fn test_verify_reports_problems_in_the_baseline_catalog() -> anyhow::Result<()>
     fs::write(&catalog, "version: [broken")?;
     assert!(
         manager
-            .verify_from(
-                Some(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())),
-                &crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy()),
-                false
-            )
+            .verify_from(Some(&crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy())), &crate::CatalogSource::uri(&fixture.config_dir.path().to_string_lossy()), false)
             .is_err() ==
             true
     );
@@ -2730,19 +2687,15 @@ fn test_verify_checks_template_layers_and_lists_overrides() -> anyhow::Result<()
 fn test_verify_compares_a_git_baseline_by_commit() -> anyhow::Result<()>
 {
     let origin = tempfile::TempDir::new()?;
-    let url =
-        crate::test_support::make_repo(
-            origin.path(),
-            &[
-                ("templates.yml", "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n"),
-                ("AGENTS.md", "# Project\n"),
-                (
-                    AGENT_DEFAULTS_FILE,
-                    "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
-                     $workspace/.bogus/skills\n    reads_cross_client_skills: false\n"
-                )
-            ]
-        );
+    let url = crate::test_support::make_repo(origin.path(), &[
+        ("templates.yml", "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\n"),
+        ("AGENTS.md", "# Project\n"),
+        (
+            AGENT_DEFAULTS_FILE,
+            "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: $workspace/.bogus/skills\n    \
+             reads_cross_client_skills: false\n"
+        )
+    ]);
     let cache = tempfile::TempDir::new()?;
     let workspace = tempfile::TempDir::new()?;
     let manager = crate::test_support::manager_in(cache.path().join("templates"), workspace.path());
@@ -2809,8 +2762,7 @@ fn test_list_global_shows_agents_languages_skills_and_installed_extras() -> anyh
     let fixture = IntegrationFixture::new()?;
     let catalog = fixture.config_dir.path().join("templates.yml");
     let original = fs::read_to_string(&catalog)?;
-    let with_agent_skill =
-        original.replace("  foobar: {}\n", "  foobar:\n    skills:\n      - source: skills/git-workflow\n      - source: 'https://github.com/bogus/skills'\n");
+    let with_agent_skill = original.replace("  foobar: {}\n", "  foobar:\n    skills:\n      - source: skills/git-workflow\n      - source: 'https://github.com/bogus/skills'\n");
     fs::write(&catalog, with_agent_skill)?;
     fixture.record_url_skill("https://github.com/bogus/skills", &["bogus-remote"])?;
     fixture.record_url_skill("https://github.com/bogus/skills/tree/main/remote", &["remote"])?;
@@ -2907,8 +2859,8 @@ fn test_init_places_skills_with_explicit_targets() -> anyhow::Result<()>
     fixture.edit_catalog(|catalog| {
         catalog.replace(
             "skills:\n  - source: 'skills/git-workflow'\n",
-            "skills:\n  - source: 'skills/git-workflow'\n  - source: 'skills/custom-skill-engine'\n    target: '$workspace/.custom/skills'\n  - source: \
-             single-skill-engine.md\n  - source: skills/ghost-engine\n"
+            "skills:\n  - source: 'skills/git-workflow'\n  - source: 'skills/custom-skill-engine'\n    target: '$workspace/.custom/skills'\n  - source: single-skill-engine.md\n  - \
+             source: skills/ghost-engine\n"
         )
     })?;
     let workspace = fixture.workspace().path();
@@ -2929,22 +2881,16 @@ fn test_init_places_skills_with_explicit_targets() -> anyhow::Result<()>
 fn test_userprofile_targets_and_skill_dirs_are_rejected() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
-    fixture.edit_catalog(|catalog| {
-        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n    target: '$userprofile'\n")
-    })?;
+    fixture.edit_catalog(|catalog| catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n    target: '$userprofile'\n"))?;
     let skill_target = fixture.init(Some("fake"), Some("Rust++"));
     assert!(skill_target.is_err_and(|e| e.to_string().contains("templates.yml target '$userprofile' uses $userprofile, which is no longer supported")) == true);
     assert!(fixture.workspace().path().join("AGENTS.md").exists() == false, "nothing is installed");
 
     let other = IntegrationFixture::new()?;
-    let defaults = fs::read_to_string(other.config_dir.path().join(AGENT_DEFAULTS_FILE))?
-        .replace("skill_dir: '$workspace/.bogus/skills'", "skill_dir: '$userprofile/.bogus/skills'");
+    let defaults = fs::read_to_string(other.config_dir.path().join(AGENT_DEFAULTS_FILE))?.replace("skill_dir: '$workspace/.bogus/skills'", "skill_dir: '$userprofile/.bogus/skills'");
     fs::write(other.config_dir.path().join(AGENT_DEFAULTS_FILE), defaults)?;
     let removal = other.manager().remove(Some("bogus"), None, true, false, &mut crate::utils::AssumeYes);
-    assert!(
-        removal.is_err_and(|e| e.to_string().contains("no longer supported: slopctl installs only into the workspace")) == true,
-        "even remove refuses the catalog"
-    );
+    assert!(removal.is_err_and(|e| e.to_string().contains("no longer supported: slopctl installs only into the workspace")) == true, "even remove refuses the catalog");
     Ok(())
 }
 
@@ -3027,9 +2973,9 @@ fn test_init_handles_preambles_missions_directories_and_plain_main_templates() -
     fs::write(fixture.config_dir.path().join("preamble.md"), "## Preamble\n")?;
     fs::write(fixture.config_dir.path().join("rpp-hint.md"), [0xff, 0xfe])?;
     fixture.edit_catalog(|catalog| {
-        catalog.replace("principles:\n", "preamble:\n  - source: preamble.md\n    target: '$instructions'\n\nprinciples:\n").replace(
-            "  fake:\n    prompts:\n", "  fake:\n    directories:\n      - target: '$workspace/.fake/cache'\n      - target: '$workspace/.fake/cache'\n    prompts:\n"
-        )
+        catalog
+            .replace("principles:\n", "preamble:\n  - source: preamble.md\n    target: '$instructions'\n\nprinciples:\n")
+            .replace("  fake:\n    prompts:\n", "  fake:\n    directories:\n      - target: '$workspace/.fake/cache'\n      - target: '$workspace/.fake/cache'\n    prompts:\n")
     })?;
     fixture.init_with(UpdateOptions { mission: Some("Ship small, safe changes."), ..init_options(Some("fake"), Some("Rust++")) })?;
     let agents_md = fs::read_to_string(fixture.workspace().path().join("AGENTS.md"))?;
@@ -3084,8 +3030,7 @@ fn test_init_preflight_reports_targets_in_the_way() -> anyhow::Result<()>
     let duplicate = preflight_error(&|fixture| {
         fixture.edit_catalog(|catalog| {
             catalog.replace(
-                "      - source: git-workflow-summary.md\n",
-                "      - source: git-workflow-summary.md\n        target: '$workspace/.rpp.toml'\n      - source: git-workflow-summary.md\n"
+                "      - source: git-workflow-summary.md\n", "      - source: git-workflow-summary.md\n        target: '$workspace/.rpp.toml'\n      - source: git-workflow-summary.md\n"
             )
         })
     })?;
@@ -3301,9 +3246,7 @@ fn test_skills_from_urls_need_github_and_the_cache() -> anyhow::Result<()>
 {
     let fixture = IntegrationFixture::new()?;
     fixture.edit_catalog(|catalog| {
-        catalog.replace(
-            "      - source: rpp-hint.md\n", "      - source: 'https://example.com/remote.md'\n        target: '$workspace/REMOTE.md'\n      - source: rpp-hint.md\n"
-        )
+        catalog.replace("      - source: rpp-hint.md\n", "      - source: 'https://example.com/remote.md'\n        target: '$workspace/REMOTE.md'\n      - source: rpp-hint.md\n")
     })?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     assert!(fixture.workspace().path().join("REMOTE.md").exists() == false, "a non-GitHub file URL is only a warning");
@@ -3324,9 +3267,7 @@ fn test_uncached_url_skills_fail_strict_loads_and_are_skipped_by_lenient_ones() 
     let fixture = IntegrationFixture::new()?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     fixture.edit_catalog(|catalog| {
-        catalog.replace(
-            "    skills:\n      - source: 'skills/rpp-coding-conventions'\n", "    skills:\n      - source: 'https://github.com/user/repo/tree/main/rpp-remote'\n"
-        )
+        catalog.replace("    skills:\n      - source: 'skills/rpp-coding-conventions'\n", "    skills:\n      - source: 'https://github.com/user/repo/tree/main/rpp-remote'\n")
     })?;
 
     assert!(fixture.init(Some("bogus"), None).is_err_and(|e| e.to_string().contains("is not cached; run 'slopctl templates --update'")) == true);
@@ -3342,9 +3283,7 @@ fn test_update_refreshes_single_file_skills_from_the_cache() -> anyhow::Result<(
 {
     let fixture = IntegrationFixture::new()?;
     fs::write(fixture.config_dir.path().join("single-skill-update.md"), "# Single\n")?;
-    fixture.edit_catalog(|catalog| {
-        catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n  - source: single-skill-update.md\n")
-    })?;
+    fixture.edit_catalog(|catalog| catalog.replace("skills:\n  - source: 'skills/git-workflow'\n", "skills:\n  - source: 'skills/git-workflow'\n  - source: single-skill-update.md\n"))?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     fs::write(fixture.config_dir.path().join("single-skill-update.md"), "# Single v2\n")?;
 
@@ -3535,11 +3474,7 @@ fn test_init_reports_skill_copies_it_moves_replaces_or_keeps() -> anyhow::Result
     let preview = captured.out.take().replace('\\', "/");
     assert!(preview.contains(".agents/skills/rpp-coding-conventions/SKILL.md (would be removed - no longer placed)") == true, "{}", preview);
     assert!(preview.contains("semantic-versioning/SKILL.md (skipped - not installed by slopctl; use --force to replace it)") == true, "{}", preview);
-    assert!(
-        preview.contains("git-workflow/SKILL.md (skipped - local modifications preserved") == true,
-        "a modified copy that is no longer placed is kept: {}",
-        preview
-    );
+    assert!(preview.contains("git-workflow/SKILL.md (skipped - local modifications preserved") == true, "a modified copy that is no longer placed is kept: {}", preview);
 
     manager.init(&UpdateOptions { agent: Some("bogus"), ..Default::default() })?;
     assert!(captured.out.take().contains("(skipped - not installed by slopctl; use --force to replace it)") == true);
@@ -3549,10 +3484,7 @@ fn test_init_reports_skill_copies_it_moves_replaces_or_keeps() -> anyhow::Result
 
     fs::write(fixture.config_dir.path().join("skills/rpp-coding-conventions/SKILL.md"), "# rpp v3\n")?;
     manager.init(&UpdateOptions { agent: Some("fake"), dry_run: true, ..Default::default() })?;
-    assert!(
-        captured.out.take().replace('\\', "/").contains(".bogus/skills/rpp-coding-conventions/SKILL.md (would be overwritten)") == true,
-        "an unedited copy of an older template"
-    );
+    assert!(captured.out.take().replace('\\', "/").contains(".bogus/skills/rpp-coding-conventions/SKILL.md (would be overwritten)") == true, "an unedited copy of an older template");
     fixture.init_force(Some("bogus"), None)?;
     assert_eq!(fs::read_to_string(&untracked)?, "---\nname: semantic-versioning\n---\n# semantic-versioning\n", "--force replaces the untracked copy");
     Ok(())
@@ -3737,10 +3669,7 @@ fn test_update_rejects_two_languages_writing_one_target_differently() -> anyhow:
     })?;
 
     let full = fixture.manager().update_full(None, None, false, false);
-    assert!(
-        full.is_err_and(|e| e.to_string().contains("both write to the same file") && e.to_string().contains("(CppScript)") && e.to_string().contains("(Rust++)")) ==
-            true
-    );
+    assert!(full.is_err_and(|e| e.to_string().contains("both write to the same file") && e.to_string().contains("(CppScript)") && e.to_string().contains("(Rust++)")) == true);
     let partial = fixture.manager().update_partial(&[".gitignore".to_string()], &[], None, None, true, false);
     assert!(partial.is_err_and(|e| e.to_string().contains("both write to the same file")) == true);
     assert_eq!(fs::read_to_string(fixture.workspace().path().join(".gitignore"))?, "target/\n", "nothing is written");
@@ -3944,8 +3873,7 @@ fn test_update_creates_agent_directories_and_fails_on_missing_sources() -> anyho
     let fixture = IntegrationFixture::new()?;
     let cwd = fixture.workspace().path().to_path_buf();
     let templates = fixture.config_dir.path().join("templates.yml");
-    let with_directory =
-        fs::read_to_string(&templates)?.replace("  fake:\n    prompts:\n", "  fake:\n    directories:\n      - target: '$workspace/.fake/cache'\n    prompts:\n");
+    let with_directory = fs::read_to_string(&templates)?.replace("  fake:\n    prompts:\n", "  fake:\n    directories:\n      - target: '$workspace/.fake/cache'\n    prompts:\n");
     fs::write(&templates, with_directory)?;
     fixture.init(Some("fake"), Some("Rust++"))?;
     let cache = cwd.join(".fake/cache");
@@ -4061,8 +3989,8 @@ fn update_output(fixture: &IntegrationFixture, force: bool, dry_run: bool) -> an
 fn add_github_fragment(fixture: &IntegrationFixture) -> anyhow::Result<()>
 {
     let d = fixture.config_dir.path();
-    let catalog = fs::read_to_string(d.join("templates.yml"))?
-        .replace("integration:\n", "integration:\n  github:\n    files:\n      - source: github-hint.md\n        target: '$instructions'\n");
+    let catalog =
+        fs::read_to_string(d.join("templates.yml"))?.replace("integration:\n", "integration:\n  github:\n    files:\n      - source: github-hint.md\n        target: '$instructions'\n");
     fs::write(d.join("templates.yml"), catalog)?;
     fs::write(d.join("github-hint.md"), "## GitHub\n")?;
     Ok(())
@@ -4093,11 +4021,7 @@ fn test_update_brings_new_and_changed_sections_into_an_edited_agents_md() -> any
     );
 
     let tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
-    assert_eq!(
-        tracker.check_modification(&workspace.join("AGENTS.md"))?,
-        crate::file_tracker::FileStatus::Modified,
-        "an edited file stays edited, so init never regenerates it"
-    );
+    assert_eq!(tracker.check_modification(&workspace.join("AGENTS.md"))?, crate::file_tracker::FileStatus::Modified, "an edited file stays edited, so init never regenerates it");
     assert_eq!(recorded_parts(&workspace)?, crate::parts::parse(&content).shas());
     assert!(update_output(&fixture, false, false)?.contains("Workspace is up to date") == true, "a second run has nothing to do");
     Ok(())
@@ -4114,10 +4038,7 @@ fn test_update_keeps_an_edited_section_until_forced() -> anyhow::Result<()>
     fs::write(fixture.config_dir.path().join("rpp-hint.md"), "## Rust++ Conventions\n\nNew rule.\n")?;
 
     let out = update_output(&fixture, false, false)?;
-    assert!(
-        out.contains("AGENTS.md: section 'rpp-hint.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)") == true,
-        "{out}"
-    );
+    assert!(out.contains("AGENTS.md: section 'rpp-hint.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)") == true, "{out}");
     assert!(fs::read_to_string(&path)?.contains("My rule.") == true);
 
     let forced = update_output(&fixture, true, false)?;
@@ -4135,11 +4056,8 @@ fn test_update_registers_the_sections_of_an_agents_md_written_before_fences() ->
     fixture.init(Some("bogus"), Some("Rust++"))?;
     // What a v26 install looks like: the same text without fence lines, and no recorded parts.
     let path = workspace.join("AGENTS.md");
-    let unfenced: String = fs::read_to_string(&path)?
-        .lines()
-        .filter(|line| line.contains("{fragment ") == false && line.contains("{/fragment}") == false)
-        .map(|line| format!("{line}\n"))
-        .collect();
+    let unfenced: String =
+        fs::read_to_string(&path)?.lines().filter(|line| line.contains("{fragment ") == false && line.contains("{/fragment}") == false).map(|line| format!("{line}\n")).collect();
     fs::write(&path, format!("{unfenced}\nMy notes.\n"))?;
     let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
     tracker.set_parts(&path, BTreeMap::new());
@@ -4250,10 +4168,7 @@ fn test_init_adds_the_new_language_sections_to_an_edited_agents_md() -> anyhow::
     let out = captured.out.take();
     assert!(out.contains("AGENTS.md: section 'cmake-hint.md' added") == true, "{out}");
     let content = fs::read_to_string(workspace.join("AGENTS.md"))?;
-    assert!(
-        content.contains("## CMake Conventions") == true && content.contains("## Rust++ Conventions") == true && content.ends_with("\nMy notes.\n") == true,
-        "{content}"
-    );
+    assert!(content.contains("## CMake Conventions") == true && content.contains("## Rust++ Conventions") == true && content.ends_with("\nMy notes.\n") == true, "{content}");
     Ok(())
 }
 
@@ -4348,10 +4263,7 @@ fn test_remove_lang_keeps_an_edited_section_unless_forced() -> anyhow::Result<()
     fs::write(&path, fs::read_to_string(&path)?.replace("## CMake Conventions\n", "## CMake Conventions\n\nMy rule.\n"))?;
 
     let out = remove_lang_output(&fixture, "CppScript", false, false)?;
-    assert!(
-        out.contains("AGENTS.md: section 'cmake-hint.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)") == true,
-        "{out}"
-    );
+    assert!(out.contains("AGENTS.md: section 'cmake-hint.md' (skipped - you edited it; 'slopctl diff' shows the template, --force replaces or removes it)") == true, "{out}");
     assert!(fs::read_to_string(&path)?.contains("My rule.") == true);
 
     // The language is released already; a forced update removes the part the catalog no longer provides for it.
@@ -4415,9 +4327,7 @@ fn test_update_refreshes_the_changelog_header_and_never_the_log() -> anyhow::Res
     fs::write(&template, fs::read_to_string(&template)?.replace("# Decisions", "# Log"))?;
     let kept = update_output(&fixture, false, false)?;
     assert!(
-        kept.contains(
-            "UPDATES.md (skipped - the part above the changelog marker differs from the template; 'slopctl diff' shows how, --force replaces it and keeps the log)"
-        ) == true,
+        kept.contains("UPDATES.md (skipped - the part above the changelog marker differs from the template; 'slopctl diff' shows how, --force replaces it and keeps the log)") == true,
         "{kept}"
     );
     update_output(&fixture, true, false)?;
@@ -4507,10 +4417,7 @@ fn test_diff_shows_what_update_force_would_change() -> anyhow::Result<()>
     fs::write(&template, fs::read_to_string(&template)?.replace("# Recent Updates & Decisions", "# Decisions"))?;
     add_github_fragment(&fixture)?;
 
-    assert_eq!(
-        diff_output(&fixture, &[], true)?,
-        "AGENTS.md (section 'rpp-hint.md')\nAGENTS.md (section 'github-hint.md')\n.rpp.toml\nUPDATES.md (above the changelog marker)\n"
-    );
+    assert_eq!(diff_output(&fixture, &[], true)?, "AGENTS.md (section 'rpp-hint.md')\nAGENTS.md (section 'github-hint.md')\n.rpp.toml\nUPDATES.md (above the changelog marker)\n");
     let out = diff_output(&fixture, &[], false)?;
     assert!(out.contains("--- a/AGENTS.md (section 'rpp-hint.md')\n+++ b/AGENTS.md (section 'rpp-hint.md')\n") == true, "{out}");
     assert!(out.contains("-My rule.\n") == true && out.contains("+## GitHub\n") == true, "{out}");
@@ -4537,10 +4444,7 @@ fn test_diff_shows_a_whole_agents_md_that_update_would_write() -> anyhow::Result
 
     fs::remove_file(workspace.join("AGENTS.md"))?;
     let missing = diff_output(&fixture, &["AGENTS.md"], false)?;
-    assert!(
-        missing.contains("+# Project\n") == true && missing.lines().filter(|line| line.starts_with('-') && line.starts_with("---") == false).count() == 0,
-        "{missing}"
-    );
+    assert!(missing.contains("+# Project\n") == true && missing.lines().filter(|line| line.starts_with('-') && line.starts_with("---") == false).count() == 0, "{missing}");
     Ok(())
 }
 
@@ -4560,10 +4464,7 @@ fn test_diff_reports_unreadable_state_and_catalog_conflicts() -> anyhow::Result<
 
     fs::write(fixture.config_dir.path().join("cpp-gitignore"), "build/\n")?;
     fixture.edit_catalog(|catalog| {
-        catalog.replacen(
-            "      - source: shared-gitignore\n        target: '$workspace/.gitignore'\n\n",
-            "      - source: cpp-gitignore\n        target: '$workspace/.gitignore'\n\n", 1
-        )
+        catalog.replacen("      - source: shared-gitignore\n        target: '$workspace/.gitignore'\n\n", "      - source: cpp-gitignore\n        target: '$workspace/.gitignore'\n\n", 1)
     })?;
     let conflict = fixture.manager().diff(&[], false);
     assert!(conflict.is_err_and(|e| e.to_string().contains("duplicate target")) == true);
@@ -4628,5 +4529,70 @@ fn test_no_command_points_to_the_retired_merge() -> anyhow::Result<()>
     assert_eq!(errors.len(), 2, "the re-init and the untracked .gitignore fail: {errors:?}");
     let output = format!("{}{}{}", captured.out.text(), captured.err.text(), errors.join("\n"));
     assert!(output.contains("'slopctl merge'") == false && output.contains("use merge") == false, "{output}");
+    Ok(())
+}
+
+// ── v27.0.1: extended headings, untracked AGENTS.md ──────────────────────────
+
+#[test]
+fn test_update_keeps_a_pre_fence_section_with_an_extended_heading_instead_of_adding_it_again() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    // A file from before the fences, whose user extended one heading and edited its section.
+    let path = workspace.join("AGENTS.md");
+    let unfenced: String =
+        fs::read_to_string(&path)?.lines().filter(|line| line.contains("{fragment ") == false && line.contains("{/fragment}") == false).map(|line| format!("{line}\n")).collect();
+    fs::write(&path, unfenced.replace("## Git Workflow\n", "## **Git Workflow (CRITICAL)**\n\nAsk before every commit.\n"))?;
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.set_parts(&path, BTreeMap::new());
+    tracker.save()?;
+
+    // Regression (v27.0.0): the exact heading match missed the extended heading and inserted the section a second time.
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md: section 'git-workflow-summary.md' (skipped - a copy without fence lines is in the file") == true, "{out}");
+    assert_eq!(fs::read_to_string(&path)?.matches("Git Workflow").count(), 1, "no second copy");
+    Ok(())
+}
+
+#[test]
+fn test_update_and_doctor_describe_an_agents_md_slopctl_does_not_track() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    let path = workspace.join("AGENTS.md");
+    let mut tracker = FileTracker::new(&workspace, crate::test_support::fixed_now)?;
+    tracker.remove_entry(&path);
+    tracker.save()?;
+
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md (skipped - not installed by slopctl, so slopctl leaves it alone; 'slopctl init --force' replaces it with a fresh assembly)") == true, "{out}");
+    assert!(out.contains("'slopctl diff' shows how it differs") == false, "diff does not show an untracked AGENTS.md: {out}");
+    let mut manager = fixture.manager();
+    let captured = crate::test_support::capture(&mut manager);
+    manager.doctor(false, false, false)?;
+    assert!(captured.out.text().contains("! AGENTS.md: not installed by slopctl, so 'slopctl update' leaves it alone") == true);
+
+    // An AGENTS.md that holds a changelog marker is left alone as a whole, too.
+    fs::write(&path, format!("# Mine\n{}\n- entry\n", CHANGELOG_MARKER))?;
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md (skipped - it holds a changelog marker, so slopctl leaves it alone)") == true, "{out}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_update_leaves_an_agents_md_link_alone_and_says_why() -> anyhow::Result<()>
+{
+    let fixture = IntegrationFixture::new()?;
+    let workspace = fixture.workspace().path().to_path_buf();
+    fixture.init(Some("bogus"), Some("Rust++"))?;
+    fs::rename(workspace.join("AGENTS.md"), workspace.join("REAL.md"))?;
+    std::os::unix::fs::symlink("REAL.md", workspace.join("AGENTS.md"))?;
+    let out = update_output(&fixture, false, false)?;
+    assert!(out.contains("AGENTS.md (skipped - a symbolic link; slopctl never writes through it)") == true, "{out}");
+    assert!(crate::utils::is_symlink(&workspace.join("AGENTS.md")) == true);
     Ok(())
 }

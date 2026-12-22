@@ -129,8 +129,8 @@ fn test_list_agents_succeeds_with_valid_catalog() -> anyhow::Result<()>
     let config_dir = tempfile::TempDir::new()?;
     std::fs::write(
         config_dir.path().join(AGENT_DEFAULTS_FILE),
-        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-         '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n"
+        "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+         reads_cross_client_skills: false\n"
     )?;
     let manager = crate::test_support::manager(config_dir.path().to_path_buf());
     manager.list_agents()?;
@@ -141,8 +141,8 @@ fn test_list_agents_succeeds_with_valid_catalog() -> anyhow::Result<()>
 fn test_verify_agents_passes_with_matching_source() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
-    let yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-                '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
+    let yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+                reads_cross_client_skills: false\n";
     std::fs::write(config_dir.path().join(AGENT_DEFAULTS_FILE), yaml)?;
 
     // Use the config dir itself as source (local path); freshness check compares identical bytes
@@ -158,10 +158,10 @@ fn test_verify_agents_detects_stale_local() -> anyhow::Result<()>
     let config_dir = tempfile::TempDir::new()?;
     let source_dir = tempfile::TempDir::new()?;
 
-    let local_yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-                      '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
-    let remote_yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-                       '$workspace/.bogus/skills'\n    reads_cross_client_skills: true\n";
+    let local_yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+                      reads_cross_client_skills: false\n";
+    let remote_yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+                       reads_cross_client_skills: true\n";
 
     std::fs::write(config_dir.path().join(AGENT_DEFAULTS_FILE), local_yaml)?;
     std::fs::write(source_dir.path().join(AGENT_DEFAULTS_FILE), remote_yaml)?;
@@ -179,8 +179,8 @@ fn test_download_or_copy_agent_defaults_from_local_path() -> anyhow::Result<()>
     let config_dir = tempfile::TempDir::new()?;
     let source_dir = tempfile::TempDir::new()?;
 
-    let yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-                '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
+    let yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+                reads_cross_client_skills: false\n";
     std::fs::write(source_dir.path().join(AGENT_DEFAULTS_FILE), yaml)?;
 
     let source = source_dir.path().to_string_lossy().to_string();
@@ -195,8 +195,8 @@ fn test_download_or_copy_agent_defaults_from_local_path() -> anyhow::Result<()>
 fn test_download_or_copy_agent_defaults_from_github_url() -> anyhow::Result<()>
 {
     let config_dir = tempfile::TempDir::new()?;
-    let yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-                '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
+    let yaml = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+                reads_cross_client_skills: false\n";
     let mut server = mockito::Server::new();
     let raw = server.mock("GET", "/test/repo/main/templates/v5/agent-defaults.yml").with_body(yaml).expect(1).create();
     let mut manager = crate::test_support::manager(config_dir.path().to_path_buf());

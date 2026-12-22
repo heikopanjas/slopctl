@@ -150,22 +150,14 @@ fn workspace_manager(dir: &tempfile::TempDir) -> Result<TemplateManager>
 #[test]
 fn test_run_with_manager_parse_error_returns_clap_exit_code()
 {
-    let code = run_with_manager(
-        args(&["slopctl", "nonsense"]),
-        &|_| -> Result<TemplateManager> { panic!("parse errors must not create a manager") },
-        crate::test_support::silent_ui()
-    );
+    let code = run_with_manager(args(&["slopctl", "nonsense"]), &|_| -> Result<TemplateManager> { panic!("parse errors must not create a manager") }, crate::test_support::silent_ui());
     assert_eq!(code, ExitCode::from(2));
 }
 
 #[test]
 fn test_run_with_manager_version_succeeds()
 {
-    let code = run_with_manager(
-        args(&["slopctl", "--version"]),
-        &|_| -> Result<TemplateManager> { panic!("--version must not create a manager") },
-        crate::test_support::silent_ui()
-    );
+    let code = run_with_manager(args(&["slopctl", "--version"]), &|_| -> Result<TemplateManager> { panic!("--version must not create a manager") }, crate::test_support::silent_ui());
     assert_eq!(code, ExitCode::SUCCESS);
 }
 
@@ -230,8 +222,8 @@ fn test_usage_error_hints_go_to_stderr() -> Result<()>
     assert!(result.is_err_and(|e| e.is::<Reported>() == true) == true);
     assert_eq!(
         captured.err.text(),
-        "✗ Must specify at least one of --lang or --agent\n→ Examples: slopctl init --lang <language>\n→          slopctl init --agent <agent>\n→          slopctl \
-         init --lang <language> --agent <agent>\n"
+        "✗ Must specify at least one of --lang or --agent\n→ Examples: slopctl init --lang <language>\n→          slopctl init --agent <agent>\n→          slopctl init --lang \
+         <language> --agent <agent>\n"
     );
     assert!(captured.out.raw().is_empty() == true);
     Ok(())
@@ -250,16 +242,13 @@ fn test_completions_write_to_the_ui_stdout() -> Result<()>
 
 // -- commands through `run` --
 
-const AGENT_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: \
-                              $workspace/.bogus/skills\n    reads_cross_client_skills: false\n";
+const AGENT_DEFAULTS: &str = "version: 2\nagents:\n  - name: bogus\n    markers: [.bogus]\n    prompt_dir: $workspace/.bogus/prompts\n    skill_dir: $workspace/.bogus/skills\n    \
+                              reads_cross_client_skills: false\n";
 /// A local template source with a minimal catalog; agent defaults only when `with_defaults`
 fn catalog_source(with_defaults: bool) -> Result<tempfile::TempDir>
 {
     let dir = tempfile::TempDir::new()?;
-    fs::write(
-        dir.path().join("templates.yml"),
-        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages:\n  Rust++:\n    files: []\n"
-    )?;
+    fs::write(dir.path().join("templates.yml"), "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages:\n  Rust++:\n    files: []\n")?;
     fs::write(dir.path().join("AGENTS.md"), "# Project\n")?;
     if with_defaults == true
     {
@@ -347,10 +336,7 @@ fn test_templates_update_falls_back_to_the_starter_on_github_when_the_site_fails
     let mut server = mockito::Server::new();
     let site = server.mock("GET", "/starter/slopctl-starter.tar.gz").with_status(500).expect(2).create();
     let templates: &[u8] = b"version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages: {}\n";
-    let repo = crate::test_support::tarball(&[
-        ("owner-repo-deadbeef/starter/templates/templates.yml", templates),
-        ("owner-repo-deadbeef/starter/templates/AGENTS.md", b"# Project\n")
-    ]);
+    let repo = crate::test_support::tarball(&[("owner-repo-deadbeef/starter/templates/templates.yml", templates), ("owner-repo-deadbeef/starter/templates/AGENTS.md", b"# Project\n")]);
     server.mock("GET", "/repos/heikopanjas/slopctl/tarball/main").with_body(repo).create();
     server.mock("GET", "/heikopanjas/slopctl/main/starter/defaults/agent-defaults.yml").with_body(AGENT_DEFAULTS).create();
     let dir = tempfile::TempDir::new()?;

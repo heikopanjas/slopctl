@@ -138,11 +138,7 @@ fn test_generate_fresh_main_multiple_categories() -> anyhow::Result<()>
     let ctx = TemplateContext {
         source,
         target: target.clone(),
-        fragments: vec![
-            fragment(mission_frag, "mission", "mission.md"),
-            fragment(principles_frag, "principles", "principles.md"),
-            fragment(lang_frag, "languages", "lang.md"),
-        ],
+        fragments: vec![fragment(mission_frag, "mission", "mission.md"), fragment(principles_frag, "principles", "principles.md"), fragment(lang_frag, "languages", "lang.md")],
         template_version: 5
     };
     let options = UpdateOptions { lang: Some("Rust++"), ..Default::default() };

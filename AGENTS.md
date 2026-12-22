@@ -1,6 +1,6 @@
 # Project Instructions for AI Coding Agents
 
-**Last updated:** 2026-12-22 (v27.0.0, merge retired)
+**Last updated:** 2026-12-22 (v27.0.2, 187-column line width)
 
 <!-- {mission} -->
 
@@ -123,7 +123,7 @@ When initializing a session or analyzing the workspace, refer to instruction fil
 - Legacy scalar tracker values (`lang: none`, `agent: all`) are obsolete; old `.slopctl/tracker.yml` files are not migrated and workspaces should recreate tracker state fresh
 - Shared ownership only applies to identical files, such as shared `.editorconfig` and other formatter config files; if the incoming template SHA differs from the tracked SHA, `init` fails preflight with `InstallConflict::OwnedElsewhere`, naming the current owners (`FileMetadata::owner_labels`): the catalog gives one target two templates. A modified file is different: it is kept and gains the new owner (`SkipModified` plus `add_owners`, decision with user, v27.0.0). Skill copies are the exception: their owners are informational (see "Skill placement" below), so `plan_install(state, force, skill)` never reports owner conflicts for them and keeps an untracked differing copy with a report (`SkipUntracked`) instead of failing
 - `AGENTS.md` is a special main file: ownership can be tracked, but normal `remove --lang` and `remove --agent` must not delete it; they remove only the parts of the released owners
-- AGENTS.md part sync (`template_manager/agents_md.rs`, SPEC-52, MERGE-RETIREMENT-PLAN phase 2): `plan_sync` decides every part with the pure `decision::plan_part` and edits only the lines of parts through `parts::Document`/`Edits`; the user's text is never written. `plan_main` sends AGENTS.md through `classify_refresh` like any file (never forced for the whole file; `--force` works per part): `Write` regenerates a missing, deleted or unedited one, `Sync` handles a modified one. A sync records only `parts` (`apply_sync`), never the file SHA, so an edited file stays `Modified` and `init` never regenerates it whole; `remove` moves the SHA of an unedited file with it (`RemovalSync.installed_sha`). The fragment list always comes from `template_engine::main_fragments(ctx, mission)` with the stored mission, which both assembly and sync use; `remove` plans in removal mode (`plan_removal_sync`)
+- AGENTS.md part sync (`template_manager/agents_md.rs`, SPEC-52, MERGE-RETIREMENT-PLAN phase 2): `plan_sync` decides every part with the pure `decision::plan_part` and edits only the lines of parts through `parts::Document`/`Edits`; the user's text is never written. `plan_main` sends AGENTS.md through `classify_refresh` like any file (never forced for the whole file; `--force` works per part): `Write` regenerates a missing, deleted or unedited one, `Sync` handles a modified one. A sync records only `parts` (`apply_sync`), never the file SHA, so an edited file stays `Modified` and `init` never regenerates it whole; `remove` moves the SHA of an unedited file with it (`RemovalSync.installed_sha`). The fragment list always comes from `template_engine::main_fragments(ctx, mission)` with the stored mission, which both assembly and sync use; `remove` plans in removal mode (`plan_removal_sync`). An unfenced copy is recognized by `parts::heading_words` (leading words, ignoring level, case, emphasis and punctuation), never by exact line equality, because users extend headings. `MainPlan::Skip(MainSkip)` gives an untracked, linked or changelog-marked AGENTS.md its own skip line; never reuse the generic file lines for it, since `diff` and `--force` do not act on AGENTS.md as a whole. This repository's own AGENTS.md has no tracker entry since the registration-leftover cleanup (commit `e2efae2`): it is hand-maintained, and template sections such as `## GitHub Workflow` are added to it by hand
 - AGENTS.md fragments are fenced (`src/parts.rs`, MERGE-RETIREMENT-PLAN phase 1): `parts::fence` wraps each fragment in `<!-- {fragment <key>} -->` and `<!-- {/fragment} -->`, `parts::parse` is the only reader of those lines, and the tracker's `FileMetadata.parts` holds the SHA of each part slopctl wrote, set with `FileTracker::set_parts` right after `record`. The key is `template_layer::relative_source` of the fragment's catalog source (`Fragment.key`, resolved once in `resolve_all_files_with`), never a cache path; a custom mission is `markers::MISSION_KEY`. Code that reads AGENTS.md for more than one check reads it once (`doctor` does the template-marker and the fence check on one read; `has_template_marker` takes content)
 - AGENTS.md is assembled from the full installed state (SPEC-16): `resolve_all_files_with` collects the fragments (`$instructions` targets) of every installed language and agent plus the run's own, but their other files only for the run's own `--lang`/`--agent`. The mission is `--mission`, stored as the workspace `mission` config key by `TemplateManager::mission` (not in a dry run), else the stored one. Whether AGENTS.md is customized comes from the tracker status, never from the template marker (SPEC-15): `init` regenerates it while it is `Unmodified`, syncs the parts of a modified one and keeps an untracked or unreadable one, recording the new owners with `FileTracker::add_owners` in both cases; `status` and `remove --purge` use the same rule, and an unreadable file counts as customized. The marker only tells `doctor` that a raw template was never assembled (`has_template_marker`, line-based so CRLF works). the mission changes through `config --set mission` and the next `update`
 - Files carrying the changelog marker (`<!-- {changelog} -->`, e.g. `UPDATES.md`): nothing writes below the marker, under any flag; `init` never writes them; `update` (full, `--file` and `--skill`, decided on the target, SPEC-17) refreshes only the header above the marker through `template_manager/changelog.rs` (SPEC-52): `plan_head` sends it through `decision::plan_part` as the part `changelog::HEAD_KEY`, `plan_refresh` hands the `SkipChangelog` candidates over in `RefreshPlan.changelog`, and kept headers never reach `apply_head`. Change the header of a shipped changelog template only in a release after the one that started recording headers, since unrecorded headers of grown logs count as edited. `remove`/`remove --purge` preserve the whole file (purge overrides with `--force`). Protection is keyed on `template_engine::is_changelog_protected`/`file_contains_changelog_marker` finding the marker as its own trimmed line on the target, never on `FileStatus` — keying on `Modified` alone misses a file whose tracker SHA was re-recorded by `merge`, and matching the marker as a raw substring false-positives on docs that mention it as example text (e.g. the `recent-updates` skill)
@@ -367,7 +367,7 @@ Load the `rust-build-commands` skill when building or running the project.
 
 - Pass by reference (`&`) for complex types, by value for `Copy` types
 - Use immutable references (`&`) unless mutation is required (`&mut`)
-- Keep function signatures on one line when under max width (167 chars)
+- Keep function signatures on one line when under max width (187 chars)
 - Private helper functions should have single-line doc comments when logic is non-trivial
 
 **Structs and Types:**
@@ -459,7 +459,7 @@ Load the `rust-build-commands` skill when building or running the project.
 - This repo's root `.rustfmt.toml` is dogfooded from `starter/templates/rust-format-instructions.toml` — the same file slopctl installs as `.rustfmt.toml` into every downstream workspace that adds Rust language support. The two must stay byte-identical, so this repo's `cargo fmt --check` exercises exactly the config users receive. Editing only the local copy makes the tracker report it as `Modified`: `slopctl update` keeps it and points to `slopctl diff`, and the change never reaches users; editing only the template ships a config this codebase never formatted with. Change both in the same commit and check by hand (nothing enforces it)
 - Do NOT add `required_version` (or other CI-environment-specific settings) to either copy — a hardcoded version pin breaks `cargo fmt` for any downstream user whose local rustfmt doesn't match exactly, since they don't get this repo's `rust-toolchain.toml`. Version consistency for this repo's own CI is handled entirely by the toolchain pin (see "Toolchain Pinning" above)
 - Key formatting rules:
-  - `max_width = 167` - Allow longer lines for readability
+  - `max_width = 187` - Allow longer lines for readability
   - `brace_style = "AlwaysNextLine"` - Opening braces on new line
   - `control_brace_style = "AlwaysNextLine"` - Consistent brace placement
   - `trailing_comma = "Never"` - No trailing commas
@@ -885,6 +885,14 @@ Bad (special characters):
 ```text
 fix: update `KString` with "nested 'quotes'" & $special chars!
 ```
+
+## GitHub Workflow
+
+Load the `github-workflow` skill before any GitHub interaction or when setting
+up or reviewing GitHub Actions builds and releases. Use the GitHub CLI (`gh`)
+exclusively for GitHub operations, including `gh api` when needed. Use Git
+for local repository work. Derive checks, build steps and release files
+from each project's own requirements.
 
 ## Shell & Platform Guidelines
 

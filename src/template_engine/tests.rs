@@ -44,12 +44,7 @@ fn validate_no_duplicate_targets(files: &[ResolvedFile]) -> Result<()>
     {
         if let Some(previous_source) = seen_targets.insert(entry.target.as_path(), entry.source.as_path())
         {
-            return Err(anyhow::anyhow!(
-                "Duplicate target '{}': '{}' and '{}' both write to the same file",
-                entry.target.display(),
-                previous_source.display(),
-                entry.source.display()
-            ));
+            return Err(anyhow::anyhow!("Duplicate target '{}': '{}' and '{}' both write to the same file", entry.target.display(), previous_source.display(), entry.source.display()));
         }
     }
     Ok(())
@@ -273,8 +268,7 @@ fn setup_skill_routing_config(config_dir: &std::path::Path, skill_source_name: &
     use std::fs;
     let agents_yaml = agents.iter().map(|a| format!("  {}: {{}}", a)).collect::<Vec<_>>().join("\n");
     let yaml = format!(
-        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n{}\nlanguages:\n  Rust++:\n    skills:\n      - source: \
-         'skills/{}'\nintegration: {{}}\n",
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n{}\nlanguages:\n  Rust++:\n    skills:\n      - source: 'skills/{}'\nintegration: {{}}\n",
         agents_yaml, skill_source_name
     );
     fs::write(config_dir.join("templates.yml"), yaml)?;
@@ -299,8 +293,7 @@ fn test_lang_skills_route_to_native_dir_for_bogus() -> anyhow::Result<()>
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
 
     assert!(skill_targets.is_empty() == false, "expected at least one skill file");
     for t in &skill_targets
@@ -326,8 +319,7 @@ fn test_lang_skills_route_to_cross_client_for_fake() -> anyhow::Result<()>
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
 
     assert!(skill_targets.is_empty() == false, "expected at least one skill file");
     for t in &skill_targets
@@ -352,8 +344,7 @@ fn test_toplevel_skills_route_to_cross_client_for_fake_from_defaults() -> anyhow
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
 
     assert!(skill_targets.is_empty() == false, "expected at least one skill file");
     for target in &skill_targets
@@ -379,8 +370,7 @@ fn test_toplevel_skills_route_to_native_dir_for_bogus_from_defaults() -> anyhow:
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
 
     assert!(skill_targets.is_empty() == false, "expected at least one skill file");
     for target in &skill_targets
@@ -434,8 +424,7 @@ fn test_lang_skills_with_no_agents_route_to_cross_client() -> anyhow::Result<()>
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
 
     assert_eq!(skill_targets.len(), 1);
     assert!(skill_targets[0].contains(".agents/skills") == true);
@@ -457,8 +446,7 @@ fn test_lang_skills_with_installed_native_agent_route_to_native_dir() -> anyhow:
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
 
     assert_eq!(skill_targets.len(), 1);
     assert!(skill_targets[0].contains(".bogus/skills") == true);
@@ -479,8 +467,7 @@ fn test_lang_skills_ignore_agents_that_are_only_detected_by_markers() -> anyhow:
     let engine = TemplateEngine::new(&crate::test_support::manager_in(config_dir.path(), workspace.path()));
     let resolved = resolve_with_catalogs(&engine, &UpdateOptions { lang: Some("Rust++"), ..Default::default() })?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
     assert_eq!(skill_targets.len(), 1);
     assert!(skill_targets[0].contains(".agents/skills") == true, "a marker directory does not make an agent installed (SPEC-19)");
     Ok(())
@@ -501,8 +488,7 @@ fn test_lang_skills_with_mixed_agents_route_to_both_dirs() -> anyhow::Result<()>
     let resolved = resolve_with_catalogs(&engine, &options);
     let resolved = resolved?;
 
-    let skill_targets: Vec<String> =
-        resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
+    let skill_targets: Vec<String> = resolved.files.iter().filter(|f| f.target.to_string_lossy().contains("SKILL.md")).map(|f| f.target.to_string_lossy().into_owned()).collect();
 
     assert_eq!(skill_targets.len(), 2);
     assert!(skill_targets.iter().any(|t| t.contains(".agents/skills") == true) == true);

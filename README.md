@@ -275,7 +275,7 @@ Re-running `slopctl init` with an already-installed language/agent is rejected w
 
 **Scenario: Modified AGENTS.md locally**
 
-A customized AGENTS.md is never overwritten by `update`. slopctl changes only the sections it wrote, the ones between `<!-- {fragment ...} -->` and `<!-- {/fragment} -->` lines: new sections are added, sections you did not edit are refreshed, and sections the catalog dropped are removed. A section you edited or deleted is kept as it is and listed; `--force` replaces it or restores it. An AGENTS.md from before slopctl v26.2.0 has no fence lines yet; the first `update` finds the sections that still match their template word for word and fences them:
+A customized AGENTS.md is never overwritten by `update`. slopctl changes only the sections it wrote, the ones between `<!-- {fragment ...} -->` and `<!-- {/fragment} -->` lines: new sections are added, sections you did not edit are refreshed, and sections the catalog dropped are removed. A section you edited or deleted is kept as it is and listed; `--force` replaces it or restores it. An AGENTS.md from before slopctl v26.2.0 has no fence lines yet; the first `update` finds the sections that still match their template word for word and fences them, and keeps a section whose heading you extended (`## Commit Protocol (CRITICAL)`) instead of adding it again. An AGENTS.md slopctl did not install (no entry in `.slopctl/tracker.yml`) is yours: `update` leaves it alone, and only `init --force` replaces it:
 
 ```bash
 git diff AGENTS.md              # Review changes
@@ -660,7 +660,7 @@ slopctl doctor [--fix] [--dry-run] [--verbose]
 | **Untracked** | A file slopctl did not install sits where the catalog would install one | `!` |
 | **Fence** | A section fence in AGENTS.md is broken: a `<!-- {fragment ...} -->` line without its `<!-- {/fragment} -->`, or the other way round, or a section name used twice. Repair the lines by hand | `!` |
 
-Doctor also reports, as warnings: a backed-up tracker (`.slopctl/tracker.yml.bak`), a configured template layer that is not fetched or was fetched from another source (run `slopctl templates --update`), an installed language or agent the catalog no longer has, and an agent whose marker directory exists but that is not installed.
+Doctor also reports, as warnings: a backed-up tracker (`.slopctl/tracker.yml.bak`), a configured template layer that is not fetched or was fetched from another source (run `slopctl templates --update`), an installed language or agent the catalog no longer has, an agent whose marker directory exists but that is not installed, and an AGENTS.md slopctl did not install, which `update` leaves alone (`init --force` replaces it).
 
 **What `--fix` repairs:**
 

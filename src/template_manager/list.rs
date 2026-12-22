@@ -49,8 +49,7 @@ impl TemplateManager
     fn collect_managed_files(current_dir: &Path, file_tracker: &FileTracker) -> Vec<PathBuf>
     {
         // Relative tracker keys resolve against the workspace; only files that exist are managed.
-        let mut normalized: Vec<PathBuf> =
-            file_tracker.get_entries().into_iter().map(|(file, _)| current_dir.join(file)).filter(|file| file.exists() == true).collect();
+        let mut normalized: Vec<PathBuf> = file_tracker.get_entries().into_iter().map(|(file, _)| current_dir.join(file)).filter(|file| file.exists() == true).collect();
         normalized.sort();
         normalized.dedup();
         normalized
@@ -287,8 +286,7 @@ impl TemplateManager
         self.ui.blank();
 
         // Skills are listed under the list that defines them and marked when copies exist (SPEC-09).
-        let installed_skills: BTreeSet<String> =
-            file_tracker.get_entries_by_category("skill").iter().filter_map(|(path, _)| Self::extract_skill_name_from_path(path)).collect();
+        let installed_skills: BTreeSet<String> = file_tracker.get_entries_by_category("skill").iter().filter_map(|(path, _)| Self::extract_skill_name_from_path(path)).collect();
         let installed_mark = |name: &str| {
             if installed_skills.contains(name) == true
             {
@@ -406,12 +404,8 @@ fn skill_source_label(skill: &bom::SkillDefinition, catalogs: &EffectiveCatalogs
 {
     let layered = catalogs.systems.systems.len() > 1;
     // URL skills are loaded as their cached copies; the manifests remember which names came from a URL.
-    let from_url = catalogs
-        .systems
-        .systems
-        .iter()
-        .filter_map(|system| system.manifest.as_ref())
-        .any(|manifest| manifest.url_skills.values().flatten().any(|name| name == skill.derive_name()));
+    let from_url =
+        catalogs.systems.systems.iter().filter_map(|system| system.manifest.as_ref()).any(|manifest| manifest.url_skills.values().flatten().any(|name| name == skill.derive_name()));
     match catalogs.origin_of(std::path::Path::new(&skill.source)).filter(|_| layered == true)
     {
         | Some(origin) => format!("[{}]", origin),

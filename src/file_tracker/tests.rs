@@ -567,10 +567,7 @@ fn test_owner_lists_drop_empty_and_sentinel_owners() -> anyhow::Result<()>
     let metadata = tracker.get_metadata(&file).expect("entry exists");
     assert_eq!(metadata.lang, vec!["Rust++".to_string()]);
     assert!(metadata.agent.is_empty() == true);
-    assert!(
-        metadata.would_add_owners(&Provenance { lang: vec!["none".into()], agent: vec!["all".into()], ..Default::default() }) == false,
-        "sentinels never count as new owners"
-    );
+    assert!(metadata.would_add_owners(&Provenance { lang: vec!["none".into()], agent: vec!["all".into()], ..Default::default() }) == false, "sentinels never count as new owners");
     Ok(())
 }
 
@@ -695,10 +692,7 @@ fn test_migrate_from_global_handles_unusable_legacy_input() -> anyhow::Result<()
     let global = temp_dir.path().join(LEGACY_TRACKER_FILE);
 
     fs::create_dir_all(&global)?;
-    assert!(
-        FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true).is_err() == true,
-        "an unreadable legacy file is an error"
-    );
+    assert!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true).is_err() == true, "an unreadable legacy file is an error");
     fs::remove_dir_all(&global)?;
 
     fs::write(&global, "{ not json")?;
@@ -708,11 +702,7 @@ fn test_migrate_from_global_handles_unusable_legacy_input() -> anyhow::Result<()
     assert_eq!(FileTracker::new(&workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true)?, 0, "entries outside the workspace are skipped");
 
     let missing_workspace = temp_dir.path().join("gone");
-    assert_eq!(
-        FileTracker::new(&missing_workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true)?,
-        0,
-        "a workspace that does not exist matches nothing"
-    );
+    assert_eq!(FileTracker::new(&missing_workspace, crate::test_support::fixed_now)?.migrate_from_global(&global, true)?, 0, "a workspace that does not exist matches nothing");
     Ok(())
 }
 
@@ -751,8 +741,7 @@ fn test_load_normalizes_empty_owners_from_the_tracker_file() -> anyhow::Result<(
     fs::create_dir_all(workspace.join(SLOPCTL_DIR))?;
     fs::write(
         workspace.join(SLOPCTL_DIR).join(TRACKER_FILE),
-        "a.md:\n  original_sha: sha\n  template_version: 5\n  installed_date: 2026-01-01T00:00:00+00:00\n  lang: ['', none, Rust++]\n  agent: ['', all]\n  category: \
-         language\n"
+        "a.md:\n  original_sha: sha\n  template_version: 5\n  installed_date: 2026-01-01T00:00:00+00:00\n  lang: ['', none, Rust++]\n  agent: ['', all]\n  category: language\n"
     )?;
 
     let tracker = FileTracker::new(workspace, crate::test_support::fixed_now)?;

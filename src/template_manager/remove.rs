@@ -722,8 +722,7 @@ impl TemplateManager
 
         let mut file_tracker = self.open_tracker(dry_run == false)?;
 
-        let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } =
-            self.collect_purge_targets(&catalogs, &file_tracker, force)?;
+        let PurgeTargets { files: files_to_purge, agents_md_skipped, agents_md_path, changelog_skipped, kept } = self.collect_purge_targets(&catalogs, &file_tracker, force)?;
 
         if files_to_purge.is_empty() == true && agents_md_skipped == false && changelog_skipped.is_empty() == true && kept.is_empty() == true
         {

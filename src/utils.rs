@@ -171,8 +171,7 @@ pub fn hash_tree(dir: &Path) -> Result<String>
     let mut hasher = Sha256::new();
     // A file listed a moment ago can be read; listing and reading share one error path.
     collect_files_recursive(dir, &mut files).and_then(|()| {
-        let mut entries: Vec<(String, &PathBuf)> =
-            files.iter().map(|file| (file.strip_prefix(dir).unwrap_or(file).to_string_lossy().replace('\\', "/"), file)).collect();
+        let mut entries: Vec<(String, &PathBuf)> = files.iter().map(|file| (file.strip_prefix(dir).unwrap_or(file).to_string_lossy().replace('\\', "/"), file)).collect();
         entries.sort();
         entries
             .into_iter()
@@ -259,9 +258,7 @@ pub(crate) fn validate_named_entries(version: u32, names: &[&str], kind: &Catalo
 {
     require!(
         version == kind.version,
-        Err(anyhow::anyhow!(
-            "unsupported {} version: {} (this slopctl reads version {}; run 'slopctl {} --update')", kind.catalog, version, kind.version, kind.command
-        ))
+        Err(anyhow::anyhow!("unsupported {} version: {} (this slopctl reads version {}; run 'slopctl {} --update')", kind.catalog, version, kind.version, kind.command))
     );
     require!(names.is_empty() == false, Err(anyhow::anyhow!("{} catalog must contain at least one {}", kind.catalog, kind.entry)));
 

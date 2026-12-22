@@ -160,8 +160,7 @@ fn resolve_defaults_source(manager: &TemplateManager, defaults: &DefaultsCommand
     let shipped = SourceManifest::read(&manager.config_dir).ok().flatten().filter(|manifest| manifest.ships.iter().any(|file| file == defaults.catalog.file_name));
     Ok(match shipped
     {
-        | Some(baseline) =>
-            SourceChoice::located(ConfiguredSource { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path }, SourceOrigin::Baseline, fallback),
+        | Some(baseline) => SourceChoice::located(ConfiguredSource { uri: baseline.uri, git_ref: baseline.git_ref, path: baseline.path }, SourceOrigin::Baseline, fallback),
         | None => SourceChoice::built_in(manager, &starter::DEFAULTS, fallback)
     })
 }
@@ -252,8 +251,7 @@ fn run_defaults_command(manager: &TemplateManager, defaults: &DefaultsCommand, a
 {
     let CatalogActions { update, list, verify, strict, dry_run } = actions;
     let given = from.is_some();
-    let source =
-        require_catalog_action(&manager.ui, defaults.command, update, list, verify, from.as_ref()).and_then(|()| resolve_defaults_source(manager, defaults, from))?;
+    let source = require_catalog_action(&manager.ui, defaults.command, update, list, verify, from.as_ref()).and_then(|()| resolve_defaults_source(manager, defaults, from))?;
 
     if update == true
     {
@@ -464,10 +462,7 @@ fn handle_config(manager: &TemplateManager, action: ConfigAction, global: bool) 
                 | Some(_) => Config::load_workspace(cwd),
                 | None => global_dir.map(Config::load_global).unwrap_or_else(|| Ok(Config::default()))
             };
-            other
-                .and_then(|other| Config::check_value(&key, &other))
-                .and_then(|()| load())
-                .and_then(|mut config| config.set(&key, &value).and_then(|()| save(&config)))?;
+            other.and_then(|other| Config::check_value(&key, &other)).and_then(|()| load()).and_then(|mut config| config.set(&key, &value).and_then(|()| save(&config)))?;
             manager.ui.ok(&format!("Set {} = {} {}", key.yellow(), value.green(), format!("[{}]", scope).dimmed()));
         }
         | ConfigAction::Delete(delete_key) =>
@@ -622,8 +617,7 @@ fn warn_retired_config(manager: &TemplateManager)
         .flat_map(|(scope, config)| {
             config.retired_sections().into_iter().map(move |section| {
                 format!(
-                    "The '{}' section of the {} configuration is ignored: it was retired in v27.0.0 with 'slopctl merge' and the model catalog. Delete it; from \
-                     v28.0.0 it is an error.",
+                    "The '{}' section of the {} configuration is ignored: it was retired in v27.0.0 with 'slopctl merge' and the model catalog. Delete it; from v28.0.0 it is an error.",
                     section, scope
                 )
             })
@@ -732,9 +726,7 @@ fn run_templates(manager: &TemplateManager, actions: CatalogActions, from: Optio
         else
         {
             manager.ui.info(&format!("Updating global templates from {}", source.display().yellow()));
-            download_with_fallback(manager, &source)
-                .and_then(|()| refresh_defaults(manager, &AGENTS_COMMAND, false))
-                .and_then(|()| manager.fetch_layers(false, false))?;
+            download_with_fallback(manager, &source).and_then(|()| refresh_defaults(manager, &AGENTS_COMMAND, false)).and_then(|()| manager.fetch_layers(false, false))?;
         }
     }
     if verify == true
@@ -771,8 +763,7 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
     match cli.command
     {
         | Commands::Init { lang, agent, mission, force, dry_run } => run_init(manager, lang.as_deref(), agent.as_deref(), mission.as_deref(), force, dry_run),
-        | Commands::Templates { update, list, verify, strict, from, dry_run } =>
-            run_templates(manager, CatalogActions { update, list, verify, strict, dry_run }, from),
+        | Commands::Templates { update, list, verify, strict, from, dry_run } => run_templates(manager, CatalogActions { update, list, verify, strict, dry_run }, from),
         | Commands::Agents { update, list, verify, strict, from, dry_run } =>
             run_defaults_command(manager, &AGENTS_COMMAND, CatalogActions { update, list, verify, strict, dry_run }, from),
         | Commands::Remove { agent, lang, source, all, purge, force, yes, dry_run } =>
@@ -796,10 +787,8 @@ pub fn run(cli: Cli, manager: &TemplateManager, prompt: &mut dyn Prompt) -> Resu
                 | (false, None, false, None, None) => Err(anyhow::anyhow!("Must specify at least one of --agent, --lang, --source, --all, or --purge"))
             }
         }
-        | Commands::Merge { .. } => Err(retired(
-            "slopctl merge",
-            "'slopctl update' keeps AGENTS.md sections and changelog headers in sync, and 'slopctl diff' shows the template changes for files you edited"
-        )),
+        | Commands::Merge { .. } =>
+            Err(retired("slopctl merge", "'slopctl update' keeps AGENTS.md sections and changelog headers in sync, and 'slopctl diff' shows the template changes for files you edited")),
         | Commands::Update { file, skill, lang, agent, force, dry_run } =>
         {
             if file.is_empty() == true && skill.is_empty() == true

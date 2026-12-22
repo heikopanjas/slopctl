@@ -470,10 +470,7 @@ fn test_fetch_catalog_reports_unreadable_catalogs_and_manifests() -> anyhow::Res
     let manifest_blocker = tempfile::TempDir::new()?;
     write_catalog(manifest_blocker.path(), "")?;
     fs::create_dir_all(manifest_blocker.path().join(template_layer::SOURCE_MANIFEST_FILE))?;
-    assert!(
-        fetch_catalog(&fetcher(&github), &CatalogSource::uri(&manifest_blocker.path().to_string_lossy()), &dest).is_err() == true,
-        "the manifest cannot be written"
-    );
+    assert!(fetch_catalog(&fetcher(&github), &CatalogSource::uri(&manifest_blocker.path().to_string_lossy()), &dest).is_err() == true, "the manifest cannot be written");
     Ok(())
 }
 
@@ -486,8 +483,7 @@ fn test_fetch_catalog_reports_files_it_cannot_copy() -> anyhow::Result<()>
     std::os::unix::fs::symlink(source.path().join("missing.md"), source.path().join("dangling.md"))?;
     let cache = tempfile::TempDir::new()?;
 
-    let result =
-        fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&source.path().to_string_lossy()), &cache.path().join("templates"));
+    let result = fetch_catalog(&fetcher(&crate::test_support::offline_github()), &CatalogSource::uri(&source.path().to_string_lossy()), &cache.path().join("templates"));
     assert!(result.is_err() == true, "a dangling symlink cannot be copied");
     Ok(())
 }
@@ -544,11 +540,8 @@ fn test_cache_url_skills_downloads_each_url_once_and_records_its_skills() -> any
 {
     let config_dir = tempfile::TempDir::new()?;
     let mut server = mockito::Server::new();
-    let tarball = server
-        .mock("GET", "/repos/user/repo/tarball/main")
-        .with_body(crate::test_support::github_tarball_at("skills/fake-skill/SKILL.md", b"# Fake skill\n"))
-        .expect(1)
-        .create();
+    let tarball =
+        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_at("skills/fake-skill/SKILL.md", b"# Fake skill\n")).expect(1).create();
     let manager = fetcher(&crate::test_support::mock_github(&server));
     let url = "https://github.com/user/repo/tree/main/skills";
 
@@ -583,8 +576,7 @@ fn test_cache_url_skills_reports_invalid_urls_and_failed_downloads_and_copies() 
     assert!(cache(&offline, "https://github.com/user/repo").is_err() == true, "the tarball cannot be downloaded");
 
     let mut server = mockito::Server::new();
-    let _tarball =
-        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
+    let _tarball = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
     fs::write(config_dir.path().join("skills"), "a file where the skills directory belongs")?;
     let online = fetcher(&crate::test_support::mock_github(&server));
     assert!(cache(&online, "https://github.com/user/repo").is_err() == true, "the skill cannot be copied");
@@ -598,8 +590,7 @@ fn test_cache_url_skills_refuses_a_name_the_catalog_already_has() -> anyhow::Res
     let config_dir = tempfile::TempDir::new()?;
     fs::create_dir_all(config_dir.path().join("skills/fake-skill"))?;
     let mut server = mockito::Server::new();
-    let _tarball =
-        server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
+    let _tarball = server.mock("GET", "/repos/user/repo/tarball/main").with_body(crate::test_support::github_tarball_with_skill("fake-skill", b"# Fake skill\n")).create();
     let manager = fetcher(&crate::test_support::mock_github(&server));
 
     let result = cache_url_skills(&manager, config_dir.path(), &mut RepoTarballCache::new(), &config_with_url_skills(&["https://github.com/user/repo"]));

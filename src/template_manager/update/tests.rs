@@ -13,9 +13,10 @@ fn setup_config(config_dir: &Path) -> anyhow::Result<()>
 /// Like `setup_config`, but optionally includes `scripts/hook.sh` in git-workflow.
 fn setup_config_with_git_hook(config_dir: &Path, include_hook: bool) -> anyhow::Result<()>
 {
-    let yaml = "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages:\n  Rust++:\n    files:\n      - source: \
-                rpp-format.toml\n        target: '$workspace/.rpp.toml'\n    skills:\n      - source: 'skills/rpp-conventions'\n        target: \
-                '$workspace'\nskills:\n  - source: 'skills/git-workflow'\n    target: '$workspace'\nintegration: {}\n";
+    let yaml =
+        "version: 5\nmain:\n  source: AGENTS.md\n  target: '$workspace/AGENTS.md'\nagents:\n  bogus: {}\nlanguages:\n  Rust++:\n    files:\n      - source: rpp-format.toml\n        \
+         target: '$workspace/.rpp.toml'\n    skills:\n      - source: 'skills/rpp-conventions'\n        target: '$workspace'\nskills:\n  - source: 'skills/git-workflow'\n    target: \
+         '$workspace'\nintegration: {}\n";
     fs::write(config_dir.join("templates.yml"), yaml)?;
     fs::write(config_dir.join("AGENTS.md"), "<!-- SLOPCTL-TEMPLATE -->\n# Project\n")?;
     fs::write(config_dir.join("rpp-format.toml"), "max_width = 120\n")?;
@@ -32,8 +33,8 @@ fn setup_config_with_git_hook(config_dir: &Path, include_hook: bool) -> anyhow::
     fs::create_dir_all(&rpp_skill)?;
     fs::write(rpp_skill.join("SKILL.md"), "# Rust++ Conventions\n")?;
 
-    let defaults = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: \
-                    '$workspace/.bogus/skills'\n    reads_cross_client_skills: false\n";
+    let defaults = "version: 2\nagents:\n  - name: bogus\n    markers:\n      - .bogus\n    prompt_dir: '$workspace/.bogus/prompts'\n    skill_dir: '$workspace/.bogus/skills'\n    \
+                    reads_cross_client_skills: false\n";
     fs::write(config_dir.join(agent_defaults::AGENT_DEFAULTS_FILE), defaults)?;
     Ok(())
 }
@@ -496,11 +497,7 @@ fn test_update_full_dry_run_writes_nothing() -> anyhow::Result<()>
 
     result?;
     let output = captured.out.text();
-    assert!(
-        output.contains("→ Files that would be refreshed:\n") == true && output.ends_with(&format!("\n✓ {}\n", crate::ui::DRY_RUN_COMPLETE)) == true,
-        "{}",
-        output
-    );
+    assert!(output.contains("→ Files that would be refreshed:\n") == true && output.ends_with(&format!("\n✓ {}\n", crate::ui::DRY_RUN_COMPLETE)) == true, "{}", output);
     assert!(workspace.path().join(".rpp.toml").exists() == false, "dry run must not create files");
     assert!(workspace.path().join(".agents").exists() == false, "dry run must not create skill dirs");
     Ok(())
@@ -762,11 +759,7 @@ fn test_update_full_keeps_a_file_merge_wrote_until_forced() -> anyhow::Result<()
     });
     tracker.save()?;
     let path = manager.workspace.join(".slopctl/tracker.yml");
-    let legacy = fs::read_to_string(&path)?.replacen(
-        &format!("original_sha: {}\n", merged_sha),
-        &format!("original_sha: {}\n    template_sha: {}\n", merged_sha, template_sha),
-        1
-    );
+    let legacy = fs::read_to_string(&path)?.replacen(&format!("original_sha: {}\n", merged_sha), &format!("original_sha: {}\n    template_sha: {}\n", merged_sha, template_sha), 1);
     fs::write(&path, legacy)?;
 
     manager.update_full(Some("Rust++"), None, false, false)?;
@@ -796,14 +789,7 @@ fn test_update_full_does_not_create_files_for_agents_that_were_never_installed()
 
     // A tracked entry without owners does not install the agent either (SPEC-19, SPEC-42).
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(
-        &workspace.path().join("BOGUS.md"),
-        "sha".into(),
-        5,
-        crate::file_tracker::LANG_NONE.into(),
-        crate::file_tracker::AGENT_ALL.into(),
-        "agent".into()
-    );
+    tracker.record_installation(&workspace.path().join("BOGUS.md"), "sha".into(), 5, crate::file_tracker::LANG_NONE.into(), crate::file_tracker::AGENT_ALL.into(), "agent".into());
     tracker.save()?;
     manager.update_full(None, None, false, false)?;
     assert!(workspace.path().join("BOGUS.md").exists() == false, "only an installed agent's files are in scope");
@@ -826,14 +812,7 @@ fn test_update_full_never_prunes_skill_files_outside_the_workspace() -> anyhow::
     fs::create_dir_all(shared.with_file_name(""))?;
     fs::write(&shared, "shared by other projects")?;
     let mut tracker = FileTracker::new(workspace.path(), crate::test_support::fixed_now)?;
-    tracker.record_installation(
-        &shared,
-        FileTracker::calculate_sha256(&shared)?,
-        5,
-        crate::file_tracker::LANG_NONE.into(),
-        crate::file_tracker::AGENT_ALL.into(),
-        "skill".into()
-    );
+    tracker.record_installation(&shared, FileTracker::calculate_sha256(&shared)?, 5, crate::file_tracker::LANG_NONE.into(), crate::file_tracker::AGENT_ALL.into(), "skill".into());
     tracker.save()?;
 
     manager.update_full(None, None, false, false)?;

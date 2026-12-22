@@ -6,10 +6,10 @@
 //! cache. [`apply_layers`] merges the layers into the baseline in configuration order, item by item,
 //! with the later system winning:
 //!
-//! - `main` is replaced; `$instructions` fragments are keyed by their source path relative to their system, every other file by its target; keyed sections
-//!   (`languages`, `shared`, `integration`, `agents`) merge field by field
-//! - skills in the lists that share install directories (top-level, languages, shared) are settled globally by name: a layer defining skill `x` anywhere replaces `x`
-//!   in every such list, so one install slot never has two sources; agent skill lists merge per list
+//! - `main` is replaced; `$instructions` fragments are keyed by their source path relative to their system, every other file by its target; keyed sections (`languages`, `shared`,
+//!   `integration`, `agents`) merge field by field
+//! - skills in the lists that share install directories (top-level, languages, shared) are settled globally by name: a layer defining skill `x` anywhere replaces `x` in every such list,
+//!   so one install slot never has two sources; agent skill lists merge per list
 //!
 //! Layer sources are rebased to absolute paths inside the layer cache so every existing
 //! `config_dir.join(source)` site resolves them unchanged; URL skills are rebased to the cached copy
@@ -197,12 +197,7 @@ impl TemplateSystems
 pub(crate) fn relative_source(systems: &[TemplateSystem], source: &str) -> String
 {
     let path = Path::new(source);
-    systems
-        .iter()
-        .skip(1)
-        .find_map(|system| path.strip_prefix(&system.dir).ok())
-        .map_or_else(|| source.to_string(), |relative| relative.to_string_lossy().into_owned())
-        .replace('\\', "/")
+    systems.iter().skip(1).find_map(|system| path.strip_prefix(&system.dir).ok()).map_or_else(|| source.to_string(), |relative| relative.to_string_lossy().into_owned()).replace('\\', "/")
 }
 
 /// Id of the system in `systems` (baseline first) whose cache contains `source`
@@ -225,9 +220,7 @@ fn origin_in<'a>(systems: &'a [TemplateSystem], source: &Path) -> Option<&'a str
 ///
 /// Returns an error if a layer is not fetched or out of sync with its configuration, its catalog is
 /// invalid, its id or version does not match, or its sources escape its cache directory
-pub fn apply_layers(
-    templates: &mut TemplateConfig, agents: &mut AgentCatalog, config_dir: &Path, layers: &[(LayerSpec, ConfigScope)], lenient: bool
-) -> Result<TemplateSystems>
+pub fn apply_layers(templates: &mut TemplateConfig, agents: &mut AgentCatalog, config_dir: &Path, layers: &[(LayerSpec, ConfigScope)], lenient: bool) -> Result<TemplateSystems>
 {
     let baseline_id = templates.id.clone().unwrap_or_else(|| BASELINE_ID.to_string());
     require!(is_valid_system_id(&baseline_id) == true, Err(anyhow::anyhow!("Invalid template system id '{}' in baseline templates.yml", baseline_id)));
@@ -249,10 +242,7 @@ pub fn apply_layers(
         {
             | Ok((layer, layer_agents, manifest)) =>
             {
-                require!(
-                    result.contains(&spec.id) == false,
-                    Err(anyhow::anyhow!("Template system id '{}' is used by more than one system; ids must be unique", spec.id))
-                );
+                require!(result.contains(&spec.id) == false, Err(anyhow::anyhow!("Template system id '{}' is used by more than one system; ids must be unique", spec.id)));
                 result.systems.push(TemplateSystem { id: spec.id.clone(), scope: Some(*scope), dir, manifest: Some(manifest) });
                 record_contributors(&mut result.contributors, &layer, &spec.id);
 
@@ -277,12 +267,8 @@ pub fn apply_layers(
 /// Loads, validates and rebases one fetched layer
 fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(TemplateConfig, Option<AgentCatalog>, SourceManifest)>
 {
-    let manifest =
-        SourceManifest::read(dir)?.ok_or_else(|| anyhow::anyhow!("template layer '{}' has not been fetched yet; run 'slopctl templates --update'", spec.id))?;
-    require!(
-        manifest.matches(spec) == true,
-        Err(anyhow::anyhow!("the configuration of template layer '{}' changed since it was fetched; run 'slopctl templates --update'", spec.id))
-    );
+    let manifest = SourceManifest::read(dir)?.ok_or_else(|| anyhow::anyhow!("template layer '{}' has not been fetched yet; run 'slopctl templates --update'", spec.id))?;
+    require!(manifest.matches(spec) == true, Err(anyhow::anyhow!("the configuration of template layer '{}' changed since it was fetched; run 'slopctl templates --update'", spec.id)));
 
     let mut config = TemplateConfig::load(dir).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
     match config.id.as_deref()
@@ -297,9 +283,7 @@ fn load_layer(spec: &LayerSpec, dir: &Path, baseline_version: u32) -> Result<(Te
         Err(anyhow::anyhow!("template layer '{}' uses templates.yml version {}, the baseline uses {}", spec.id, config.version, baseline_version))
     );
     // Names are checked after the rewrite, so a URL skill counts under its discovered name (SPEC-06).
-    rebase_layer(&mut config, dir, &manifest)
-        .and_then(|()| bom::require_unique_skill_sources(&config))
-        .map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
+    rebase_layer(&mut config, dir, &manifest).and_then(|()| bom::require_unique_skill_sources(&config)).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?;
     let agents = if dir.join(AGENT_DEFAULTS_FILE).is_file() == true
     {
         Some(agent_defaults::load_agent_catalog_from_dir(dir).map_err(|e| anyhow::anyhow!("template layer '{}': {}", spec.id, e))?)

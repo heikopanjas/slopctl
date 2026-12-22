@@ -81,8 +81,7 @@ pub(super) fn effective_language_scope(lang: Option<&str>, catalogs: &EffectiveC
         }
         | None =>
         {
-            let installed: Vec<Option<String>> =
-                installed_languages.iter().filter(|l| catalogs.templates.languages.contains_key(*l) == true).cloned().map(Some).collect();
+            let installed: Vec<Option<String>> = installed_languages.iter().filter(|l| catalogs.templates.languages.contains_key(*l) == true).cloned().map(Some).collect();
             if installed.is_empty() == true
             {
                 Ok(vec![None])
@@ -222,11 +221,5 @@ pub(super) fn stale_skill_copies(tracker: &FileTracker, names: &BTreeSet<String>
 /// Records the placement owners on every tracked skill copy among `entries`; true when any changed
 pub(super) fn assign_skill_owners(tracker: &mut FileTracker, entries: &[&ResolvedFile]) -> bool
 {
-    entries
-        .iter()
-        .filter(|entry| entry.provenance.category == "skill")
-        .map(|entry| tracker.assign_owners(&entry.target, &entry.provenance))
-        .filter(|changed| *changed == true)
-        .count() >
-        0
+    entries.iter().filter(|entry| entry.provenance.category == "skill").map(|entry| tracker.assign_owners(&entry.target, &entry.provenance)).filter(|changed| *changed == true).count() > 0
 }
